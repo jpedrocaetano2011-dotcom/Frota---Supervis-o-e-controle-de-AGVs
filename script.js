@@ -2153,34 +2153,38 @@ function renderizarFrota() {
         const modelo = typeof Modelos !== "undefined" ? Modelos.doAgv(agv) : null;
         const m = resumoMissaoCard(agv);
         const id = escaparHtml(agv.id);
-        const acao = !agv.online ? "Ver último estado" : cat.chave === "emergencia" ? "Abrir agora" : agv.virtual ? "Abrir painel" : "Abrir painel";
+        const acao = !agv.online ? "Ver último estado" : cat.chave === "emergencia" ? "Abrir agora" : "Abrir painel";
+        const classeAcao = cat.chave === "emergencia" ? "btn-perigo-cheio" : agv.online ? "btn-primario" : "";
+        const pct = Math.round(Number(m.progresso) || 0);
         return `
             <article class="agv-card ${CLASSE_CARD_ESTADO[cat.chave] || ""}" data-agv="${id}" tabindex="0" aria-label="AGV ${id} ${escaparHtml(agv.nome)}: ${cat.texto}">
                 <div class="agv-card-faixa"></div>
                 <div class="agv-card-corpo">
                     <div class="agv-card-topo">
-                        <span class="agv-card-id">${id}</span>
-                        <div style="min-width:0;flex:1">
-                            <div class="agv-card-nome"><h2>${escaparHtml(agv.nome)}</h2>${agv.virtual ? `<span class="tag-virtual">VIRTUAL</span>` : ""}${emManut ? `<span class="tag-manutencao" title="Em manutenção">${ui.icone("chave", "icone-p")}</span>` : ""}</div>
+                        ${retratoCardHtml(agv, modelo)}
+                        <div class="agv-card-ident">
+                            <div class="agv-card-nome"><span class="agv-card-id">${id}</span><h2>${escaparHtml(agv.nome)}</h2>${agv.virtual ? `<span class="tag-virtual">VIRTUAL</span>` : ""}${emManut ? `<span class="tag-manutencao" title="Em manutenção">${ui.icone("chave", "icone-p")}</span>` : ""}</div>
                             <div class="agv-card-modo">${escaparHtml(textoModoAGV(agv))}${modelo ? ` · <span title="${escaparHtml(Modelos.resumo(modelo))}">${escaparHtml(modelo.nome)}</span>` : ""}</div>
+                            <span class="agv-card-estado"><span class="agv-card-ponto"></span>${emManut ? cat.curto : cat.texto}</span>
                         </div>
-                        <span class="agv-card-estado">${emManut ? cat.curto : cat.texto}</span>
                     </div>
                     <div class="agv-card-missao">
-                        <strong>${escaparHtml(m.titulo)}</strong>
+                        <div class="agv-card-mt"><strong>${escaparHtml(m.titulo)}</strong>${pct > 0 ? `<span class="mono">${pct}%</span>` : ""}</div>
                         <div class="barra-progresso fina"><div style="width:${m.progresso}%"></div></div>
                         <div class="agv-card-detalhe">${escaparHtml(m.detalhe)}</div>
                     </div>
                     <dl class="lista-dl">
                         <dt>Posição</dt><dd>${escaparHtml(agv.online || agv.pontoAtual ? descreverPosicaoAGV(agv) : "--")}</dd>
                         ${typeof Sinalizacao !== "undefined" ? Sinalizacao.linhaCartao(agv) : ""}
-                        <dt>Sinal</dt><dd class="mono">${escaparHtml(rotuloSinal(agv))}</dd>
+                        <dt>Sinal</dt><dd class="mono">${barrasSinalHtml(agv)}<span>${escaparHtml(rotuloSinal(agv))}</span></dd>
+                        ${linhaBateriaCard(agv)}
                         ${typeof linhaRotinaCard === "function" ? linhaRotinaCard(agv) : ""}
                         ${typeof Manutencao !== "undefined" ? Manutencao.linhaCartao(agv) : ""}
                     </dl>
                     <div class="agv-card-acoes">
-                        <button type="button" class="btn ${cat.chave === "emergencia" ? "btn-perigo-cheio" : ""}" data-abrir="${id}">${acao}</button>
+                        <button type="button" class="btn ${classeAcao}" data-abrir="${id}">${acao}</button>
                         ${agv.online && typeof FrotaControle !== "undefined" && (!window.Nuvem || !Nuvem.emNuvem() || Nuvem.pode("operar")) && !["EM_EXECUCAO", "AGUARDANDO_CONFIRMACAO"].includes(agv.estadoMissao) ? `<button type="button" class="btn" data-ir-ponto="${id}" title="Mandar para uma espera, um berço ou uma estação sem criar missão">Ir para…</button>` : ""}
+                        <span class="agv-card-espaco"></span>
                         ${podeManut && Manutencao.podeMexerNo(agv) ? `<button type="button" class="btn btn-icone ${emManut ? "ativo" : ""}" data-manut-alternar="${id}" title="${emManut ? "Voltar à operação" : "Pôr em manutenção"}" aria-label="${emManut ? "Tirar da manutenção" : "Pôr em manutenção"} o AGV ${id}">${ui.icone("chave")}</button>` : ""}
                         <button type="button" class="btn btn-icone" data-editar="${id}" data-requer="administrar" title="Editar nome e ID" aria-label="Editar AGV ${id}">${ui.icone("lapis")}</button>
                         <button type="button" class="btn btn-icone btn-perigo" data-excluir="${id}" data-requer="administrar" title="Excluir da frota" aria-label="Excluir AGV ${id}">${ui.icone("lixo")}</button>
@@ -2188,6 +2192,30 @@ function renderizarFrota() {
                 </div>
             </article>`;
     }).join(""));
+}
+
+// ---------- visual novo do card: retrato, sinal em barras, bateria ----------
+function retratoCardHtml(agv, modelo) {
+    // sem modelo cadastrado: o Atta E (o padrão da frota), em cinza se estiver offline
+    const src = typeof Modelos !== "undefined" ? (modelo ? Modelos.retrato(modelo) : "img/modelos/atta-e.webp") : "";
+    const dentro = src ? `<img src="${escaparHtml(src)}" alt="" loading="lazy" decoding="async">`
+        : (typeof Modelos !== "undefined" && Modelos.silhuetaSvg ? `<span class="agv-retrato-silhueta">${Modelos.silhuetaSvg(modelo?.modulo)}</span>` : "");
+    return `<div class="agv-retrato${src ? "" : " vazio"}" aria-hidden="true">${dentro}</div>`;
+}
+function barrasSinalHtml(agv) {
+    const rssi = Number(agv.diagnostico?.rssi);
+    let n = 0;
+    if (agv.online) n = !Number.isFinite(rssi) || rssi >= 0 ? 2 : rssi >= -55 ? 4 : rssi >= -65 ? 3 : rssi >= -75 ? 2 : 1;
+    return `<span class="sinal-barras" aria-hidden="true">${[1, 2, 3, 4].map(k => `<i class="${k <= n ? "on" : ""}"></i>`).join("")}</span>`;
+}
+function linhaBateriaCard(agv) {
+    if (typeof BateriaOperacao === "undefined") return "";
+    const c = BateriaOperacao.cargaDe(agv);
+    if (c.pct === null || c.pct === undefined || !Number.isFinite(Number(c.pct))) return "";
+    const pct = Math.max(0, Math.min(100, Math.round(Number(c.pct))));
+    const carregando = Boolean(agv.bateriaStatus?.carregador);
+    const nivel = pct < 15 ? "critica" : pct < 30 ? "baixa" : "ok";
+    return `<dt>Bateria</dt><dd class="mono"><span class="mini-bateria ${nivel}" aria-hidden="true"><i style="width:${pct}%"></i></span><span>${pct}%${carregando ? " · carregando" : ""}${c.medido ? "" : " (estimada)"}</span></dd>`;
 }
 
 // Filtro por modelo (e por módulo: G, T, R, E)

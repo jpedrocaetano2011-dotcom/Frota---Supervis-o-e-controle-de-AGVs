@@ -238,6 +238,10 @@ const Modelos = (function () {
     const modulo = agv => doAgv(agv)?.modulo || null;
     const nome = id => porId(id)?.nome || id || "";
     const foto = m => (m ? m.foto || FOTOS[m.id] || "" : "");
+    // Retrato do Atta (visual novo): a foto escolhida pelo usuário; senão o render 3D do módulo
+    // (E = elevação, T = rebocador); senão a foto padrão do modelo. "" = sem imagem (usa a silhueta).
+    const RENDERS = { E: "img/modelos/atta-e.webp", T: "img/modelos/atta-t.webp" };
+    const retrato = m => (m ? m.foto || RENDERS[m.modulo] || FOTOS[m.id] || "" : "");
     const nomeModulo = cod => MODULOS[cod]?.[0] || cod || "";
 
     // 0.20: as velocidades que o Atta usa de verdade (m/s), para as estimativas do despacho,
@@ -407,7 +411,7 @@ const Modelos = (function () {
     }
 
     function htmlCartao(m) {
-        const f = foto(m);
+        const f = retrato(m);
         const n = agvsDoModelo(m.id).length;
         return `
             <button type="button" class="modelo-cartao ${m.id === selecionado ? "ativo" : ""} ${m.ativo ? "" : "inativo"}" data-modelo="${esc(m.id)}">
@@ -441,11 +445,12 @@ const Modelos = (function () {
             }).join("");
             return linhas ? `<section class="ficha-grupo"><h3>${esc(titulo)}</h3><dl class="lista-dl">${linhas}</dl></section>` : "";
         }).join("");
-        const f = foto(m);
+        const f = retrato(m);
         const n = agvsDoModelo(m.id);
+        // visual novo: o Atta no palco (showroom), ao lado da ficha
         return `
-            <div class="modelo-detalhe-topo">
-                ${f ? `<img class="modelo-detalhe-foto" src="${esc(f)}" alt="${esc(m.nome)}">` : `<div class="modelo-detalhe-foto vazia">${silhuetaSvg(m.modulo)}</div>`}
+            <div class="modelo-detalhe-topo modelo-showroom">
+                <div class="modelo-palco">${f ? `<img class="modelo-detalhe-foto" src="${esc(f)}" alt="${esc(m.nome)}">` : `<div class="modelo-detalhe-foto vazia">${silhuetaSvg(m.modulo)}</div>`}</div>
                 <div>
                     <h2>${esc(m.nome)}</h2>
                     <p class="suave">${esc(m.descricao)}</p>
@@ -456,8 +461,9 @@ const Modelos = (function () {
                     </div>
                     <p class="suave" style="margin-top:8px">${n.length ? `Na frota: ${n.map(a => `<b>${esc(a.id)}</b> ${esc(a.nome)}`).join(", ")}` : "Nenhum AGV da frota é deste modelo."}</p>
                     <div class="grupo" style="margin-top:10px">
+                        ${m.modulo === "E" || m.modulo === "T" ? `<button type="button" class="btn btn-primario" data-abrir-3d="${m.modulo}" data-modo="montado">${ui.icone("caixa", "icone-p")}Abrir em 3D</button>` : ""}
                         ${podeVerDoc() ? `<button type="button" class="btn" data-acao-modelo="doc">${ui.icone("documento", "icone-p")}Documentação</button>` : ""}
-                        ${podeEditar() ? `<button type="button" class="btn btn-primario" data-acao-modelo="editar">${ui.icone("lapis", "icone-p")}Editar</button>` : ""}
+                        ${podeEditar() ? `<button type="button" class="btn" data-acao-modelo="editar">${ui.icone("lapis", "icone-p")}Editar</button>` : ""}
                         ${fornecedor() && liberados ? `<label class="config-chave"><input type="checkbox" data-acao-modelo="liberar" ${liberados.has(m.id) ? "checked" : ""}><span>Liberado para ${esc(Nuvem.empresa().nome)}</span></label>` : ""}
                     </div>
                 </div>
@@ -616,7 +622,7 @@ const Modelos = (function () {
 
     return {
         MODULOS, GUIAMENTOS, CAMPOS, GRUPOS, PADRAO, perfil, velocidades, PADRAO_FIRMWARE,
-        carregar, lista: () => lista.slice(), disponiveis, porId, doAgv, modulo, nome, foto, resumo, valorFicha,
+        carregar, lista: () => lista.slice(), disponiveis, porId, doAgv, modulo, nome, foto, retrato, resumo, valorFicha,
         nomeModulo, opcoesHtml, cartaoCadastroHtml, documentacao, abrirDocumentacao, salvar, liberar, abrir, desenhar, silhuetaSvg,
         podeEditar, podeVerDoc
     };

@@ -1,0 +1,39 @@
+ECITON — VERSÃO ONLINE (produção: Vercel + Supabase + EMQX na nuvem)
+=====================================================================
+
+Esta é a versão 0.25 do Eciton (a 0.24 com o visual novo), pronta pra subir online.
+Veja o LEIAME-VISUAL.md: no Supabase, rode de novo o 01_esquema.sql (ambiente do cliente).
+É o site inteiro (abra o index.html). O broker é o EMQX na nuvem e os
+dados/login são do Supabase — é o modo de produção normal.
+
+O QUE VOCÊ PRECISA FAZER ANTES DE PUBLICAR
+------------------------------------------
+1. Preencher o config.js com o SEU Supabase:
+     url   = Project URL          (https://xxxx.supabase.co)
+     chave = publishable key      (sb_publishable_...)  — é pública, pode ficar no site
+   NUNCA ponha a service_role / secret key aqui.
+   (Eu deixei o config.js VAZIO de propósito, exatamente como veio na 0.24 —
+    não coloquei credenciais suas no código.)
+
+2. O config.js NÃO tem o bloco "mqttLocal" — isso é de propósito: em produção
+   o site usa o broker da empresa (EMQX), configurado em Usuários › MQTT.
+
+DEPLOY NA VERCEL
+----------------
+- É um site estático (HTML/JS/CSS), sem build. Suba a pasta inteira.
+- Ao atualizar o site depois, suba os arquivos SEM sobrescrever o seu config.js
+  (o config.js você mantém separado, com as suas chaves).
+
+BROKER (EMQX) E AGVs
+--------------------
+- O endereço e os usuários do MQTT da empresa ficam em Usuários › MQTT
+  (wss://SEU-ENDERECO.emqxsl.com:8084/mqtt). O firmware do Atta usa o mesmo
+  endereço na porta 8883, com o certificado do EMQX.
+
+IMPORTAR PLANTA EM DXF (já incluso nesta versão)
+------------------------------------------------
+- Planta › editor › "Importar DXF": lê o desenho do AutoCAD (salve como DXF),
+  põe por baixo da planta em escala, e você marca cada camada como
+  "fundo", "parede" (vira sólido: a fita não atravessa e aparece no 3D) ou
+  "oculta". Dá pra posicionar (x, y, rotação, escala) e editar em cima.
+  DWG não: no AutoCAD, Salvar como › DXF (ou ODA File Converter, grátis).

@@ -402,7 +402,7 @@ const Indicadores = (function () {
     }
 
     // Barras verticais simples (uma cor): [{rotulo, valor, dica}]
-    function barras(itens, { altura = 140, formato = v => String(v), passo = 1 } = {}) {
+    function barras(itens, { altura = 170, formato = v => String(v), passo = 1 } = {}) {
         const max = Math.max(1, ...itens.map(i => i.valor));
         const maior = itens.reduce((m, it) => (it.valor > (m?.valor ?? -1) ? it : m), null);
         return `<div class="ind-barras" style="--altura:${altura}px" role="img" aria-label="gráfico de barras">${itens.map((it, i) => `
@@ -437,6 +437,7 @@ const Indicadores = (function () {
                 ${tile("Paradas não planejadas", ui.milhar(r.paradas.n), `${dur(r.paradas.tempo)} parado ou em atenção`)}
                 ${tile("Horas de pessoas liberadas", ui.numero(r.ganhos.horas, r.ganhos.horas < 10 ? 1 : 0) + " h", `estimativa · ${reais(r.ganhos.reais)}`)}
             </div>
+            <div class="ind-par">
             <section class="card ind-card"><h3>Entregas por ${periodo === "hoje" ? "hora" : "dia"}</h3>
                 ${periodo === "hoje"
                     ? barras(e.porHora.map((n, h) => ({ rotulo: String(h), valor: n, dica: `${h}h: ${n} entrega(s)` })), { passo: 2 })
@@ -444,7 +445,8 @@ const Indicadores = (function () {
             </section>
             <section class="card ind-card"><h3>Tempo de cada AGV</h3>${legendaEstados()}
                 ${r.agvsIds.map(a => `<div class="ind-agv-linha"><b>${esc(a)}</b>${barraEstados(r.tempo[a])}<span class="suave">${pct(r.util(r.tempo[a]))} em missão</span></div>`).join("") || `<div class="empty-state">Sem registro no período.</div>`}
-            </section>`;
+            </section>
+            </div>`;
     }
 
     // Pausas da programação no período: por posto e motivo, com o tempo pausado

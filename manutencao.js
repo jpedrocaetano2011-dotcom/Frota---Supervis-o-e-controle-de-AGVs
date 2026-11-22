@@ -258,6 +258,62 @@ const Manutencao = (function () {
         return h < 48 ? `${ui.numero(h, h < 10 ? 1 : 0)} h` : `${ui.numero(h / 24, 1)} dias`;
     }
 
+    // ---------- visual novo: o Atta explodido no palco + uso e desgaste (só dados reais) ----------
+    let heroAgv = null;
+    function htmlHeroManutencao(todos) {
+        if (!todos.length) return "";
+        const kmDe = a => { const m = Number(a.diagnostico?.uso?.metros); return Number.isFinite(m) ? m / 1000 : null; };
+        if (!heroAgv || !agvs[heroAgv]) {
+            const comUso = todos.filter(a => kmDe(a) != null).sort((a, b) => kmDe(b) - kmDe(a));
+            heroAgv = (comUso[0] || todos.find(a => a.online) || todos[0]).id;
+        }
+        const agv = agvs[heroAgv];
+        const m = Modelos.doAgv(agv);
+        const mod = m ? m.modulo : "E";
+        const temRender = mod === "E" || mod === "T";
+        const img = temRender ? `img/modelos/atta-${mod.toLowerCase()}-explodido.webp` : (m && Modelos.retrato ? Modelos.retrato(m) : "");
+        const u = agv.diagnostico?.uso || {};
+        const km = kmDe(agv);
+        const rev = agv.manutencao || { intervaloKm: 50, ultimaKm: 0 };
+        const intervalo = rev.intervaloKm || 50;
+        const desde = km == null ? null : Math.max(0, km - (rev.ultimaKm || 0));
+        const pctRev = desde == null ? null : Math.min(100, desde / intervalo * 100);
+        const saude = Number(agv.bateriaStatus?.saude);
+        const cor = (v, inv) => { const x = inv ? 100 - v : v; return x >= 100 ? "var(--red)" : x >= 85 ? "var(--amber)" : "var(--green)"; };
+        const barra = (rotulo, pct, valor, corBarra, dica) => `<div class="mh-linha"${dica ? ` title="${esc(dica)}"` : ""}><span>${esc(rotulo)}</span>
+            <div class="mh-trilho">${pct == null ? "" : `<i style="width:${Math.max(2, pct)}%;background:${corBarra}"></i>`}</div><span class="mono">${valor}</span></div>`;
+        const num = (v, casas = 0) => Number.isFinite(Number(v)) ? ui.numero(Number(v), casas) : "--";
+        const ultima = historicoDe(agv)[0];
+        const erros = Number(u.missoes) > 0 && Number.isFinite(Number(u.missoesErro)) ? `${num(u.missoesErro)} com erro` : "";
+        return `<div class="manut-hero">
+            <div class="manut-palco">
+                ${img ? `<img src="${esc(img)}" alt="${esc(m ? m.nome : "Atta")} explodido" decoding="async">` : `<div class="manut-palco-vazio">${Modelos.silhuetaSvg(mod)}</div>`}
+                <div class="manut-palco-rotulo"><b>${esc(m ? m.nome : "Atta")}</b><span>${temRender ? "vista explodida" : "sem modelo 3D deste módulo"}</span></div>
+                ${temRender ? `<button type="button" class="btn btn-primario manut-3d" data-abrir-3d="${mod}" data-modo="explodido">${ui.icone("caixa", "icone-p")}Abrir em 3D</button>` : ""}
+            </div>
+            <section class="card card-sem-padding manut-desgaste">
+                <div class="card-barra"><div><h2>Uso e desgaste · ${esc(agv.id)}</h2><div class="card-sub">${esc(agv.nome || "")}${m ? " · " + esc(m.nome) : ""} · gravado no próprio Atta</div></div>
+                    ${todos.length > 1 ? `<select class="manut-hero-agv" data-manut-hero aria-label="Atta mostrado">${todos.map(a => `<option value="${esc(a.id)}" ${a.id === agv.id ? "selected" : ""}>${esc(a.id)} · ${esc(a.nome || "")}</option>`).join("")}</select>` : ""}</div>
+                <div class="mh-corpo">
+                    ${barra("Revisão das rodas", pctRev, pctRev == null ? "--" : `${num(pctRev)}%`, pctRev == null ? "" : cor(pctRev), desde == null ? "" : `${num(desde, 1)} de ${intervalo} km desde a última revisão`)}
+                    <div class="mh-nota">${pctRev == null ? "O Atta ainda não informou o uso." : pctRev >= 100 ? "Revisão vencida." : `Faltam ~${num(Math.max(0, intervalo - desde), 1)} km para a revisão (a cada ${intervalo} km).`}</div>
+                    ${barra("Saúde da bateria", Number.isFinite(saude) ? saude : null, Number.isFinite(saude) ? `${num(saude)}%` : "--", Number.isFinite(saude) ? cor(saude, true) : "", Number.isFinite(saude) ? "medida pelo BMS do Atta" : "este Atta não mede a saúde da bateria")}
+                    <dl class="mh-dados">
+                        <div><dt>Rodado</dt><dd class="mono">${km == null ? "--" : km >= 1 ? `${num(km, 1)} km` : `${num(km * 1000)} m`}</dd></div>
+                        <div><dt>Horas ligado</dt><dd class="mono">${Number.isFinite(Number(u.horasLigado)) ? `${num(u.horasLigado, 1)} h` : "--"}</dd></div>
+                        <div><dt>Missões</dt><dd class="mono">${num(u.missoes)}${erros ? ` <small>${erros}</small>` : ""}</dd></div>
+                        <div><dt>Emergências</dt><dd class="mono">${num(u.emergencias)}</dd></div>
+                        <div class="mh-largo"><dt>Última manutenção</dt><dd>${ultima ? `${hora(ultima.fim)} · ${esc(ultima.motivo)}` : "nenhuma registrada"}</dd></div>
+                    </dl>
+                </div>
+            </section>
+        </div>`;
+    }
+    document.addEventListener("change", e => {
+        const sel = e.target.closest("[data-manut-hero]");
+        if (sel) { heroAgv = sel.value; desenhar(); }
+    });
+
     function desenhar() {
         const caixa = document.getElementById("manutencaoConteudo");
         if (!caixa) return;
@@ -311,6 +367,7 @@ const Manutencao = (function () {
         </tr>`).join("");
 
         ui.trocarHtml(caixa, `
+            ${htmlHeroManutencao(todos)}
             <section class="card card-sem-padding">
                 <div class="card-barra"><div><h2>Em manutenção agora</h2><div class="card-sub">Fora do despacho e da rotina, sem alertas. O tempo conta como parada planejada.</div></div></div>
                 ${emManut.length ? `<div class="tabela-rolagem"><table class="tabela-usuarios"><thead><tr><th>AGV</th><th>Motivo</th><th>Desde</th><th>Previsão</th><th>Onde</th><th></th></tr></thead><tbody>${linhasAbertas}</tbody></table></div>`

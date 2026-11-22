@@ -385,11 +385,17 @@ const BateriaOperacao = (function () {
         const cmd = comandos[a.id] && (!comandos[a.id].ate || Date.parse(comandos[a.id].ate) > Date.now()) ? comandos[a.id].acao : null;
         const podeCmd = pode("bateria");
         const carregando = info.situacao === "carregando" || info.situacao === "indo carregar";
-        return `<article class="card bt-cartao" data-bt-agv="${esc(a.id)}">
-            <div class="bt-topo"><div><b>${esc(a.nome || a.id)}</b><small class="suave">${esc(a.id)} · ${esc(typeof Modelos !== "undefined" ? Modelos.nome(a.modelo) : a.modelo || "")}</small></div><span class="pilula ${corSit}">${esc(sit)}</span></div>
-            <div class="bt-carga ${cor}"><div class="bt-barra"><i style="width:${pct == null ? 0 : Math.max(2, pct)}%"></i>${[p.critico, p.irCarregarAbaixo, p.cargaAlvo].map(m => `<em style="left:${m}%" title="${m}%"></em>`).join("")}</div>
-                <strong>${pct == null ? "--" : n0(pct)}<small>%</small></strong></div>
-            <p class="suave bt-fonte">${c.medido ? `medido pelo Atta (${esc(B().NIVEIS[c.nivel] || "")})` : pct == null ? "sem dado ainda" : "estimado pelo Eciton (o Atta não mede)"}${p.proprio ? " · regra própria" : ""}</p>
+        // visual novo: a célula (bateria desenhada na vertical, com as marcas de crítico, limite e alvo)
+        const alt = pct == null ? 0 : Math.max(3, Math.min(100, pct));
+        return `<article class="card bt-cartao bt-cel-${cor}${carregando ? " bt-carregando" : ""}" data-bt-agv="${esc(a.id)}">
+            <div class="bt-cel">
+                <div class="bt-celbar" role="img" aria-label="carga ${pct == null ? "desconhecida" : n0(pct) + "%"}"><i style="height:${alt}%"></i>${[p.critico, p.irCarregarAbaixo, p.cargaAlvo].map(m => `<em style="bottom:${m}%" title="${m}%"></em>`).join("")}</div>
+                <div class="bt-cel-info">
+                    <div class="bt-topo"><div><b><span class="bt-id">${esc(a.id)}</span> · ${esc(a.nome || a.id)}</b><small class="suave">${esc(typeof Modelos !== "undefined" ? Modelos.nome(a.modelo) : a.modelo || "")}</small></div><span class="pilula ${corSit}">${esc(sit)}</span></div>
+                    <div class="bt-carga ${cor}"><strong>${pct == null ? "--" : n0(pct)}<small>%</small></strong>${carregando ? `<span class="bt-raio" title="carregando">⚡</span>` : ""}</div>
+                    <p class="suave bt-fonte">${c.medido ? `medido pelo Atta (${esc(B().NIVEIS[c.nivel] || "")})` : pct == null ? "sem dado ainda" : "estimado pelo Eciton (o Atta não mede)"}${p.proprio ? " · regra própria" : ""}</p>
+                </div>
+            </div>
             <dl class="bt-dados">
                 <div><dt>Autonomia</dt><dd>${au.horas == null ? "--" : `~${n1(au.horas)} h`} · ${au.missoes == null ? "--" : `~${au.missoes} missões`}</dd></div>
                 <div><dt>Temperatura</dt><dd>${s.t != null ? `${n1(Number(s.t))} °C` : "--"}</dd></div>
@@ -477,7 +483,8 @@ const BateriaOperacao = (function () {
         const caixa = document.getElementById("bateriasConteudo");
         if (!caixa) return;
         if (!carregado) { caixa.innerHTML = `<div class="empty-state">Carregando…</div>`; return; }
-        const lst = lista().sort((a, b) => String(a.id).localeCompare(String(b.id), "pt-BR", { numeric: true }));
+        // visual novo: quem está online primeiro (como na Frota), depois pelo ID
+        const lst = lista().sort((a, b) => (Number(Boolean(b.online)) - Number(Boolean(a.online))) || String(a.id).localeCompare(String(b.id), "pt-BR", { numeric: true }));
         const lider = typeof Despacho !== "undefined" && Despacho.lider ? Despacho.lider() : { eu: true };
         if (!serie || Date.now() - serieEm > 60000) { serieEm = Date.now(); carregarSerie().catch(() => {}); }
         const html = `<section class="card estudos-topo"><div class="estudo-topo-linha"><div><h2>Baterias</h2>
