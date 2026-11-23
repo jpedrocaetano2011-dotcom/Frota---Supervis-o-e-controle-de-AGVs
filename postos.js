@@ -89,6 +89,7 @@ const Postos = (function () {
                 <input type="text" data-campo="rotulo" value="${esc(b.rotulo || "")}" placeholder="Rótulo (ex.: Pedir kit)" aria-label="Rótulo do botão ${i + 1}" ${pode}>
                 <select data-campo="missao" aria-label="Missão do botão ${i + 1}" ${pode}>${opcoesMissao(b.missao)}</select>
                 <button type="button" class="btn-remover-fila" data-postos="tirarBotao" aria-label="Tirar o botão ${i + 1}" ${pode}>×</button>
+                <label class="posto-botao-carga"><span>O que leva</span><input type="text" data-campo="carga" value="${esc(b.carga || "")}" maxlength="120" placeholder="opcional, ex.: Kit chicote 45 (aparece no Atta e no histórico)" aria-label="O que o botão ${i + 1} leva" ${pode}></label>
                 ${htmlQuemAtende(b, i, pode)}
             </div>`).join("");
         const usuarios = window.Nuvem && Nuvem.emNuvem()
@@ -131,6 +132,8 @@ const Postos = (function () {
                     rotulo: l.querySelector('[data-campo="rotulo"]').value.trim(),
                     missao: l.querySelector('[data-campo="missao"]').value
                 };
+                const carga = (l.querySelector('[data-campo="carga"]')?.value || "").trim().slice(0, 120);
+                if (carga) b.carga = carga;
                 const atende = l.querySelector("[data-atende]");
                 if (atende) {
                     const modelos = [...atende.querySelectorAll('[data-campo="modelo"]')].filter(c => c.checked && !c.disabled).map(c => c.dataset.modelo);
@@ -408,8 +411,17 @@ const TelaPosto = (function () {
         const pedidos = Despacho.lista().filter(p => p.posto === posto.id);
         const ativos = pedidos.filter(p => Despacho.ESTADOS_ATIVOS.includes(p.estado));
         const recentes = pedidos.filter(p => p.estado === "concluido" && Date.now() - (p.concluidoEm || 0) < 60000);
+        const guardados = typeof Despacho.guardados === "function" ? Despacho.guardados().filter(g => g.posto === posto.id) : [];
         const botoes = (posto.botoes || []).map((b, i) => {
             const aberto = ativos.filter(p => p.missao === b.missao).sort((x, y) => y.id - x.id)[0];
+            const guardado = guardados.filter(g => g.missao === b.missao).sort((x, y) => y.em - x.em)[0];
+            if (guardado && !aberto) {
+                return `<div class="posto-pedido cinza guardado">
+                    <div class="posto-pedido-rotulo">${esc(b.rotulo)}</div>
+                    <div class="posto-pedido-status">Guardado neste tablet</div>
+                    <div class="posto-pedido-detalhe">Sem internet: sai sozinho quando a conexão voltar · ${typeof tempoRelativo === "function" ? tempoRelativo(guardado.em) : ""}${guardado.carga ? ` · ${esc(guardado.carga)}` : ""}</div>
+                </div>`;
+            }
             const entregue = !aberto && recentes.filter(p => p.missao === b.missao).sort((x, y) => y.id - x.id)[0];
             const missao = obterMissaoPorId(b.missao);
             if (aberto) {
@@ -423,6 +435,7 @@ const TelaPosto = (function () {
                     <div class="posto-pedido-rotulo">${esc(b.rotulo)} <span class="suave">#${aberto.id}</span>${aberto.origem === "programado" ? ` <span class="posto-tag-auto">automático</span>` : ""}</div>
                     <div class="posto-pedido-status">${esc(s.titulo)}</div>
                     <div class="posto-pedido-detalhe">${esc(s.detalhe)}</div>
+                    ${aberto.carga || aberto.referencia ? `<div class="posto-pedido-carga">${esc([aberto.carga, aberto.referencia].filter(Boolean).join(" · "))}</div>` : ""}
                     <div class="posto-pedido-acoes">${acoes.join("")}</div>
                 </div>${typeof Programacao !== "undefined" ? Programacao.htmlTablet(posto, b, i) : ""}`;
             }
@@ -543,7 +556,7 @@ const TelaPosto = (function () {
         const chave = posto.id + "|" + posto.botoes.indexOf(b);
         if (urgente && pin == null && window.Nuvem && Nuvem.emNuvem()) {
             // quem tem permissão de urgente: cria e marca (sem PIN)
-            const r0 = await Despacho.criar({ missao: b.missao, posto: posto.id, repetir, criadoPor: posto.nome });
+            const r0 = await Despacho.criar({ missao: b.missao, posto: posto.id, repetir, criadoPor: posto.nome, carga: b.carga || "" });
             if (!r0.ok) { ui.aviso(r0.erro, "erro"); return null; }
             const u = await Despacho.tornarUrgente(r0.pedido.id, null);
             ui.aviso(u.ok ? `${b.rotulo}: pedido #${r0.pedido.id} urgente.` : u.erro, u.ok ? "sucesso" : "erro");
@@ -551,7 +564,17 @@ const TelaPosto = (function () {
             return r0.pedido;
         }
         const marcado = juntos.has(chave) || Boolean(document.querySelector(`[data-junto="${CSS.escape(chave)}"]`)?.checked);
-        const r = await Despacho.criar({ missao: b.missao, posto: posto.id, repetir, pin, criadoPor: posto.nome });
+        const r = await Despacho.criar({ missao: b.missao, posto: posto.id, repetir, pin, criadoPor: posto.nome, carga: b.carga || "", guardarSemInternet: true });
+        if (!r.ok && r.guardado) {
+            // sem internet: ficou guardado (o "na mesma viagem" vai junto, preso a ele)
+            if (marcado) {
+                const junto = botaoJunto(posto, b);
+                if (junto) await Despacho.criar({ missao: junto.missao, posto: posto.id, vinculoIdem: r.chave, repetir: true, criadoPor: posto.nome, carga: junto.carga || "", guardarSemInternet: true });
+            }
+            ui.aviso(`${b.rotulo}: sem internet. O pedido ficou guardado neste tablet e sai sozinho quando a conexão voltar.`, "aviso");
+            desenhar();
+            return null;
+        }
         if (!r.ok) {
             if (r.repetido) ui.aviso(`${b.rotulo}: já tem um pedido aguardando. Use “Pedir mais um” se precisar de outro.`, "aviso");
             else ui.aviso(r.erro, "erro");
@@ -560,7 +583,7 @@ const TelaPosto = (function () {
         if (marcado) {
             const junto = botaoJunto(posto, b);
             if (junto) {
-                const r2 = await Despacho.criar({ missao: junto.missao, posto: posto.id, vinculo: r.pedido.id, repetir: true, criadoPor: posto.nome });
+                const r2 = await Despacho.criar({ missao: junto.missao, posto: posto.id, vinculo: r.pedido.id, repetir: true, criadoPor: posto.nome, carga: junto.carga || "" });
                 if (!r2.ok) ui.aviso(`${junto.rotulo}: ${r2.erro}`, "aviso");
             }
         }

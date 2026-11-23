@@ -12,6 +12,7 @@
 <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="style.css">
 <link rel="stylesheet" href="eciton-visual.css">
+<link rel="stylesheet" href="supervisao.css">
 <script src="ui.js"></script>
 <script src="config.js"></script>
 <script src="nuvem.js"></script>
@@ -62,10 +63,12 @@
         <div class="menu-divider"></div>
         <div class="menu-titulo">Operação</div>
         <a href="#" class="menu-item" data-tela="despacho"><svg class="icone" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h10M4 12h7M4 18h10M17 9l4 3-4 3"/></svg><span>Despacho</span><b class="menu-badge" id="menuBadgeDespacho" hidden>0</b></a>
+        <a href="#" class="menu-item" data-tela="alarmes"><svg class="icone" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 16v-5a6 6 0 0 1 12 0v5l2 2H4zM10 20.5a2 2 0 0 0 4 0"/></svg><span>Alarmes</span><b class="menu-badge vermelho" id="menuBadgeAlarmes" hidden>0</b></a>
         <a href="#" class="menu-item" data-tela="programacao"><svg class="icone" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l3 2M9 3h6M18.5 6.5l1.5-1.5"/></svg><span>Programação</span></a>
         <a href="#" class="menu-item" data-tela="postos"><svg class="icone" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21s-7-6.2-7-11.5a7 7 0 0 1 14 0C19 14.8 12 21 12 21zM12 7a2.5 2.5 0 1 0 0 5a2.5 2.5 0 1 0 0-5z"/></svg><span>Postos</span></a>
         <a href="#" class="menu-item" data-tela="missoes"><svg class="icone" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 21V4h11l-2 4 2 4H5"/></svg><span>Missões</span></a>
         <a href="#" class="menu-item" data-tela="indicadores"><svg class="icone" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V4M4 20h16M8 16v-5M12 16V8M16 16v-3M20 16V6"/></svg><span>Indicadores</span></a>
+        <a href="#" class="menu-item" data-tela="linhaTempo"><svg class="icone" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3v18M6 7h0M6 12h0M6 17h0M10 7h10M10 12h7M10 17h9"/><circle cx="6" cy="7" r="1.6"/><circle cx="6" cy="12" r="1.6"/><circle cx="6" cy="17" r="1.6"/></svg><span>Histórico da frota</span></a>
 
         <div class="menu-divider"></div>
         <div class="menu-titulo">Fábrica</div>
@@ -73,6 +76,7 @@
         <a href="#" class="menu-item" data-tela="dispositivos"><svg class="icone" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 3h16v18H4zM9 3v18M13 11h3M13 8h3M6.5 12h0"/></svg><span>Dispositivos</span><b class="menu-badge vermelho" id="menuBadgeDispositivos" hidden>!</b></a>
         <a href="#" class="menu-item" data-tela="sinalizacao"><svg class="icone" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h2M19 12h2M12 3v2M12 19v2M7 7l1.4 1.4M15.6 15.6L17 17M7 17l1.4-1.4M15.6 8.4L17 7"/><circle cx="12" cy="12" r="3.5"/></svg><span>Sinalização</span></a>
         <a href="#" class="menu-item so-nuvem" data-tela="usuarios" hidden><svg class="icone" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 11a4 4 0 1 0 0-8a4 4 0 1 0 0 8zM2 21v-1a6 6 0 0 1 6-6h2a6 6 0 0 1 6 6v1M16 3.5a4 4 0 0 1 0 7.5M22 21v-1a6 6 0 0 0-4-5.6"/></svg><span>Usuários</span></a>
+        <a href="#" class="menu-item" data-tela="integracoes" data-requer="administrar"><svg class="icone" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 7V3M15 7V3M7 7h10v4a5 5 0 0 1-10 0zM12 16v5"/></svg><span>Integrações</span></a>
 
         <!-- 0.22: o estudo de frota é da E4M (o fornecedor); o cliente vê o relatório pelo link -->
         <div class="menu-divider so-fornecedor"></div>
@@ -175,8 +179,15 @@
                 <form class="desp-form" id="despachoForm" onsubmit="return false" data-requer="operar">
                     <label class="campo"><span>Missão</span><select id="despachoMissao"></select></label>
                     <label class="campo"><span>AGV</span><select id="despachoAgv"></select></label>
+                    <label class="campo"><span>Carga <small class="suave">(opcional)</small></span><input type="text" id="despachoCarga" maxlength="120" placeholder="Kit chicote 45" autocomplete="off"></label>
+                    <label class="campo"><span>Referência <small class="suave">(OP, lote)</small></span><input type="text" id="despachoReferencia" maxlength="60" placeholder="OP-4471" autocomplete="off"></label>
                     <button type="button" class="btn btn-primario" id="btnDespachoPedir">Pedir</button>
                 </form>
+                <div class="desp-busca">
+                    <label class="desp-busca-campo"><svg class="icone icone-p" viewBox="0 0 24 24" aria-hidden="true"><path d="M11 4a7 7 0 1 0 0 14a7 7 0 1 0 0-14zM20 20l-4-4"/></svg>
+                        <input type="search" id="despachoBusca" placeholder="Onde está? Carga, referência ou nº do pedido" aria-label="Onde está a carga" autocomplete="off"></label>
+                    <div id="despachoAchados" class="desp-achados" hidden></div>
+                </div>
                 <div id="despachoLista" class="desp-lista"></div>
             </section>
             <section class="card card-sem-padding desp-lado" aria-label="Mapa do despacho">
@@ -191,6 +202,17 @@
     <!-- ========================================================
          FROTA › MODELOS (catálogo)
          ======================================================== -->
+    <!-- 0.26: central de alarmes, histórico da frota (quem fez o quê) e integrações (MES/ERP) -->
+    <section id="alarmes" class="tela">
+        <div id="alarmesConteudo" class="alarmes-tela"></div>
+    </section>
+    <section id="linhaTempo" class="tela">
+        <div id="linhaTempoConteudo" class="linha-tempo-tela"></div>
+    </section>
+    <section id="integracoes" class="tela">
+        <div id="integracoesConteudo" class="integracoes-tela"></div>
+    </section>
+
     <section id="modelos" class="tela">
         <div id="modelosConteudo"></div>
     </section>
@@ -693,6 +715,7 @@
                         <input type="search" id="historicoBusca" name="busca-historico-eciton" placeholder="Buscar evento, missão, tag..." autocomplete="off" readonly aria-label="Buscar evento">
                     </label>
                     <button type="button" class="btn" id="historicoExportar">Exportar CSV</button>
+                    <button type="button" class="btn" id="historicoFrotaToda" title="Todos os Atta, os alarmes, os pedidos e quem fez o quê">Frota toda ›</button>
                     <button type="button" class="btn btn-perigo" id="historicoLimpar">Limpar</button>
                 </div>
             </div>
@@ -1068,7 +1091,7 @@
                    "despachante.js", "despacho.js", "postos.js", "programacao.js",
                    "modelos.js", "manutencao.js", "copias.js", "indicadores.js", "mira.js",
                    "dispositivos.js", "io-virtual.js", "corredores.js", "bateria.js", "bateria-tela.js", "sinalizacao.js", "frota-controle.js", "camadas.js", "estudo.js", "estudo-tela.js",
-                   "pesquisa.js", "estudo-negocio.js", "relatorio-estudo.js", "proposta.js", "estudos-tela.js"]);
+                   "pesquisa.js", "estudo-negocio.js", "relatorio-estudo.js", "proposta.js", "estudos-tela.js", "supervisao.js"]);
 </script>
 <script src="eciton-visual.js"></script>
 </body>

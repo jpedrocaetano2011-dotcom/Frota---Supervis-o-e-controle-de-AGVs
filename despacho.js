@@ -67,7 +67,9 @@ const Despacho = (function () {
             criadoEm: ms(x.criado_em), atribuidoEm: ms(x.atribuido_em), iniciadoEm: ms(x.iniciado_em),
             concluidoEm: ms(x.concluido_em),
             // 0.15: pedido criado pela programação, quando devia sair e quando o material acaba
-            origem: x.origem || "manual", devidoEm: ms(x.devido_em), acabaEm: ms(x.acaba_em), adiantado: Boolean(x.adiantado)
+            origem: x.origem || "manual", devidoEm: ms(x.devido_em), acabaEm: ms(x.acaba_em), adiantado: Boolean(x.adiantado),
+            // 0.26: o que vai no Atta e o número no MES/ERP
+            referencia: x.referencia || "", carga: x.carga || "", externoId: x.externo_id || null
         };
     }
 
@@ -162,18 +164,108 @@ const Despacho = (function () {
         try { return localStorage.getItem("pinLiderLocal") || "1234"; } catch (e) { return "1234"; }
     }
 
-    // { missao, posto, agvFixo, vinculo, repetir, pin } -> { ok, pedido, erro, repetido }
+    /* ---------------- 0.26: pedidos guardados sem internet (tablet do posto) ----------------
+       Sem internet, o pedido do tablet fica guardado aqui com uma chave; quando a
+       conexão volta, sai com a mesma chave (o banco devolve o mesmo pedido se ele
+       já tinha entrado). Pedido urgente com PIN não fica guardado (o PIN é
+       conferido na nuvem e não fica neste aparelho). Guardado há mais de 1 h é
+       descartado, com aviso: o material pode não fazer mais falta. */
+    const CHAVE_GUARDADOS = "pedidosSemInternet";
+    const VALIDADE_GUARDADO = 60 * 60000;
+    let reenviando = false;
+    const novaChave = () => "t" + Date.now().toString(36) + Math.random().toString(36).slice(2, 10) + Math.random().toString(36).slice(2, 6);
+    const semInternet = () => typeof Conexao !== "undefined" && !Conexao.online();
+    const erroDeRede = e => /Failed to fetch|NetworkError|Load failed|Sem conexão|network|fetch/i.test(String(e?.message || e || ""));
+    function guardados() {
+        try { const l = JSON.parse(localStorage.getItem(CHAVE_GUARDADOS) || "[]"); return Array.isArray(l) ? l : []; } catch (e) { return []; }
+    }
+    function gravarGuardados(l) {
+        try { localStorage.setItem(CHAVE_GUARDADOS, JSON.stringify(l)); } catch (e) { /* sem espaço */ }
+        avisar();
+    }
+    function guardar(dados) {
+        const l = guardados();
+        const g = { idem: dados.idem, em: agora(), missao: dados.missao, posto: dados.posto || null, agvFixo: dados.agvFixo || null,
+                    repetir: Boolean(dados.repetir), vinculoIdem: dados.vinculoIdem || null, criadoPor: dados.criadoPor || "",
+                    referencia: dados.referencia || "", carga: dados.carga || "" };
+        l.push(g);
+        gravarGuardados(l);
+        return g;
+    }
+    async function reenviarGuardados() {
+        if (reenviando || !usarNuvem() || semInternet()) return;
+        let l = guardados();
+        if (!l.length) return;
+        reenviando = true;
+        const feitos = {};          // idem -> id do pedido (para o "na mesma viagem")
+        let enviados = 0;
+        try {
+            // velhos demais: descarta
+            const velhos = l.filter(g => agora() - g.em > VALIDADE_GUARDADO);
+            if (velhos.length) {
+                l = l.filter(g => !velhos.includes(g));
+                gravarGuardados(l);
+                if (typeof ui !== "undefined") ui.aviso(`${velhos.length} pedido${velhos.length > 1 ? "s" : ""} guardado${velhos.length > 1 ? "s" : ""} há mais de 1 hora sem internet ${velhos.length > 1 ? "foram descartados" : "foi descartado"}. Peça de novo se ainda precisar.`, "aviso");
+            }
+            for (const g of guardados()) {
+                let resposta;
+                try {
+                    // (o rpc do supabase-js é "thenable", sem .catch)
+                    resposta = await Nuvem.cliente().rpc("criar_pedido", {
+                        p_empresa: Nuvem.empresa().id, p_missao: g.missao, p_posto: g.posto, p_agv: g.agvFixo,
+                        p_vinculo: g.vinculoIdem ? (feitos[g.vinculoIdem] ?? null) : null, p_repetir: g.repetir, p_pin: null,
+                        p_referencia: g.referencia || null, p_carga: g.carga || null, p_idem: g.idem
+                    });
+                } catch (e) { resposta = { error: e }; }
+                const { data, error } = resposta;
+                if (error && erroDeRede(error)) break;            // caiu de novo: tenta depois
+                gravarGuardados(guardados().filter(x => x.idem !== g.idem));
+                if (error) {
+                    const repetido = error.hint === "repetido" || /igual aguardando/.test(error.message || "");
+                    if (typeof ui !== "undefined") ui.aviso(repetido ? `${nomeMissao(g.missao)}: já tinha um pedido igual na fila; o guardado não foi repetido.` : `Pedido guardado (${nomeMissao(g.missao)}) não entrou: ${erroDe(error)}`, repetido ? "aviso" : "erro");
+                    continue;
+                }
+                const novo = doBanco(data);
+                feitos[g.idem] = novo.id;
+                if (!lista.some(p => p.id === novo.id)) lista.push(novo);
+                enviados++;
+            }
+        } finally {
+            reenviando = false;
+            if (enviados) { avisar(); acordar(); if (typeof ui !== "undefined") ui.aviso(`${enviados} pedido${enviados > 1 ? "s" : ""} guardado${enviados > 1 ? "s" : ""} ${enviados > 1 ? "entraram" : "entrou"} na fila.`, "sucesso"); }
+        }
+    }
+
+    // { missao, posto, agvFixo, vinculo, repetir, pin, carga, referencia, guardarSemInternet, vinculoIdem }
+    //   -> { ok, pedido, erro, repetido, guardado }
     async function criar(dados) {
         const missao = String(dados.missao || "");
         const posto = dados.posto || null;
         const agvFixo = dados.agvFixo || null;
+        const carga = String(dados.carga || "").trim().slice(0, 120);
+        const referencia = String(dados.referencia || "").trim().slice(0, 60);
         if (!podeNivel("pedir")) return { ok: false, erro: "Seu perfil não permite pedir missões." };
         try {
             if (usarNuvem()) {
-                const { data, error } = await Nuvem.cliente().rpc("criar_pedido", {
-                    p_empresa: Nuvem.empresa().id, p_missao: missao, p_posto: posto, p_agv: agvFixo,
-                    p_vinculo: dados.vinculo ?? null, p_repetir: Boolean(dados.repetir), p_pin: dados.pin ?? null
-                });
+                const idem = dados.idem || novaChave();
+                const podeGuardar = dados.guardarSemInternet && dados.pin == null;
+                if (semInternet()) {
+                    if (podeGuardar) return { ok: false, guardado: true, chave: guardar(Object.assign({}, dados, { idem, carga, referencia })).idem, erro: "Sem internet: o pedido ficou guardado neste tablet e sai quando a conexão voltar." };
+                    return { ok: false, erro: dados.pin != null ? "Pedido urgente com PIN precisa de internet (o PIN é conferido na nuvem)." : "Sem internet agora. Tente de novo quando a conexão voltar." };
+                }
+                let r;
+                try {
+                    r = await Nuvem.cliente().rpc("criar_pedido", {
+                        p_empresa: Nuvem.empresa().id, p_missao: missao, p_posto: posto, p_agv: agvFixo,
+                        p_vinculo: dados.vinculo ?? null, p_repetir: Boolean(dados.repetir), p_pin: dados.pin ?? null,
+                        p_referencia: referencia || null, p_carga: carga || null, p_idem: idem
+                    });
+                } catch (e) { r = { error: e }; }
+                const { data, error } = r;
+                if (error && erroDeRede(error)) {
+                    if (typeof Conexao !== "undefined") Conexao.checar();
+                    if (podeGuardar) return { ok: false, guardado: true, chave: guardar(Object.assign({}, dados, { idem, carga, referencia })).idem, erro: "Sem internet: o pedido ficou guardado neste tablet e sai quando a conexão voltar." };
+                }
                 if (error) return { ok: false, erro: erroDe(error), repetido: error.hint === "repetido" || /igual aguardando/.test(error.message || "") };
                 if (data?.erro) return { ok: false, erro: data.erro };
                 const novo = doBanco(data);
@@ -200,7 +292,8 @@ const Despacho = (function () {
                 id: ++d.seq, missao, posto, agvFixo, prioridade: urgente ? 3 : Math.max(0, Math.min(3, Number(m.prioridade ?? 1))),
                 urgente, urgentePor: urgente ? "líder (PIN)" : null, estado: "pendente", agv: null, motivo: "", eta: null,
                 vinculo: dados.vinculo ?? null, criadoPor: dados.criadoPor || (posto ? `Posto ${posto}` : "Despacho"),
-                criadoEm: agora(), atribuidoEm: null, iniciadoEm: null, concluidoEm: null, origem: "manual", devidoEm: null, acabaEm: null, adiantado: false
+                criadoEm: agora(), atribuidoEm: null, iniciadoEm: null, concluidoEm: null, origem: "manual", devidoEm: null, acabaEm: null, adiantado: false,
+                carga, referencia, externoId: null
             };
             // pedido à mão num botão programado: adiantou o automático
             if (posto && typeof Programacao !== "undefined" && Programacao.aoPedidoManual(posto, missao, novo.id)) novo.adiantado = true;
@@ -617,7 +710,62 @@ const Despacho = (function () {
         iniciarTempoReal();
         await renovarLideranca();
         setInterval(ciclo, 1000);
+        // 0.26: pedidos guardados sem internet saem assim que der
+        setInterval(() => { if (guardados().length) reenviarGuardados(); }, 5000);
         ciclo();
+    }
+
+    /* ---------------- 0.26: rastreabilidade (o que vai em cada Atta, onde está) ---------------- */
+
+    const cargaDe = p => [p.carga, p.referencia].filter(Boolean).join(" · ");
+    // linha "Leva" no cartão do Atta
+    function linhaCarga(agv) {
+        const p = lista.filter(x => x.agv === agv.id && ["atribuido", "em_execucao"].includes(x.estado) && (x.carga || x.referencia))
+            .sort((a, b) => (b.atribuidoEm || 0) - (a.atribuidoEm || 0))[0];
+        if (!p) return "";
+        return `<dt>Leva</dt><dd class="carga-linha" title="Pedido #${p.id} · ${esc(p.missao)}">${esc(cargaDe(p))}</dd>`;
+    }
+    // onde está o pedido agora, em uma frase
+    function ondeEsta(p) {
+        const agv = p.agv && typeof agvs === "object" ? agvs[p.agv] : null;
+        const posicao = agv && typeof descreverPosicaoAGV === "function" && (agv.online || agv.pontoAtual) ? descreverPosicaoAGV(agv) : "";
+        const f = faltam(p);
+        if (p.estado === "pendente") {
+            const fila = Despachante.ordenar(lista.filter(x => x.estado === "pendente"), agora(), configuracao());
+            const pos = fila.findIndex(x => x.id === p.id) + 1;
+            return `Na fila${pos ? ` (${pos}º)` : ""}, esperando um Atta · pedido ${typeof tempoRelativo === "function" ? tempoRelativo(p.criadoEm) : ""}`;
+        }
+        if (p.estado === "atribuido") return `Com o ${p.agv}, indo buscar${posicao ? ` · agora em ${posicao}` : ""}${f != null ? ` · termina em ~${textoTempo(f)}` : ""}`;
+        if (p.estado === "em_execucao") return `No ${p.agv}${posicao ? `, em ${posicao}` : ""}${p.posto ? ` · indo para o posto ${p.posto}` : ""}${f != null ? ` · chega em ~${textoTempo(f)}` : ""}`;
+        if (p.estado === "concluido") return `Entregue${p.concluidoEm ? ` às ${new Date(p.concluidoEm).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}` : ""}${p.posto ? ` no posto ${p.posto}` : ""}${p.agv ? ` pelo ${p.agv}` : ""}`;
+        if (p.estado === "falhou") return `Falhou${p.agv ? ` (${p.agv})` : ""}${p.motivo ? `: ${p.motivo}` : ""}`;
+        return `Cancelado${p.motivo ? ` (${p.motivo})` : ""}`;
+    }
+    let buscaVersao = 0;
+    async function buscarOndeEsta(termo) {
+        const caixa = document.getElementById("despachoAchados");
+        if (!caixa) return;
+        const q = String(termo || "").trim();
+        const v = ++buscaVersao;
+        if (q.length < 2) { caixa.hidden = true; caixa.innerHTML = ""; return; }
+        const ql = q.toLowerCase().replace(/^#/, "");
+        let achados = lista.filter(p => String(p.id) === ql || (p.carga || "").toLowerCase().includes(ql) || (p.referencia || "").toLowerCase().includes(ql) || (p.externoId || "").toLowerCase().includes(ql));
+        if (usarNuvem() && !semInternet()) {
+            const limpo = q.replace(/[,()*%\\]/g, " ").trim();
+            if (limpo) {
+                const desde = new Date(agora() - 7 * 86400000).toISOString();
+                const r = await Nuvem.cliente().from("pedidos").select("*").eq("empresa_id", Nuvem.empresa().id).gte("criado_em", desde)
+                    .or(`carga.ilike.*${limpo}*,referencia.ilike.*${limpo}*,externo_id.ilike.*${limpo}*`).order("id", { ascending: false }).limit(20);
+                if (v !== buscaVersao) return;
+                (r.data || []).map(doBanco).forEach(p => { if (!achados.some(x => x.id === p.id)) achados.push(lista.find(x => x.id === p.id) || p); });
+            }
+        }
+        achados = achados.sort((a, b) => (ESTADOS_ATIVOS.includes(b.estado) ? 1 : 0) - (ESTADOS_ATIVOS.includes(a.estado) ? 1 : 0) || b.id - a.id).slice(0, 12);
+        caixa.hidden = false;
+        caixa.innerHTML = achados.length ? achados.map(p => `<button type="button" class="desp-achado ${ESTADOS_ATIVOS.includes(p.estado) ? "ativo" : ""}" data-achado="${p.id}">
+                <span class="desp-achado-1"><b>${esc(cargaDe(p) || p.missao)}</b><span class="suave">#${p.id} · ${esc(p.missao)}${p.externoId ? ` · MES ${esc(p.externoId)}` : ""}</span></span>
+                <span class="desp-achado-2"><span class="pilula ${corEstado(p)}">${textoEstado(p)}</span>${esc(ondeEsta(p))}</span>
+            </button>`).join("") : `<p class="suave desp-vazio">Nenhum pedido com “${esc(q)}” nos últimos 7 dias.</p>`;
     }
 
     /* ========================================================
@@ -689,12 +837,15 @@ const Despacho = (function () {
     async function pedirPeloDespacho() {
         const missao = document.getElementById("despachoMissao")?.value;
         const agvFixo = document.getElementById("despachoAgv")?.value || null;
+        const campoCarga = document.getElementById("despachoCarga"), campoRef = document.getElementById("despachoReferencia");
+        const carga = campoCarga?.value.trim() || "", referencia = campoRef?.value.trim() || "";
         if (!missao) { ui.aviso("Escolha a missão.", "aviso"); return; }
-        let r = await criar({ missao, agvFixo, criadoPor: "Despacho" });
+        let r = await criar({ missao, agvFixo, carga, referencia, criadoPor: "Despacho" });
         if (!r.ok && r.repetido) {
-            if (await ui.confirmar({ titulo: "Pedido repetido", texto: `${r.erro} Pedir mais um mesmo assim?`, confirmar: "Pedir mais um" })) r = await criar({ missao, agvFixo, repetir: true, criadoPor: "Despacho" });
+            if (await ui.confirmar({ titulo: "Pedido repetido", texto: `${r.erro} Pedir mais um mesmo assim?`, confirmar: "Pedir mais um" })) r = await criar({ missao, agvFixo, carga, referencia, repetir: true, criadoPor: "Despacho" });
             else return;
         }
+        if (r.ok) { if (campoCarga) campoCarga.value = ""; if (campoRef) campoRef.value = ""; }
         if (r.ok) ui.aviso(`Pedido #${r.pedido.id} na fila${agvFixo ? ` para o AGV ${agvFixo}` : ""}.`, "sucesso");
         else ui.aviso(r.erro, "erro");
         desenhar();
@@ -719,7 +870,7 @@ const Despacho = (function () {
                 <span class="desp-num">#${p.id}</span>
                 <strong>${esc(p.missao)}</strong><span class="suave">${esc(nomeMissao(p.missao))}</span>
                 <span class="pilula ${p.urgente ? "vermelho" : p.prioridade >= 2 ? "ambar" : ""}">${nomePrioridade(p)}</span>
-                ${p.origem === "programado" ? `<span class="pilula azul" title="Criado pela programação do posto">programado</span>` : p.adiantado ? `<span class="pilula" title="Pedido à mão antes do automático">adiantado</span>` : ""}
+                ${p.origem === "programado" ? `<span class="pilula azul" title="Criado pela programação do posto">programado</span>` : p.origem === "integracao" ? `<span class="pilula azul" title="${esc(p.criadoPor || "MES/ERP")}${p.externoId ? ` · nº ${esc(p.externoId)}` : ""}">MES</span>` : p.adiantado ? `<span class="pilula" title="Pedido à mão antes do automático">adiantado</span>` : ""}
                 <span class="pilula ${corEstado(p)}">${textoEstado(p)}</span>
             </div>
             <div class="desp-linha2">
@@ -727,6 +878,7 @@ const Despacho = (function () {
                 <span>${agvTxt}</span>
                 <span class="suave">${esc(tempo)}</span>
             </div>
+            ${p.carga || p.referencia ? `<div class="desp-carga">${ui.icone("caixa", "icone-p")}<span>${esc(cargaDe(p))}</span></div>` : ""}
             ${porQue(p) ? `<div class="desp-motivo">${esc(porQue(p))}</div>` : ""}
             ${acoes.length ? `<div class="desp-acoes">${acoes.join("")}</div>` : ""}
         </article>`;
@@ -802,6 +954,20 @@ const Despacho = (function () {
         desenhar();
     });
     document.getElementById("btnDespachoPedir")?.addEventListener("click", pedirPeloDespacho);
+    // 0.26: onde está?
+    let timerBusca = null;
+    document.getElementById("despachoBusca")?.addEventListener("input", e => { clearTimeout(timerBusca); const v = e.target.value; timerBusca = setTimeout(() => buscarOndeEsta(v), 300); });
+    document.addEventListener("click", e => {
+        const b = e.target.closest("[data-achado]");
+        if (!b) return;
+        const id = Number(b.dataset.achado);
+        if (lista.some(p => p.id === id)) {
+            selecionado = id;
+            if (!ESTADOS_ATIVOS.includes(lista.find(p => p.id === id).estado)) mostrarFinais = true;
+            desenhar(); renderizarMapa();
+            document.querySelector(`#despachoLista [data-pedido="${id}"]`)?.scrollIntoView({ block: "center", behavior: "smooth" });
+        }
+    });
 
     /* ---------------- mapa do Despacho ---------------- */
 
@@ -890,6 +1056,8 @@ const Despacho = (function () {
         criar, criarProgramado, tornarUrgente, alterarPrioridade, cancelar, liberar,
         aoStatusMissao, aoEventoMissao, aoRemoverDaFila, ouvir: f => ouvintes.add(f),
         nomeMissao, textoEstado, corEstado, faltam, textoTempo, porQue, nomePrioridade, postos: postosAtuais,
-        ESTADOS_ATIVOS, pinLocal
+        ESTADOS_ATIVOS, pinLocal,
+        // 0.26
+        guardados, reenviarGuardados, linhaCarga, ondeEsta, buscarOndeEsta, cargaDe
     };
 })();

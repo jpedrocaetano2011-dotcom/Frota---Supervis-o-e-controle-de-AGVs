@@ -1850,6 +1850,7 @@ function registrarEventoHistorico(agvId, mensagem, caminho = "evento") {
         evento: dados
     });
     if (typeof Registro !== "undefined") Registro.evento(agv.id, dados, categoria);
+    if (typeof Atividade !== "undefined") { try { Atividade.eventoAgv(agv.id, dados, categoria); } catch (e) { /* ignora */ } }
 
     // Troca de broker: avisa quem está olhando
     const nomeEvento = dados && typeof dados === "object" ? dados.evento : "";
@@ -1874,7 +1875,9 @@ function canalDisponivel(agv) {
 function publicar(caminho, mensagem, id = agvSelecionado, qos = 1) {
 
     if (id && agvs[id]?.virtual && typeof AgvVirtual !== "undefined") {
-        return AgvVirtual.receberComando(id, caminho, String(mensagem));
+        const r = AgvVirtual.receberComando(id, caminho, String(mensagem));
+        if (r !== false && typeof Atividade !== "undefined") { try { Atividade.comando(id, caminho, mensagem); } catch (e) { /* ignora */ } }
+        return r;
     }
 
     if (window.Nuvem && !Nuvem.podePublicar(caminho)) return false;
@@ -1887,6 +1890,8 @@ function publicar(caminho, mensagem, id = agvSelecionado, qos = 1) {
     }
 
     const topico = gerarTopico(id, caminho);
+    // 0.26: comando que uma pessoa mandou (parar, rearmar, partida...) entra em "quem fez o quê"
+    if (typeof Atividade !== "undefined") { try { Atividade.comando(id, caminho, mensagem); } catch (e) { /* ignora */ } }
 
     if (qos > 0) {
         console.log("PUBLICANDO:", topico, mensagem);
@@ -2175,6 +2180,7 @@ function renderizarFrota() {
                     </div>
                     <dl class="lista-dl">
                         <dt>Posição</dt><dd>${escaparHtml(agv.online || agv.pontoAtual ? descreverPosicaoAGV(agv) : "--")}</dd>
+                        ${typeof Despacho !== "undefined" && Despacho.linhaCarga ? Despacho.linhaCarga(agv) : ""}
                         ${typeof Sinalizacao !== "undefined" ? Sinalizacao.linhaCartao(agv) : ""}
                         <dt>Sinal</dt><dd class="mono">${barrasSinalHtml(agv)}<span>${escaparHtml(rotuloSinal(agv))}</span></dd>
                         ${linhaBateriaCard(agv)}
@@ -2391,7 +2397,10 @@ const informacoesTelas = {
     indicadores: ["Indicadores", "O que a frota fez: entregas, disponibilidade, paradas, tráfego e ganhos"],
     estudo: ["Estudo desta planta", "Quantos Atta esta empresa precisa: simulação do turno na planta publicada, com relatório (só a E4M)"],
     estudos: ["Estudos de frota", "Prospects: questionário, planta de estudo, simulação, ações, dinheiro e relatório (só a E4M)"],
-    programacao: ["Programação", "Botões dos postos que pedem sozinhos: pelo consumo, a cada X minutos ou em horários fixos"]
+    programacao: ["Programação", "Botões dos postos que pedem sozinhos: pelo consumo, a cada X minutos ou em horários fixos"],
+    alarmes: ["Alarmes", "O que precisa de alguém agora, quem já viu e em quanto tempo foi resolvido"],
+    linhaTempo: ["Histórico da frota", "Quem fez o quê, os alarmes, os pedidos e os eventos de todos os Atta, numa linha só"],
+    integracoes: ["Integrações", "MES/ERP: o sistema da fábrica pede, acompanha e cancela entregas pela API"]
 };
 
 const TELAS_DO_AGV = ["visaoGeral", "controleManual", "sensores", "diagnostico", "historico", "configuracoes"];
@@ -2460,6 +2469,9 @@ function mudarTela(nomeTela) {
     if (nomeTela === "estudos" && typeof EstudosTela !== "undefined") EstudosTela.abrir();
     if (nomeTela === "programacao" && typeof Programacao !== "undefined") Programacao.abrir();
     if (nomeTela === "configuracoes" && typeof Copias !== "undefined") Copias.abrir();
+    if (nomeTela === "alarmes" && typeof Alarmes !== "undefined") Alarmes.abrir();
+    if (nomeTela === "linhaTempo" && typeof Atividade !== "undefined") Atividade.abrir();
+    if (nomeTela === "integracoes" && typeof Integracoes !== "undefined") Integracoes.abrir();
     renderizarAlertaGlobal();
     renderizarDadosTelaAtual();
     window.scrollTo({ top: 0 });

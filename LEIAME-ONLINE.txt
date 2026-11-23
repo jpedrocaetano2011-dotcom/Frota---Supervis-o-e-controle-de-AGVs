@@ -1,39 +1,44 @@
-ECITON — VERSÃO ONLINE (produção: Vercel + Supabase + EMQX na nuvem)
-=====================================================================
+ECITON 0.26 — VERSÃO ONLINE (Vercel + Supabase + EMQX na nuvem)
+=================================================================
 
-Esta é a versão 0.25 do Eciton (a 0.24 com o visual novo), pronta pra subir online.
-Veja o LEIAME-VISUAL.md: no Supabase, rode de novo o 01_esquema.sql (ambiente do cliente).
-É o site inteiro (abra o index.html). O broker é o EMQX na nuvem e os
-dados/login são do Supabase — é o modo de produção normal.
+O site inteiro (abra o index.html). O broker é o EMQX na nuvem e o login e os
+dados são do Supabase: o modo de produção normal.
 
-O QUE VOCÊ PRECISA FAZER ANTES DE PUBLICAR
-------------------------------------------
-1. Preencher o config.js com o SEU Supabase:
+O QUE HÁ DE NOVO
+----------------
+- 0.26 (supervisão): Histórico da frota com quem fez o quê, faixa no rodapé,
+  central de alarmes com som, aviso de sem internet e tablet que guarda o pedido,
+  carga e "Onde está?", integração com MES/ERP e relatório de turno.
+  Veja LEIAME-0.26.md (e INTEGRACAO-MES.md, para o TI do cliente).
+- 0.25 (visual novo): veja LEIAME-VISUAL.md.
+
+ANTES DE PUBLICAR
+-----------------
+1. NO SUPABASE (SQL Editor), nesta ordem:
+     01_esquema.sql      sempre (rode de novo, inteiro: nada é apagado)
+     03_alertas.sql      se usa os alertas por e-mail (rode de novo)
+     04_integracoes.sql  se o MES vai receber avisos (precisa de pg_cron e pg_net)
+   E publique de novo a Edge Function da Mira: banco/mira/index.ts.
+   Os .sql estão na pasta "banco" desta entrega.
+
+2. config.js: este pacote traz o config.js VAZIO, como veio na 0.24. NÃO suba ele
+   por cima do seu. O seu tem:
      url   = Project URL          (https://xxxx.supabase.co)
      chave = publishable key      (sb_publishable_...)  — é pública, pode ficar no site
-   NUNCA ponha a service_role / secret key aqui.
-   (Eu deixei o config.js VAZIO de propósito, exatamente como veio na 0.24 —
-    não coloquei credenciais suas no código.)
-
-2. O config.js NÃO tem o bloco "mqttLocal" — isso é de propósito: em produção
-   o site usa o broker da empresa (EMQX), configurado em Usuários › MQTT.
+   NUNCA ponha a service_role / secret key no site.
+   Em produção o config.js NÃO tem o bloco "mqttLocal": o site usa o broker da
+   empresa (EMQX), configurado em Usuários › MQTT.
 
 DEPLOY NA VERCEL
 ----------------
-- É um site estático (HTML/JS/CSS), sem build. Suba a pasta inteira.
-- Ao atualizar o site depois, suba os arquivos SEM sobrescrever o seu config.js
-  (o config.js você mantém separado, com as suas chaves).
+- Site estático (HTML/JS/CSS), sem build. Suba a pasta inteira, menos o config.js.
 
-BROKER (EMQX) E AGVs
+BROKER (EMQX) E ATTA
 --------------------
 - O endereço e os usuários do MQTT da empresa ficam em Usuários › MQTT
   (wss://SEU-ENDERECO.emqxsl.com:8084/mqtt). O firmware do Atta usa o mesmo
   endereço na porta 8883, com o certificado do EMQX.
 
-IMPORTAR PLANTA EM DXF (já incluso nesta versão)
-------------------------------------------------
-- Planta › editor › "Importar DXF": lê o desenho do AutoCAD (salve como DXF),
-  põe por baixo da planta em escala, e você marca cada camada como
-  "fundo", "parede" (vira sólido: a fita não atravessa e aparece no 3D) ou
-  "oculta". Dá pra posicionar (x, y, rotação, escala) e editar em cima.
-  DWG não: no AutoCAD, Salvar como › DXF (ou ODA File Converter, grátis).
+IMPORTAR PLANTA EM DXF
+----------------------
+- Planta › editor › "Importar DXF" (DWG não: no AutoCAD, Salvar como › DXF).

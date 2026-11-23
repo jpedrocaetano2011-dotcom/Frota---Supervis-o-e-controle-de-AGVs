@@ -110,8 +110,9 @@ const Indicadores = (function () {
     "use strict";
 
     const ABAS = [["resumo", "Resumo"], ["entregas", "Entregas"], ["frota", "Frota"], ["paradas", "Paradas"],
-                  ["trafego", "Tráfego"], ["ganhos", "Ganhos"], ["manutencao", "Manutenção"]];
-    const PERIODOS = [["hoje", "Hoje"], ["7", "7 dias"], ["30", "30 dias"]];
+                  ["trafego", "Tráfego"], ["ganhos", "Ganhos"], ["manutencao", "Manutenção"], ["ocorrencias", "Alarmes e ações"]];
+    // 0.26: "Turno" = o turno de agora (Turnos e berços › calendário); sem calendário, as últimas 8 h
+    const PERIODOS = [["turno", "Turno"], ["turnoAnterior", "Turno anterior"], ["hoje", "Hoje"], ["7", "7 dias"], ["30", "30 dias"]];
     const ESTADOS = {
         missao: ["Em missão", "var(--accent)"], pronto: ["Pronto, sem missão", "var(--green)"], atencao: ["Atenção (obstáculo, confirmação)", "var(--amber)"],
         falha: ["Falha", "var(--red)"], emergencia: ["Emergência", "#8f1d1d"], offline: ["Sem sinal", "var(--muted)"],
@@ -137,27 +138,56 @@ const Indicadores = (function () {
         catch (e) { return { minutosPorEntrega: 6, custoHora: 35 }; }
     }
 
+    // o turno do calendário que contém "t" (ou null)
+    function turnoEm(t) {
+        try {
+            if (typeof Calendario === "undefined" || !Calendario.atual || !Calendario.turnoAgora) return null;
+            const x = Calendario.turnoAgora(Calendario.atual(), t);
+            return x && x.inicioMs ? x : null;
+        } catch (e) { return null; }
+    }
     function intervalo() {
         const ate = Date.now();
         if (periodo === "hoje") { const d = new Date(); d.setHours(0, 0, 0, 0); return { desde: d.getTime(), ate }; }
+        if (periodo === "turno") {
+            const t = turnoEm(ate);
+            return t ? { desde: t.inicioMs, ate, turno: t.nome || "Turno atual" } : { desde: ate - 8 * H, ate, turno: "Últimas 8 h (sem turno no calendário agora)" };
+        }
+        if (periodo === "turnoAnterior") {
+            // anda para trás até achar um turno que não seja o de agora
+            const atual = turnoEm(ate);
+            let t = atual ? atual.inicioMs - 60000 : ate;
+            for (let i = 0; i < 24 * 6; i++, t -= 10 * 60000) {
+                const x = turnoEm(t);
+                if (x && (!atual || x.inicioMs !== atual.inicioMs)) return { desde: x.inicioMs, ate: Math.min(x.fimMs, ate), turno: x.nome || "Turno anterior" };
+            }
+            const fim = atual ? atual.inicioMs : ate - 8 * H;
+            return { desde: fim - 8 * H, ate: fim, turno: "8 h antes do turno atual (sem turno anterior no calendário)" };
+        }
         return { desde: ate - Number(periodo) * 86400000, ate };
     }
 
     /* ---------------- dados ---------------- */
 
     async function buscar() {
-        const { desde, ate } = intervalo();
-        if (demo()) return Object.assign(exemplo(desde, ate), { desde, ate, exemplo: true });
-        let estados = [], eventos = [], pedidos = [], pausas = [];
+        const { desde, ate, turno } = intervalo();
+        if (demo()) return Object.assign(exemplo(desde, ate), { desde, ate, turno, exemplo: true, alarmes: [], acoes: [] });
+        let estados = [], eventos = [], pedidos = [], pausas = [], alarmes = [], acoes = [];
         if (naNuvem()) {
             const c = Nuvem.cliente(), emp = Nuvem.empresa().id;
             const antes = new Date(desde - 2 * 86400000).toISOString();
-            const [e, v, p] = await Promise.all([
-                c.from("estados_frota").select("agv, em, estado, ponto, missao").eq("empresa_id", emp).gte("em", antes).order("em").limit(20000),
-                c.from("eventos_frota").select("agv, em, categoria, evento, mensagem, ponto").eq("empresa_id", emp).gte("em", new Date(desde).toISOString()).order("em").limit(10000),
-                c.from("pedidos").select("id, missao, posto, agv, estado, prioridade, urgente, criado_em, atribuido_em, iniciado_em, concluido_em, origem, acaba_em, adiantado").eq("empresa_id", emp)
-                    .gte("criado_em", new Date(desde).toISOString()).order("criado_em").limit(10000)
+            const deIso = new Date(desde).toISOString(), ateIso = new Date(ate).toISOString();
+            const [e, v, p, al, ac] = await Promise.all([
+                c.from("estados_frota").select("agv, em, estado, ponto, missao").eq("empresa_id", emp).gte("em", antes).lte("em", ateIso).order("em").limit(20000),
+                c.from("eventos_frota").select("agv, em, categoria, evento, mensagem, ponto").eq("empresa_id", emp).gte("em", deIso).lte("em", ateIso).order("em").limit(10000),
+                c.from("pedidos").select("*").eq("empresa_id", emp)
+                    .gte("criado_em", deIso).lte("criado_em", ateIso).order("criado_em").limit(10000),
+                // 0.26: alarmes e quem fez o quê
+                c.from("alarmes").select("*").eq("empresa_id", emp).gte("inicio", deIso).lte("inicio", ateIso).order("inicio").limit(5000),
+                c.from("acoes").select("*").eq("empresa_id", emp).gte("em", deIso).lte("em", ateIso).order("em").limit(10000)
             ]);
+            alarmes = (al.data || []).map(x => ({ agv: x.agv, tipo: x.tipo, sev: x.severidade, titulo: x.titulo, inicio: ms(x.inicio), fim: ms(x.fim), recNome: x.reconhecido_nome, recEm: ms(x.reconhecido_em), nota: x.nota || "" }));
+            acoes = (ac.data || []).map(x => ({ em: ms(x.em), quem: x.nome, auto: x.automatico, agv: x.agv, codigo: x.acao, texto: x.mensagem }));
             if (e.error && !/does not exist|relation/i.test(e.error.message)) throw e.error;
             estados = e.data || []; eventos = v.data || [];
             const pz = await c.from("programacao_eventos").select("posto, missao, em, tipo, motivo, por_nome, pessoa").eq("empresa_id", emp)
@@ -165,16 +195,20 @@ const Indicadores = (function () {
             pausas = (pz.data || []).map(x => Object.assign({}, x, { em: ms(x.em) }));
             pedidos = (p.data || []).map(x => ({ id: x.id, missao: x.missao, posto: x.posto, agv: x.agv, estado: x.estado, urgente: x.urgente,
                 criadoEm: ms(x.criado_em), atribuidoEm: ms(x.atribuido_em), iniciadoEm: ms(x.iniciado_em), concluidoEm: ms(x.concluido_em),
-                origem: x.origem || "manual", acabaEm: ms(x.acaba_em), adiantado: Boolean(x.adiantado) }));
+                origem: x.origem || "manual", acabaEm: ms(x.acaba_em), adiantado: Boolean(x.adiantado),
+                carga: x.carga || "", referencia: x.referencia || "", criadoPor: x.criado_por_nome || "", motivo: x.motivo || "", externoId: x.externo_id || "" }));
         } else {
             const d = Registro.lerLocal();
             estados = d.estados; eventos = d.eventos.filter(x => ms(x.em) >= desde);
             pedidos = (typeof Despacho !== "undefined" ? Despacho.lista() : []).filter(x => ms(x.criadoEm) >= desde);
             pausas = (typeof Programacao !== "undefined" ? Programacao.eventos() : []).filter(x => ["pausada", "retomada"].includes(x.tipo)).map(x => Object.assign({}, x, { em: ms(x.em) })).sort((a, b) => a.em - b.em);
+            estados = estados.filter(x => ms(x.em) <= ate); eventos = eventos.filter(x => ms(x.em) <= ate); pedidos = pedidos.filter(x => ms(x.criadoEm) <= ate);
+            alarmes = (typeof Alarmes !== "undefined" ? Alarmes.lista() : []).filter(a => !a.local && a.inicio >= desde && a.inicio <= ate);
+            acoes = (typeof Atividade !== "undefined" ? Atividade.itens() : []).filter(x => x.tipo === "acao" && x.em >= desde && x.em <= ate).map(x => ({ em: x.em, quem: x.quem, auto: x.auto, agv: x.agv, codigo: x.codigo, texto: x.texto }));
         }
         const manut = typeof Manutencao !== "undefined" ? Manutencao.historico().concat(Manutencao.lista()) : [];
-        return { desde, ate, estados: estados.map(x => Object.assign({}, x, { em: ms(x.em) })), eventos: eventos.map(x => Object.assign({}, x, { em: ms(x.em) })),
-                 pedidos, pausas, manutencoes: manut.filter(m => (m.fim || ate) >= desde), exemplo: false };
+        return { desde, ate, turno, estados: estados.map(x => Object.assign({}, x, { em: ms(x.em) })), eventos: eventos.map(x => Object.assign({}, x, { em: ms(x.em) })),
+                 pedidos, pausas, manutencoes: manut.filter(m => (m.fim || ate) >= desde && m.inicio <= ate), exemplo: false, alarmes, acoes };
     }
 
     // Intervalos de cada AGV no período: [{agv, estado, ini, fim, ponto}]
@@ -276,7 +310,28 @@ const Indicadores = (function () {
             manutencao: {
                 lista: manut, n: manut.length, tempo: manut.reduce((s, m) => s + m.dur, 0), falhas: falhasN,
                 mtbf: falhasN ? tempoOperando / falhasN : null, mttr: reparos.length ? reparos.reduce((s, x) => s + (x.fim - x.ini), 0) / reparos.length : null
-            }
+            },
+            ocorrencias: ocorrencias(d)
+        };
+    }
+
+    // 0.26: alarmes (tempo até reconhecer e resolver) e ações das pessoas no período
+    function ocorrencias(d) {
+        const al = (d.alarmes || []).slice().sort((a, b) => a.inicio - b.inicio);
+        const media = l => (l.length ? l.reduce((s, v) => s + v, 0) / l.length : null);
+        const porSev = {};
+        al.forEach(a => { porSev[a.sev] = (porSev[a.sev] || 0) + 1; });
+        const porTipo = {};
+        al.forEach(a => { const k = a.tipo; const x = porTipo[k] || (porTipo[k] = { tipo: k, n: 0, tempo: 0 }); x.n++; x.tempo += Math.max(0, (a.fim || d.ate) - a.inicio); });
+        const pessoas = (d.acoes || []).filter(x => !x.auto);
+        const porPessoa = {};
+        pessoas.forEach(x => { const k = x.quem || "?"; porPessoa[k] = (porPessoa[k] || 0) + 1; });
+        return {
+            alarmes: al, n: al.length, porSev, porTipo: Object.values(porTipo).sort((a, b) => b.n - a.n),
+            semReconhecer: al.filter(a => !a.recEm).length,
+            tRec: media(al.filter(a => a.recEm).map(a => a.recEm - a.inicio)), tRes: media(al.filter(a => a.fim).map(a => a.fim - a.inicio)),
+            acoes: (d.acoes || []).slice().sort((a, b) => a.em - b.em), pessoas: pessoas.length, auto: (d.acoes || []).length - pessoas.length,
+            porPessoa: Object.entries(porPessoa).sort((a, b) => b[1] - a[1])
         };
     }
 
@@ -574,7 +629,35 @@ const Indicadores = (function () {
                 m.lista.sort((a, b) => b.inicio - a.inicio).map(x => [`<b>${esc(x.agv)}</b>`, esc(x.motivo), new Date(x.inicio).toLocaleString("pt-BR"), x.fim ? new Date(x.fim).toLocaleString("pt-BR") : `<span class="pilula ambar">em andamento</span>`, dur(x.dur)]), "Nenhuma manutenção no período.")}</section>`;
     }
 
-    const HTML_ABA = { resumo: htmlResumo, entregas: htmlEntregas, frota: htmlFrota, paradas: htmlParadas, trafego: htmlTrafego, ganhos: htmlGanhos, manutencao: htmlManutencao };
+    const NOME_SEV = { critico: "Crítico", alto: "Alto", medio: "Médio", baixo: "Baixo" };
+    const COR_SEV = { critico: "vermelho", alto: "laranja", medio: "ambar", baixo: "cinza" };
+    function textoAcao(x) {
+        if (typeof Atividade === "undefined") return `${x.quem} · ${x.codigo}`;
+        return Atividade.textoItem(Object.assign({ tipo: "acao" }, x)).titulo;
+    }
+    function htmlOcorrencias(r) {
+        const o = r.ocorrencias || { alarmes: [], porTipo: [], acoes: [], porPessoa: [], porSev: {} };
+        const hora = t => new Date(t).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
+        return `
+            <div class="ind-tiles">
+                ${tile("Alarmes", ui.milhar(o.n || 0), Object.entries(o.porSev || {}).map(([s, n]) => `${n} ${(NOME_SEV[s] || s).toLowerCase()}`).join(" · ") || "nenhum")}
+                ${tile("Tempo até reconhecer", dur(o.tRec), `média · ${o.semReconhecer || 0} sem reconhecer`)}
+                ${tile("Tempo até resolver", dur(o.tRes), "média dos que fecharam")}
+                ${tile("Ações de pessoas", ui.milhar(o.pessoas || 0), `${o.porPessoa?.length || 0} pessoa(s) · ${o.auto || 0} ações automáticas do Eciton`)}
+            </div>
+            <div class="ind-par">
+                <section class="card ind-card"><h3>Alarmes por tipo</h3>${tabela(["Tipo", "Vezes", "Tempo aberto"], (o.porTipo || []).map(x => [esc(x.tipo), ui.milhar(x.n), dur(x.tempo)]), "Nenhum alarme no período.")}</section>
+                <section class="card ind-card"><h3>Quem agiu</h3>${tabela(["Pessoa", "Ações"], (o.porPessoa || []).map(([q, n]) => [esc(q), ui.milhar(n)]), "Ninguém mexeu no período.")}</section>
+            </div>
+            <section class="card ind-card"><h3>Alarmes no período</h3>${tabela(["Início", "Atta", "Alarme", "Severidade", "Reconhecido", "Resolvido"],
+                (o.alarmes || []).slice().reverse().slice(0, 200).map(a => [hora(a.inicio), esc(a.agv || "—"), esc(a.titulo), `<span class="pilula ${COR_SEV[a.sev] || ""}">${NOME_SEV[a.sev] || esc(a.sev)}</span>`,
+                    a.recEm ? `${esc(a.recNome || "?")} em ${dur(a.recEm - a.inicio)}${a.nota ? ` · “${esc(a.nota)}”` : ""}` : `<span class="suave">não</span>`,
+                    a.fim ? `em ${dur(a.fim - a.inicio)}` : `<span class="pilula ambar">aberto</span>`]), "Nenhum alarme no período.")}</section>
+            <section class="card ind-card"><h3>Quem fez o quê</h3>${tabela(["Quando", "O quê", "Detalhe"],
+                (o.acoes || []).slice().reverse().slice(0, 300).map(x => [hora(x.em), esc(textoAcao(x)), esc(x.texto || "")]), "Nenhuma ação no período.")}</section>`;
+    }
+
+    const HTML_ABA = { resumo: htmlResumo, entregas: htmlEntregas, frota: htmlFrota, paradas: htmlParadas, trafego: htmlTrafego, ganhos: htmlGanhos, manutencao: htmlManutencao, ocorrencias: htmlOcorrencias };
 
     function desenharCalor(r, container) {
         if (!container || typeof MapaSVG === "undefined") return null;
@@ -622,9 +705,11 @@ const Indicadores = (function () {
                 <div class="grupo-segmentado" role="tablist" aria-label="Período">${PERIODOS.map(([k, n]) => `<button type="button" data-ind-periodo="${k}" class="${periodo === k ? "ativo" : ""}" aria-pressed="${periodo === k}">${n}</button>`).join("")}</div>
                 <div class="grupo">
                     <button type="button" class="btn" data-ind-acao="recarregar">Atualizar</button>
-                    <button type="button" class="btn btn-primario" data-ind-acao="pdf" ${r ? "" : "disabled"}>${ui.icone("pdf", "icone-p")}Relatório do piloto (PDF)</button>
+                    <button type="button" class="btn" data-ind-acao="csv" ${r ? "" : "disabled"}>${ui.icone("documento", "icone-p")}CSV</button>
+                    <button type="button" class="btn btn-primario" data-ind-acao="pdf" ${r ? "" : "disabled"}>${ui.icone("pdf", "icone-p")}${/^turno/.test(periodo) ? "Relatório do turno" : "Relatório do piloto"} (PDF)</button>
                 </div>
             </div>
+            ${r && r.d.turno ? `<p class="suave ind-turno">${esc(r.d.turno)} · ${new Date(r.d.desde).toLocaleString("pt-BR", { weekday: "short", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })} até ${new Date(r.d.ate).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}</p>` : ""}
             <nav class="ind-abas" role="tablist">${ABAS.map(([k, n]) => `<button type="button" role="tab" data-ind-aba="${k}" class="${aba === k ? "ativo" : ""}" aria-selected="${aba === k}">${n}</button>`).join("")}</nav>
             <div class="ind-corpo">${r ? HTML_ABA[aba](r) : `<div class="empty-state">${carregando ? "Carregando…" : "Sem dados."}</div>`}</div>
             ${r && !sim && !r.d.estados.length && !r.d.pedidos.length ? `<p class="suave ind-nota">Ainda sem histórico. Ele é gravado enquanto alguma tela (supervisório ou tablet de posto) estiver despachando.</p>` : ""}`;
@@ -637,7 +722,10 @@ const Indicadores = (function () {
         const r = dados;
         if (!r) return;
         const empresa = window.Nuvem && Nuvem.emNuvem() ? Nuvem.empresa().nome : demo() ? "Demonstração" : "";
-        const periodoTxt = `${new Date(r.d.desde).toLocaleDateString("pt-BR")} a ${new Date(r.d.ate).toLocaleDateString("pt-BR")}`;
+        const turno = /^turno/.test(periodo);
+        const periodoTxt = turno
+            ? `${r.d.turno || "Turno"} · ${new Date(r.d.desde).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" })} às ${new Date(r.d.ate).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}`
+            : `${new Date(r.d.desde).toLocaleDateString("pt-BR")} a ${new Date(r.d.ate).toLocaleDateString("pt-BR")}`;
         let caixa = document.getElementById("relatorioImpressao");
         if (!caixa) { caixa = document.createElement("div"); caixa.id = "relatorioImpressao"; document.body.appendChild(caixa); }
         const abaAntes = aba;
@@ -645,11 +733,11 @@ const Indicadores = (function () {
         caixa.innerHTML = `
             <header class="rel-capa">
                 <img src="img/e4m-marca-claro.webp" alt="E4M" width="130" height="41">
-                <div><h1>Relatório do piloto${empresa ? " · " + esc(empresa) : ""}</h1><p>${periodoTxt} · gerado em ${new Date().toLocaleString("pt-BR")} · Eciton, supervisão de frota</p></div>
+                <div><h1>${turno ? "Relatório do turno" : "Relatório do piloto"}${empresa ? " · " + esc(empresa) : ""}</h1><p>${periodoTxt} · gerado em ${new Date().toLocaleString("pt-BR")} · Eciton, supervisão de frota</p></div>
             </header>
             ${r.d.exemplo ? `<p class="rel-simulacao">SIMULAÇÃO · dados de exemplo, não são de uma operação real</p>` : ""}
             ${secao("resumo", "Resumo")}${secao("entregas", "Entregas")}${secao("frota", "Frota")}${secao("paradas", "Paradas")}
-            ${secao("trafego", "Tráfego")}${secao("ganhos", "Ganhos")}${secao("manutencao", "Manutenção")}
+            ${secao("trafego", "Tráfego")}${secao("ganhos", "Ganhos")}${secao("manutencao", "Manutenção")}${secao("ocorrencias", "Alarmes e quem fez o quê")}
             <footer class="rel-rodape">E4M · Engineering for Motion · São Bernardo do Campo, SP</footer>`;
         aba = abaAntes;
         caixa.querySelectorAll("input").forEach(i => i.setAttribute("disabled", ""));
@@ -671,7 +759,49 @@ const Indicadores = (function () {
         if (b.dataset.indPeriodo) { periodo = b.dataset.indPeriodo; atualizar(true); }
         if (b.dataset.indAcao === "recarregar") atualizar(true);
         if (b.dataset.indAcao === "pdf") relatorio();
+        if (b.dataset.indAcao === "csv") exportarCsv();
     });
+
+    // 0.26: o relatório em CSV (abre no Excel): resumo, por Atta, paradas, alarmes, ações e pedidos
+    function exportarCsv() {
+        const r = dados;
+        if (!r) return;
+        const L = [];
+        const f = t => (t ? new Date(t).toLocaleString("pt-BR") : "");
+        const m = v => (v == null ? "" : Math.round(v / 60000));
+        const p100 = v => (v == null ? "" : Math.round(v * 1000) / 10);
+        L.push(["Eciton · relatório", /^turno/.test(periodo) ? (r.d.turno || "Turno") : `${PERIODOS.find(x => x[0] === periodo)?.[1] || periodo}`, f(r.d.desde), f(r.d.ate)]);
+        if (r.d.exemplo) L.push(["SIMULAÇÃO: dados de exemplo"]);
+        L.push([]);
+        L.push(["RESUMO"]);
+        const e = r.entregas;
+        [["Pedidos", e.pedidos], ["Entregas concluídas", e.concluidos], ["Falharam", e.falharam], ["Cancelados", e.cancelados], ["Em aberto", e.abertos], ["Urgentes", e.urgentes],
+         ["Atendimento médio (min)", e.atendimentoMedio == null ? "" : Math.round(e.atendimentoMedio / 6) / 10], ["Atendimento p90 (min)", e.atendimentoP90 == null ? "" : Math.round(e.atendimentoP90 / 6) / 10],
+         ["Disponibilidade (%)", p100(r.frota.disp)], ["Utilização (%)", p100(r.frota.util)], ["Paradas não planejadas", r.paradas.n], ["Tempo parado/atenção (min)", m(r.paradas.tempo)],
+         ["Alarmes", r.ocorrencias?.n || 0], ["Tempo médio até reconhecer (min)", m(r.ocorrencias?.tRec)], ["Tempo médio até resolver (min)", m(r.ocorrencias?.tRes)], ["Ações de pessoas", r.ocorrencias?.pessoas || 0]]
+            .forEach(x => L.push(x));
+        L.push([]);
+        L.push(["POR ATTA", "Entregas", "Em missão (min)", "Pronto (min)", "Atenção (min)", "Falha (min)", "Emergência (min)", "Sem sinal (min)", "Manutenção (min)", "Disponibilidade (%)", "Utilização (%)"]);
+        r.agvsIds.forEach(a => {
+            const t = r.tempo[a] || {};
+            L.push([a, (e.porAgv.find(x => x.chave === a) || { n: 0 }).n, m(t.missao), m(t.pronto), m(t.atencao), m(t.falha), m(t.emergencia), m(t.offline), m(t.manutencao), p100(r.disp(t)), p100(r.util(t))]);
+        });
+        L.push([]);
+        L.push(["PARADAS POR CAUSA", "Vezes"]);
+        Object.entries(r.paradas.causas).sort((a, b) => b[1] - a[1]).forEach(([k, n]) => L.push([NOMES_PARADA[k] || k, n]));
+        L.push([]);
+        L.push(["ALARMES", "Início", "Atta", "Severidade", "Reconhecido por", "Reconhecido em (min)", "Resolvido em (min)", "Nota"]);
+        (r.ocorrencias?.alarmes || []).forEach(a => L.push([a.titulo, f(a.inicio), a.agv, NOME_SEV[a.sev] || a.sev, a.recNome || "", a.recEm ? m(a.recEm - a.inicio) : "", a.fim ? m(a.fim - a.inicio) : "aberto", a.nota || ""]));
+        L.push([]);
+        L.push(["QUEM FEZ O QUÊ", "Quando", "Atta", "Detalhe"]);
+        (r.ocorrencias?.acoes || []).forEach(x => L.push([textoAcao(x), f(x.em), x.agv || "", x.texto || ""]));
+        L.push([]);
+        L.push(["PEDIDOS", "Missão", "Posto", "Atta", "Estado", "Carga", "Referência", "Pedido por", "Criado", "Saiu", "Concluído", "Atendimento (min)", "Motivo"]);
+        r.d.pedidos.forEach(p => L.push([p.id, p.missao, p.posto || "", p.agv || "", p.estado, p.carga || "", p.referencia || "", p.criadoPor || "", f(p.criadoEm), f(p.atribuidoEm), f(p.concluidoEm),
+            p.concluidoEm && p.criadoEm ? Math.round((p.concluidoEm - p.criadoEm) / 6000) / 10 : "", p.motivo || ""]));
+        const nome = /^turno/.test(periodo) ? `relatorio-turno-${new Date(r.d.desde).toISOString().slice(0, 16).replace(/[:T]/g, "-")}.csv` : `relatorio-${periodo}-${new Date().toISOString().slice(0, 10)}.csv`;
+        if (typeof Sup !== "undefined") Sup.baixarCsv(nome, L);
+    }
     document.addEventListener("change", evento => {
         const campo = evento.target.closest("[data-ganho]");
         if (!campo) return;
@@ -685,5 +815,5 @@ const Indicadores = (function () {
 
     function abrir() { atualizar(true); }
 
-    return { abrir, atualizar, relatorio, calcular, exemplo, intervalos, dados: () => dados };
+    return { abrir, atualizar, relatorio, calcular, exemplo, intervalos, exportarCsv, dados: () => dados, periodo: () => periodo };
 })();

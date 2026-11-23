@@ -833,6 +833,8 @@ function categoriaDoEvento(item) {
 
 // Ações feitas no site (quem enviou o quê) também vão para o histórico
 function registrarAcaoSite(agvId, categoria, evento, mensagem, origemSite = true) {
+    // 0.26: quem fez o quê (vai para o banco com o nome de quem fez, e para a linha do tempo da frota)
+    if (origemSite && typeof Atividade !== "undefined") { try { Atividade.acaoSite(agvId, categoria, evento, mensagem); } catch (e) { console.warn(e); } }
     const agv = agvs[agvId];
     if (!agv) return;
     if (!Array.isArray(agv.historico)) agv.historico = [];
@@ -1066,6 +1068,7 @@ function exportarHistoricoCSV() {
         renderizarHistorico();
     });
     document.getElementById("historicoExportar")?.addEventListener("click", exportarHistoricoCSV);
+    document.getElementById("historicoFrotaToda")?.addEventListener("click", () => mudarTela("linhaTempo"));
     document.getElementById("historicoLimpar")?.addEventListener("click", () => {
         const agv = agvAtual();
         if (!agv) return;

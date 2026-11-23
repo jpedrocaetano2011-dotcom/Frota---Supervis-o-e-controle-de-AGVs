@@ -59,8 +59,12 @@
             const ativos = ["pendente", "atribuido", "em_execucao"];
             c.pedidos = Despacho.lista().filter(p => ativos.includes(p.estado)).slice(0, 30).map(p => ({
                 id: p.id, missao: p.missao, posto: p.posto, estado: p.estado, agv: p.agv, prioridade: p.prioridade, urgente: p.urgente,
-                motivo: p.motivo, origem: p.origem, esperandoMin: p.criadoEm ? Math.round((Date.now() - p.criadoEm) / 6000) / 10 : null
+                motivo: p.motivo, origem: p.origem, esperandoMin: p.criadoEm ? Math.round((Date.now() - p.criadoEm) / 6000) / 10 : null,
+                // 0.26: o que leva e o número no MES; onde está agora
+                carga: p.carga || "", referencia: p.referencia || "", externo: p.externoId || "", pedidoPor: p.criadoPor || "",
+                ondeEsta: Despacho.ondeEsta ? Despacho.ondeEsta(p) : ""
             }));
+            if (Despacho.guardados) { const g = Despacho.guardados(); if (g.length) c.guardadosSemInternet = g.map(x => ({ missao: x.missao, posto: x.posto, haMin: Math.round((Date.now() - x.em) / 60000) })); }
             c.postos = Despacho.postos().slice(0, 40).map(p => ({ id: p.id, nome: p.nome, botoes: (p.botoes || []).map(b => b.missao) }));
         }
         if (typeof Programacao !== "undefined" && Programacao.lista) {
@@ -87,6 +91,19 @@
             const i = TrafegoOperacao.impassesConfirmados ? TrafegoOperacao.impasses() : [];
             if (i.length) c.impasses = i;
         }
+        // 0.26: central de alarmes, quem fez o quê e a conexão com a nuvem
+        if (typeof Alarmes !== "undefined") {
+            const agora = Date.now();
+            c.alarmes = Alarmes.abertos().slice(0, 15).map(a => ({ titulo: a.titulo, severidade: a.sev, atta: a.agv, detalhe: a.texto, abertoHaMin: Math.round((agora - a.inicio) / 6000) / 10,
+                reconhecidoPor: a.recNome || "", reconhecidoHaMin: a.recEm ? Math.round((agora - a.recEm) / 6000) / 10 : null, soNestaTela: Boolean(a.local) }));
+            const fechados = Alarmes.lista().filter(a => a.fim && agora - a.fim < 12 * 3600000).slice(0, 15);
+            if (fechados.length) c.alarmesResolvidos12h = fechados.map(a => ({ titulo: a.titulo, severidade: a.sev, durouMin: Math.round((a.fim - a.inicio) / 6000) / 10, reconhecidoPor: a.recNome || "" }));
+        }
+        if (typeof Atividade !== "undefined") {
+            const ult = Atividade.itens().filter(x => x.tipo === "acao").slice(0, 12);
+            if (ult.length) c.ultimasAcoes = ult.map(x => ({ quando: new Date(x.em).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" }), oQue: Atividade.textoItem(x).titulo, detalhe: x.texto || "" }));
+        }
+        if (typeof Conexao !== "undefined" && !Conexao.online()) c.semInternetDesde = new Date(Conexao.desde()).toLocaleTimeString("pt-BR");
         if (NOME_TELA() === "indicadores") c.indicadores = (document.getElementById("indicadoresConteudo")?.innerText || "").slice(0, 4000);
         return c;
     }
@@ -176,6 +193,10 @@
             const min = (agora - p.criadoEm) / 60000;
             if (min >= 5) achados.push({ chave: "pedido:" + p.id, texto: `O pedido ${p.id} (${Despacho.nomeMissao ? Despacho.nomeMissao(p.missao) : p.missao}${p.posto ? ", " + p.posto : ""}) espera um AGV há ${Math.round(min)} min.` });
         }
+        if (typeof Alarmes !== "undefined") for (const a of Alarmes.abertos().filter(a => !a.recEm && !a.local && ["critico", "alto"].includes(a.sev))) {
+            const min = (agora - a.inicio) / 60000;
+            if (min >= 3) achados.push({ chave: "alarme:" + a.chave, texto: `O alarme “${a.titulo}” está aberto há ${Math.round(min)} min e ninguém reconheceu.` });
+        }
         if (typeof Programacao !== "undefined" && Programacao.capacidade) {
             try { const k = Programacao.capacidade(); if (k.uso != null && k.uso > 0.85) achados.push({ chave: "capacidade", texto: `As programações pedem ${Math.round(k.uso * 100)}% do que a frota faz: os pedidos vão começar a atrasar.` }); } catch (e) { /* ignora */ }
         }
@@ -209,7 +230,11 @@
         controlePlanta: ["Como importo o DXF do AutoCAD?", "Como crio um ramal para o rebocador?"],
         indicadores: ["O que é tempo esperando passagem?", "Como tiro o relatório do piloto?"],
         postos: ["Como escolho quem atende um botão?", "Para que serve o PIN pessoal?"],
-        agvVirtual: ["Como uso a frota de exemplo?", "Quantos Atta eu preciso?"]
+        agvVirtual: ["Como uso a frota de exemplo?", "Quantos Atta eu preciso?"],
+        // 0.26
+        alarmes: ["O que faço com este alarme?", "O que quer dizer reconhecer?"],
+        linhaTempo: ["Quem mexeu na frota hoje?", "O que aconteceu antes da emergência?"],
+        integracoes: ["Como o MES pede uma entrega?", "Como o MES confere o aviso?"]
     };
     function montar() {
         if ($("miraBotao")) return;
