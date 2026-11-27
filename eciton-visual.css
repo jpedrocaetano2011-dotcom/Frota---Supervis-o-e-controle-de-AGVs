@@ -85,7 +85,7 @@ body.papel-posto .main { --pad-x: 14px; }
 /* ============================================================
    PEÇAS COMPARTILHADAS
    ============================================================ */
-.tela.ativa { animation: ev-entra .32s ease both; }
+.tela.ativa { animation: ev-entra .32s ease backwards; }   /* 0.26.1: "both" deixava um transform na tela e quebrava o position:fixed dentro dela */
 .card { border-radius: var(--raio); }
 .card-barra { padding: 13px 16px; gap: 10px; }
 .card-barra h2, .card-header h2 { font-size: 14px; font-weight: 600; }

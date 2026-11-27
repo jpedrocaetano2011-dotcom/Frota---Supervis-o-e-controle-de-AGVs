@@ -527,7 +527,11 @@
         const W = p.dimensoes.largura;
         const Y = y => H - y;
         const ppm = mapa.pixelsPorMetro();
-        const px = n => n / ppm;
+        // 0.26.1: mapa pequeno (celular) — os símbolos, rótulos e o mapa de calor encolhem
+        // junto com a planta (até 70%), senão estações, Atta e manchas se encavalam
+        const fator = Math.min(1, Math.max(0.7, ppm / 30));
+        mapa._compacto = ppm < 22;
+        const px = n => n * fator / ppm;
         const fonte = px(11.5);
         const editor = mapa.opcoes.editor;
         mapa.svg.style.background = t.papel;
@@ -884,7 +888,10 @@
 
         // rótulo (não gira)
         if (mapa.opcoes.rotulos !== false || agv.destaque) {
-            const rotulo = agv.rotulo || `AGV ${agv.id}`;
+            let rotulo = agv.rotulo || `AGV ${agv.id}`;
+            // mapa pequeno: só o nome curto ("V1"); o estado já está na cor
+            if (mapa._compacto && !agv.destaque) rotulo = rotulo.split(" · ")[0].replace(/^AGV\s+/, "");
+            else if (mapa._compacto) rotulo = rotulo.replace(/^AGV\s+/, "");
             const abaixo = 34 * s + px(14);
             // perto da borda, o rótulo não sai da área visível do mapa
             const meia = (Math.max(px(24), rotulo.length * px(11) * 0.62 + px(16))) / 2 + px(4);

@@ -117,6 +117,22 @@ piloto, o fornecedor muda o pacote da empresa (`definir_plano`).
 
 ---
 
+## 0.26.1 — correções (nov/2026)
+
+- **Obstáculo à frente**: o Atta com algo dentro da barreira aparece como **OBSTÁCULO À FRENTE**
+  em qualquer modo. Antes, no automático sem missão, aparecia PRONTO (mas o START MISSÃO não
+  valia).
+- **Dicas da missão parada**: depois de uma emergência, a tela diz o que falta (soltar o botão,
+  REARME, START, START MISSÃO) conforme o estado do Atta. Evento novo **Rearme recusado**.
+- **Atta virtual** recompilado com o firmware 0.24.7 (o mesmo REARME do Atta de verdade). O
+  arquivo do virtual não leva mais a senha do broker do firmware.
+- **Celular**: o painel do Mapa de calor abre como uma folha embaixo da tela (antes saía da tela, por
+  cima do mapa); no mapa pequeno, estações, Atta, rótulos e manchas encolhem junto com a planta;
+  o botão "Mapa de calor" ligado não fica mais em branco. As janelas flutuantes dentro das telas
+  (como o PIN do tablet) voltaram a ficar presas à tela do aparelho.
+- **Firmware 0.24.7**: REARME vale assim que a emergência é solta (LED pisca); calibração do
+  QTR-8A descartada no QTR-8RC; autoteste do QTR-8RC.
+
 ## Arquivos
 
 Novos: `supervisao.js`, `supervisao.css`. Mudaram: `index.html`, `script.js`,

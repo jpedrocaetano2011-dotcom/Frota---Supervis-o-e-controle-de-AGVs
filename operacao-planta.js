@@ -445,7 +445,8 @@ function desenharZonasTrafego(mapa, grupo, { Y, px, tema }) {
             if (!n) return;
             el("circle", { cx: n.x, cy: Y(n.y), r: 0.45, fill: cor, "fill-opacity": opacidade, stroke: cor, "stroke-opacity": ocupada || pedida ? 0.8 : 0.25, "stroke-width": 1, "stroke-dasharray": ocupada ? "" : "4 3", "vector-effect": "non-scaling-stroke" }, g);
         });
-        if (ocupada || pedida) {
+        // 0.26.1: no mapa pequeno (celular) o nome da zona ocupada cobria o próprio Atta
+        if ((ocupada || pedida) && !(mapa._compacto && ocupada)) {
             const n = Planta.noPorId(planta, z.nos[0]) || null;
             if (!n) return;
             const texto = ocupada ? e.ocupada.join(", ") : "aguardando " + e.pedida.join(", ");

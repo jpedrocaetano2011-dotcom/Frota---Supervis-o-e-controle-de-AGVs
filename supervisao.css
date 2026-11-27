@@ -166,3 +166,20 @@ body.com-faixa:not(.papel-posto):not(.tela-posto) .toasts { bottom: calc(var(--f
     body.com-faixa:not(.papel-posto):not(.tela-posto) .mira-painel { bottom: calc(var(--faixa-h) + 56px); height: calc(100vh - 80px - var(--faixa-h)); }
 }
 .menu-badge.al-visto { background: var(--muted); }
+
+/* ===== 0.26.1: celular — mapa de calor ===== */
+.tela:not(#posto) .camadas-botao.ativo { background: var(--accent); color: #fff; border-color: var(--accent); }
+:root[data-tema="escuro"] .tela:not(#posto) .camadas-botao.ativo { color: #06101E; }
+.camadas-botao { white-space: nowrap; }
+@media (max-width: 700px) {
+    /* o painel vira uma folha presa embaixo da tela (antes abria para fora, por cima do mapa) */
+    .camadas-ui .camadas-painel, .camadas-ui.no-cabecalho .camadas-painel {
+        position: fixed; left: 12px; right: 12px; top: auto; width: auto;
+        bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+        max-height: 62vh; overflow-y: auto; z-index: 1200; gap: 8px; padding: 14px;
+        box-shadow: 0 -10px 36px rgba(15, 23, 42, .25);
+    }
+    body.com-faixa:not(.papel-posto):not(.tela-posto) .camadas-ui .camadas-painel { bottom: calc(var(--faixa-h) + 10px + env(safe-area-inset-bottom, 0px)); }
+    .camadas-op { padding: 4px 0; }
+    body:has(.camadas-painel:not([hidden])) .mira-botao { display: none; }
+}

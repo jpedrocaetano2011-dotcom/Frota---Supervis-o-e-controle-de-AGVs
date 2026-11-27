@@ -755,6 +755,7 @@ const NOMES_EVENTOS = {
     EMERGENCIA_ACIONADA: "Emergência acionada",
     EMERGENCIA_LIBERADA: "Emergência liberada",
     REARME_ACEITO: "Rearme aceito",
+    REARME_RECUSADO: "Rearme recusado",
     POTENCIA_HABILITADA: "Potência habilitada (START)",
     STOP_ACIONADO: "STOP acionado",
     BARREIRA_INVADIDA: "Barreira invadida",

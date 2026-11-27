@@ -1944,8 +1944,10 @@ function categoriaEstadoAGV(agv) {
     if (agv.aguardandoRearme) {
         return { chave: "atencao", texto: "AGUARDANDO REARME", curto: "REARME", filtro: "atencao" };
     }
-    if (agv.barreira === "INVADIDA" && (agv.estadoMissao === "EM_EXECUCAO" || agv.modo === "MANUAL")) {
-        return { chave: "atencao", texto: "OBSTÁCULO", curto: "OBSTÁCULO", filtro: "atencao" };
+    // 0.26.1: obstáculo à frente em qualquer modo (antes, no automático sem missão aparecia PRONTO,
+    // mas o Atta não sai: o START MISSÃO só vale com a frente livre)
+    if (agv.maquina === "AGUARDANDO_OBSTACULO" || (agv.barreira === "INVADIDA" && agv.ligado === "LIGADO")) {
+        return { chave: "atencao", texto: "OBSTÁCULO À FRENTE", curto: "OBSTÁCULO", filtro: "atencao" };
     }
     if (agv.estadoMissao === "INTERROMPIDA") {
         return { chave: "atencao", texto: "MISSÃO PARADA", curto: "PARADA", filtro: "atencao" };
@@ -2595,7 +2597,7 @@ function atualizarPainel() {
 }
 
 const TEXTOS_EVENTOS = {
-    EMERGENCIA_ACIONADA: "Emergência acionada", EMERGENCIA_LIBERADA: "Emergência liberada", REARME_ACEITO: "Rearme aceito",
+    EMERGENCIA_ACIONADA: "Emergência acionada", EMERGENCIA_LIBERADA: "Emergência liberada", REARME_ACEITO: "Rearme aceito", REARME_RECUSADO: "Rearme recusado",
     REARME_LOCAL_OBRIGATORIO: "Rearme só no painel do AGV", STOP_ACIONADO: "STOP acionado", POTENCIA_HABILITADA: "AGV ligado (START)",
     BARREIRA_INVADIDA: "Barreira invadida", BARREIRA_LIVRE: "Barreira liberada", MODO_ALTERADO: "Seletora mudou de posição",
     FALHA_COMUNICACAO_PAINEL: "Falha de comunicação com o painel", COMUNICACAO_PAINEL_RESTAURADA: "Painel voltou a responder",
@@ -5081,10 +5083,18 @@ function montarHtmlMissaoAtual(agv) {
             break;
         case "INTERROMPIDA":
             dica = agv.causaInterrupcao === "EMERGENCIA"
-                ? `<div class="missao-dica vermelho">Parada por emergência. Libere o botão e aperte REARME no AGV; depois START MISSÃO para continuar.</div>`
+                ? (agv.emergencia
+                    ? `<div class="missao-dica vermelho">Parada por emergência. Confira a área, solte o botão de emergência e aperte REARME no AGV.</div>`
+                    : agv.ligado !== "LIGADO"
+                        ? `<div class="missao-dica ambar">Parada por emergência. Aperte REARME, depois START (liga o AGV) e START MISSÃO para continuar.</div>`
+                        : `<div class="missao-dica ambar">Parada por emergência. Aperte REARME no AGV: a missão continua sozinha.</div>`)
                 : agv.causaInterrupcao === "BARREIRA"
                     ? `<div class="missao-dica ambar">Obstáculo à frente. O AGV continua sozinho quando a frente ficar livre.</div>`
-                    : `<div class="missao-dica ambar">Parada: ${escaparHtml(textoCausa(agv.causaInterrupcao))}. Resolva e aperte START MISSÃO no AGV para retomar.</div>`;
+                    : agv.aguardandoRearme
+                        ? `<div class="missao-dica ambar">Parada: ${escaparHtml(textoCausa(agv.causaInterrupcao))}. Aperte REARME no AGV primeiro.</div>`
+                        : agv.ligado !== "LIGADO"
+                            ? `<div class="missao-dica ambar">Parada: ${escaparHtml(textoCausa(agv.causaInterrupcao))}. Aperte START (liga o AGV) e depois START MISSÃO para retomar.</div>`
+                            : `<div class="missao-dica ambar">Parada: ${escaparHtml(textoCausa(agv.causaInterrupcao))}. Resolva e aperte START MISSÃO no AGV para retomar.</div>`;
             break;
     }
 
