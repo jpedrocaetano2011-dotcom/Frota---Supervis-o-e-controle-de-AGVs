@@ -16,42 +16,26 @@
    atravessa, e no 3D vira parede) | "oculta".
    (x, y, rotacao, escala): onde o desenho fica na planta (alinhar).
    Funciona no navegador e no Node (testes).
+
+   DXF GRANDE (0.25): o arquivo é lido em fluxo, aos pedaços, e cada entidade é
+   interpretada assim que termina. A memória acompanha o tamanho do DESENHO e não o
+   do arquivo: num DXF de 160 MB quase tudo é texto, hachura e cota, que nem são
+   guardados. Use Dxf.lerArquivo(arquivo) com um File; Dxf.ler(texto) continua igual.
 */
 (function (raiz) {
     "use strict";
 
     const UNIDADES = { 0: ["sem unidade", 0], 1: ["polegada", 0.0254], 2: ["pé", 0.3048], 4: ["milímetro", 0.001], 5: ["centímetro", 0.01], 6: ["metro", 1], 14: ["decímetro", 0.1] };
     const LIMITE_PONTOS = 40000;            // o desenho vai dentro da planta: fica leve
-    const LIMITE_ENTIDADES = 400000;
+    const LIMITE_ENTIDADES = 2000000;     // só conta o que vira linha (texto, hachura e cota não contam)
+    const LIMITE_BYTES = 400 * 1024 * 1024;   // tamanho máximo do arquivo (um só lugar para o site todo)
+    const LOTE = 5000;                    // entidades interpretadas por vez (a memória não cresce com o arquivo)
+    const PEDACO = 4 * 1024 * 1024;       // caracteres por pedaço em Dxf.ler(texto)
+    // tipos que o leitor realmente usa; o resto só é contado
+    const USADAS = new Set(["LINE", "LWPOLYLINE", "POLYLINE", "VERTEX", "SEQEND", "CIRCLE", "ARC", "ELLIPSE", "SPLINE", "INSERT", "SOLID", "TRACE"]);
+    const SILENCIOSAS = new Set(["VERTEX", "SEQEND", "ATTRIB", "ATTDEF", "VIEWPORT"]);   // nem aparecem no aviso "ficaram de fora"
     const PROFUNDIDADE_BLOCOS = 8;
 
-    /* ---------- leitura dos pares código/valor ---------- */
-    function pares(texto) {
-        const linhas = texto.split(/\r\n|\r|\n/);
-        const lista = [];
-        for (let i = 0; i + 1 < linhas.length; i += 2) {
-            const codigo = parseInt(linhas[i].trim(), 10);
-            if (Number.isNaN(codigo)) {
-                // linha em branco perdida: tenta se realinhar
-                if (linhas[i].trim() === "") { i -= 1; continue; }
-                throw new Error(`DXF inválido perto da linha ${i + 1}.`);
-            }
-            lista.push([codigo, linhas[i + 1].replace(/\s+$/, "")]);
-        }
-        return lista;
-    }
-
-    // Agrupa em entidades: cada uma começa no código 0
-    function entidadesDe(lista, inicio, fim) {
-        const ents = [];
-        let atual = null;
-        for (let k = inicio; k < fim; k++) {
-            const [c, v] = lista[k];
-            if (c === 0) { atual = { tipo: v.trim().toUpperCase(), g: [] }; ents.push(atual); }
-            else if (atual) atual.g.push([c, v]);
-        }
-        return ents;
-    }
     const valor = (e, codigo, padrao = null) => { const p = e.g.find(x => x[0] === codigo); return p ? p[1] : padrao; };
     const num = (e, codigo, padrao = 0) => { const v = valor(e, codigo); const n = v === null ? NaN : parseFloat(v); return Number.isFinite(n) ? n : padrao; };
     const todos = (e, codigo) => e.g.filter(x => x[0] === codigo).map(x => parseFloat(x[1]));
@@ -100,43 +84,22 @@
         return pts;
     }
 
-    /* ---------- leitura ---------- */
-    function ler(texto, opcoes = {}) {
-        if (typeof texto !== "string") throw new Error("Arquivo vazio.");
-        if (texto.startsWith("AutoCAD Binary DXF")) throw new Error("Este DXF está em formato binário. No AutoCAD: Salvar como › DXF e escolha ASCII.");
-        if (/^AC10\d\d/.test(texto)) throw new Error("Isto é um DWG, não um DXF. No AutoCAD: Salvar como › DXF (ou converta com o ODA File Converter, que é grátis).");
-        const lista = pares(texto);
-        const secoes = {};
-        for (let k = 0; k < lista.length; k++) {
-            if (lista[k][0] === 0 && lista[k][1].trim() === "SECTION" && lista[k + 1] && lista[k + 1][0] === 2) {
-                const nome = lista[k + 1][1].trim().toUpperCase();
-                let fim = k + 2;
-                while (fim < lista.length && !(lista[fim][0] === 0 && lista[fim][1].trim() === "ENDSEC")) fim++;
-                secoes[nome] = [k + 2, fim];
-                k = fim;
-            }
-        }
-        if (!secoes.ENTITIES) throw new Error("O arquivo não tem a seção ENTITIES: não parece um DXF.");
-        const avisos = [];
-
-        // unidades
-        let insunits = 0;
-        if (secoes.HEADER) {
-            const [i0, i1] = secoes.HEADER;
-            for (let k = i0; k < i1; k++) if (lista[k][0] === 9 && lista[k][1].trim() === "$INSUNITS" && lista[k + 1]) insunits = parseInt(lista[k + 1][1], 10) || 0;
-        }
-
-        // blocos
+    /* ---------- leitura em fluxo ---------- */
+    function criarLeitor(opcoes = {}) {
+        // tokenizador: linhas -> pares (código, valor)
+        let resto = "";            // começo de uma linha que ainda não terminou
+        let codigoPend = null;     // linha de código esperando a linha do valor
+        let numLinha = 0;
+        let inicio = "", conferido = false;
+        // seções
+        let secao = null, esperaNome = false, achouEntities = false, blocosVistos = false;
+        let insunits = 0, insunitsPend = false;
+        let blocoAtual = null;
         const blocos = {};
-        if (secoes.BLOCKS) {
-            const ents = entidadesDe(lista, ...secoes.BLOCKS);
-            let atual = null;
-            ents.forEach(e => {
-                if (e.tipo === "BLOCK") { atual = { nome: valor(e, 2, "").trim(), bx: num(e, 10), by: num(e, 20), ents: [] }; blocos[atual.nome.toUpperCase()] = atual; }
-                else if (e.tipo === "ENDBLK") atual = null;
-                else if (atual) atual.ents.push(e);
-            });
-        }
+        // entidade em montagem e lote da seção ENTITIES
+        let ent = null, guarda = false;
+        let lote = [], reter = false;
+        const avisos = [];
 
         const camadas = new Map();
         const polis = [];
@@ -159,7 +122,7 @@
         function processar(ents, m, herdada, profundidade) {
             for (let k = 0; k < ents.length; k++) {
                 const e = ents[k];
-                if (++entidades > LIMITE_ENTIDADES) throw new Error("Desenho grande demais (mais de 400 mil elementos). Apague o que não interessa (textos, cotas, detalhes) e exporte de novo.");
+                if (++entidades > LIMITE_ENTIDADES) throw new Error(`Desenho grande demais (mais de ${String(LIMITE_ENTIDADES / 1e6).replace(".", ",")} milhões de linhas e formas). Apague o que não interessa (detalhes, mobiliário, terreno) e exporte de novo.`);
                 const espelho = num(e, 230, 1) < 0;     // eixo de extrusão (0,0,-1): o 2D vem espelhado em x
                 const mo = espelho ? multiplicar(m, [-1, 0, 0, 1, 0, 0]) : m;
                 switch (e.tipo) {
@@ -275,7 +238,125 @@
             guardar(nome, pts, false, m);
         }
 
-        processar(entidadesDe(lista, ...secoes.ENTITIES), IDENT, null, 0);
+        function conferirInicio(t) {
+            if (t.startsWith("AutoCAD Binary DXF")) throw new Error("Este DXF está em formato binário. No AutoCAD: Salvar como › DXF e escolha ASCII.");
+            if (/^AC10\d\d/.test(t)) throw new Error("Isto é um DWG, não um DXF. No AutoCAD: Salvar como › DXF (ou converta com o ODA File Converter, que é grátis).");
+        }
+
+        function esvaziarLote() {
+            if (!lote.length) return;
+            const l = lote;
+            lote = [];
+            processar(l, IDENT, null, 0);
+        }
+
+        // uma entidade terminou (chegou a próxima, ou acabou a seção)
+        function fecharEntidade() {
+            if (!ent) return;
+            const e = ent;
+            ent = null;
+            if (secao === "BLOCKS") {
+                if (e.tipo === "BLOCK") { blocoAtual = { nome: valor(e, 2, "").trim(), bx: num(e, 10), by: num(e, 20), ents: [] }; blocos[blocoAtual.nome.toUpperCase()] = blocoAtual; }
+                else if (e.tipo === "ENDBLK") blocoAtual = null;
+                else if (blocoAtual) blocoAtual.ents.push(e);
+            } else if (secao === "ENTITIES") {
+                // DXF fora da ordem padrão (INSERT antes de ler os BLOCKS): guarda tudo até os blocos chegarem
+                if (e.tipo === "INSERT" && !blocosVistos) reter = true;
+                lote.push(e);
+                // só corta o lote fora de uma POLYLINE (ela vem com os VERTEX logo depois)
+                if (!reter && lote.length >= LOTE && e.tipo !== "POLYLINE" && e.tipo !== "VERTEX") esvaziarLote();
+            }
+        }
+
+        function abrirEntidade(v) {
+            const tipo = v.trim().toUpperCase();
+            if (secao === "ENTITIES" && !USADAS.has(tipo)) {
+                // texto, hachura, cota...: não guarda nada, só conta (alimenta o aviso "ficaram de fora")
+                if (!SILENCIOSAS.has(tipo)) ignoradas[tipo] = (ignoradas[tipo] || 0) + 1;
+                ent = null;
+                return;
+            }
+            ent = { tipo, g: [] };
+            // nos blocos, o que não é usado fica só como marcador (para a contagem bater com o original)
+            guarda = USADAS.has(tipo) || tipo === "BLOCK" || tipo === "ENDBLK";
+        }
+
+        function par(c, v) {
+            if (insunitsPend) { insunits = parseInt(v, 10) || 0; insunitsPend = false; }
+            if (esperaNome) {
+                esperaNome = false;
+                if (c === 2) {
+                    secao = v.trim().toUpperCase();
+                    if (secao === "ENTITIES") achouEntities = true;
+                    if (secao === "BLOCKS") blocosVistos = true;
+                    ent = null;
+                    return;
+                }
+            }
+            if (secao === null) {
+                if (c === 0 && v.trim() === "SECTION") esperaNome = true;
+                return;
+            }
+            if (c === 0) {
+                if (v.trim() === "ENDSEC") {
+                    fecharEntidade();
+                    if (secao === "ENTITIES" && !reter) esvaziarLote();
+                    secao = null;
+                    return;
+                }
+                if (secao === "BLOCKS" || secao === "ENTITIES") { fecharEntidade(); abrirEntidade(v); }
+                return;
+            }
+            if (ent !== null) { if (guarda) ent.g.push([c, v]); }
+            else if (secao === "HEADER" && c === 9 && v.trim() === "$INSUNITS") insunitsPend = true;
+        }
+
+        // recebe linhas completas (o trecho termina numa quebra de linha)
+        function consumir(trecho) {
+            const linhas = trecho.split(/\r\n|\r|\n/);
+            const n = linhas.length - 1;      // o último é o que vem depois da última quebra
+            for (let i = 0; i < n; i++) {
+                const l = linhas[i];
+                numLinha++;
+                if (codigoPend === null) {
+                    const c = parseInt(l, 10);
+                    if (c !== c) {            // NaN
+                        if (l.trim() === "") continue;      // linha em branco perdida: realinha
+                        throw new Error(`DXF inválido perto da linha ${numLinha}.`);
+                    }
+                    codigoPend = c;
+                } else {
+                    const u = l.charCodeAt(l.length - 1);
+                    par(codigoPend, (u <= 32 || u >= 0xA0) ? l.trimEnd() : l);
+                    codigoPend = null;
+                }
+            }
+        }
+
+        function alimentar(pedaco) {
+            if (!conferido) {
+                inicio += pedaco;
+                if (inicio.length < 32) return;
+                conferirInicio(inicio);
+                conferido = true;
+                pedaco = inicio;
+                inicio = "";
+            }
+            const texto = resto + pedaco;
+            // só processa até a última quebra de linha; um "\r" solto no fim espera o "\n" que pode vir no próximo pedaço
+            let corte = texto.lastIndexOf("\n");
+            if (corte < 0) { const cr = texto.lastIndexOf("\r"); if (cr >= 0 && cr < texto.length - 1) corte = cr; }
+            if (corte < 0) { resto = texto; return; }
+            resto = texto.slice(corte + 1);
+            consumir(texto.slice(0, corte + 1));
+        }
+
+        function terminar() {
+            if (!conferido) { conferirInicio(inicio); conferido = true; resto = inicio + resto; inicio = ""; }
+            if (resto !== "") { const r = resto; resto = ""; consumir(r + "\n"); }
+            fecharEntidade();
+            esvaziarLote();
+            if (!achouEntities) throw new Error("O arquivo não tem a seção ENTITIES: não parece um DXF.");
         if (!polis.length) throw new Error("Não achei linhas no desenho (só textos, cotas ou elementos 3D?).");
 
         // unidade: a do arquivo; sem unidade, adivinha pelo tamanho
@@ -293,6 +374,48 @@
         const nomesIgnorados = Object.entries(ignoradas).filter(([t]) => !["TEXT", "MTEXT", "DIMENSION", "HATCH", "POINT"].includes(t));
         if (nomesIgnorados.length) avisos.push("Ficaram de fora: " + nomesIgnorados.map(([t, n]) => `${n} ${t}`).join(", ") + ".");
         return { polis, camadas: [...camadas.values()], unidade, fator, insunits, limites, avisos, ignoradas };
+        }
+
+        return { alimentar, terminar };
+    }
+
+    // texto inteiro (testes e quem já tem a string): igual ao de antes, só que em pedaços
+    function ler(texto, opcoes = {}) {
+        if (typeof texto !== "string") throw new Error("Arquivo vazio.");
+        const leitor = criarLeitor(opcoes);
+        for (let i = 0; i < texto.length; i += PEDACO) leitor.alimentar(texto.slice(i, i + PEDACO));
+        return leitor.terminar();
+    }
+
+    // File do navegador (ou Blob): lê em fluxo, sem carregar o arquivo inteiro na memória.
+    // aoProgredir(fração de 0 a 1) é chamado de vez em quando; a tela respira entre os pedaços.
+    async function lerArquivo(arquivo, opcoes = {}, aoProgredir) {
+        if (!arquivo || typeof arquivo.size !== "number") throw new Error("Arquivo vazio.");
+        const leitor = criarLeitor(opcoes);
+        if (typeof arquivo.stream !== "function" || typeof TextDecoder === "undefined") {
+            // navegador antigo: lê tudo de uma vez (só serve para arquivos menores)
+            const texto = await arquivo.text();
+            for (let i = 0; i < texto.length; i += PEDACO) leitor.alimentar(texto.slice(i, i + PEDACO));
+            return leitor.terminar();
+        }
+        const decodificador = new TextDecoder("utf-8");
+        const leitorBytes = arquivo.stream().getReader();
+        const pausa = () => new Promise(ok => setTimeout(ok, 0));
+        let lidos = 0, ultimo = Date.now();
+        for (;;) {
+            const { done, value } = await leitorBytes.read();
+            if (done) break;
+            lidos += value.byteLength;
+            leitor.alimentar(decodificador.decode(value, { stream: true }));
+            if (Date.now() - ultimo > 120) {
+                ultimo = Date.now();
+                if (aoProgredir) aoProgredir(arquivo.size ? Math.min(1, lidos / arquivo.size) : 0);
+                await pausa();
+            }
+        }
+        leitor.alimentar(decodificador.decode());
+        if (aoProgredir) aoProgredir(1);
+        return leitor.terminar();
     }
 
     function limitesDe(polis) {
@@ -334,20 +457,49 @@
         let tol = 0.01;
         let linhas, total;
         const indice = new Map(lido.camadas.map((c, i) => [c.nome, i]));
+        const ehParede = nome => /parede|wall|alvenaria|muro/i.test(nome);
+        // em metros e com o canto em (0, 0): feito uma vez só (não depende da tolerância)
+        const prep = [];
+        for (const p of lido.polis) {
+            const m = p.pts.map((v, i) => r3((v - (i % 2 ? L.y0 : L.x0)) * fator));
+            let comp = 0, x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+            for (let i = 0; i < m.length; i += 2) {
+                if (m[i] < x0) x0 = m[i]; if (m[i] > x1) x1 = m[i];
+                if (m[i + 1] < y0) y0 = m[i + 1]; if (m[i + 1] > y1) y1 = m[i + 1];
+                if (i >= 2) comp += Math.hypot(m[i] - m[i - 2], m[i + 1] - m[i - 1]);
+            }
+            if (comp < 0.02) continue;
+            prep.push({ c: indice.get(p.camada), m, ext: Math.max(x1 - x0, y1 - y0), parede: ehParede(p.camada) });
+        }
+        let descartados = 0;
         for (let tentativa = 0; tentativa < 8; tentativa++) {
-            linhas = []; total = 0;
-            for (const p of lido.polis) {
-                const m = p.pts.map((v, i) => r3((v - (i % 2 ? L.y0 : L.x0)) * fator));
-                let comp = 0;
-                for (let i = 2; i < m.length; i += 2) comp += Math.hypot(m[i] - m[i - 2], m[i + 1] - m[i - 1]);
-                if (comp < 0.02) continue;
-                const s = simplificarPts(m, tol);
+            linhas = []; total = 0; descartados = 0;
+            for (const q of prep) {
+                // desenho muito detalhado: o que é menor que 2 vezes a tolerância some na tela (paredes ficam)
+                if (tentativa > 0 && !q.parede && q.ext < 2 * tol) { descartados++; continue; }
+                const s = simplificarPts(q.m, tol);
                 total += s.length / 2;
-                linhas.push({ c: indice.get(p.camada), p: s });
+                linhas.push({ c: q.c, p: s, ext: q.ext, parede: q.parede });
             }
             if (total <= LIMITE_PONTOS) break;
             tol *= 2;
         }
+        // ainda passou do orçamento (desenho enorme): fica o que é maior, paredes primeiro
+        let cortados = 0;
+        if (total > LIMITE_PONTOS) {
+            const ordem = linhas.map((l, i) => i).sort((a, b) => (linhas[b].parede - linhas[a].parede) || (linhas[b].ext - linhas[a].ext));
+            const fica = new Set();
+            let soma = 0;
+            for (const i of ordem) {
+                const n = linhas[i].p.length / 2;
+                if (soma + n > LIMITE_PONTOS && fica.size) continue;
+                fica.add(i); soma += n;
+            }
+            cortados = linhas.length - fica.size;
+            linhas = linhas.filter((l, i) => fica.has(i));
+            total = soma;
+        }
+        linhas = linhas.map(l => ({ c: l.c, p: l.p }));
         const usadas = new Set(linhas.map(l => l.c));
         const camadas = lido.camadas.map((c, i) => ({
             nome: c.nome, linhas: linhas.filter(l => l.c === i).length, visivel: true,
@@ -359,7 +511,9 @@
             x: 0, y: 0, rotacao: 0, escala: 1, opacidade: 0.55,
             largura: r3((L.x1 - L.x0) * fator), altura: r3((L.y1 - L.y0) * fator),
             pontos: total, tolerancia: tol,
-            avisos: lido.avisos.concat(tol > 0.01 ? [`Desenho muito detalhado: simplificado com tolerância de ${Math.round(tol * 100)} cm.`] : []),
+            avisos: lido.avisos.concat(tol > 0.01 ? [`Desenho muito detalhado: simplificado com tolerância de ${Math.round(tol * 100)} cm.`] : [],
+                descartados ? [`${descartados} detalhes pequenos (menores que ${Math.round(tol * 200)} cm) foram descartados.`] : [],
+                cortados ? [`O desenho é enorme: ficaram os ${linhas.length} maiores elementos (${cortados} menores foram descartados). As camadas de parede são mantidas primeiro.`] : []),
             camadasVazias: lido.camadas.filter((c, i) => !usadas.has(i)).length
         };
     }
@@ -417,7 +571,7 @@
         return lista;
     }
 
-    const Dxf = { ler, paraDesenho, simplificarPts, paraPlanta, daPlanta, alinharDoisPontos, verticeMaisPerto, paredesNaPlanta, UNIDADES, LIMITE_PONTOS };
+    const Dxf = { ler, lerArquivo, paraDesenho, simplificarPts, paraPlanta, daPlanta, alinharDoisPontos, verticeMaisPerto, paredesNaPlanta, UNIDADES, LIMITE_PONTOS, LIMITE_ENTIDADES, LIMITE_BYTES };
     if (typeof module !== "undefined" && module.exports) module.exports = Dxf;
     else raiz.Dxf = Dxf;
 })(typeof window !== "undefined" ? window : globalThis);

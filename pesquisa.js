@@ -275,10 +275,11 @@
         async function lerArquivo(arquivo) {
             if (/\.dwg$/i.test(arquivo.name)) { aviso("DWG não abre no navegador. No AutoCAD: Salvar como › DXF.", "erro"); return; }
             if (/\.dxf$/i.test(arquivo.name)) {
-                if (arquivo.size > 60 * 1024 * 1024) { aviso("DXF maior que 60 MB: apague textos, cotas e detalhes e exporte de novo.", "erro"); return; }
+                if (arquivo.size > raiz.Dxf.LIMITE_BYTES) { aviso(`DXF maior que ${Math.round(raiz.Dxf.LIMITE_BYTES / 1048576)} MB: apague textos, cotas e detalhes e exporte de novo.`, "erro"); return; }
+                if (arquivo.size > 8 * 1048576) aviso(`Lendo o DXF (${Math.round(arquivo.size / 1048576)} MB)… pode levar alguns segundos. Não feche a página.`, "aviso");
                 try {
                     const Dxf_ = raiz.Dxf;
-                    const lido = Dxf_.ler(await arquivo.text());
+                    const lido = await Dxf_.lerArquivo(arquivo);
                     const d = Dxf_.paraDesenho(lido, arquivo.name);
                     // o desenho vai no questionário: mais leve que na planta
                     let tol = 0.05;

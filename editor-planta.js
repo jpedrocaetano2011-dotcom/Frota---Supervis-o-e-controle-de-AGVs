@@ -1670,11 +1670,17 @@
 
     // DXF (0.17): lê, simplifica e põe por baixo da planta, no canto (0, 0)
     async function importarDxf(arquivo) {
-        if (arquivo.size > 60 * 1024 * 1024) { ui.aviso("DXF maior que 60 MB: apague o que não interessa (textos, cotas, detalhes) e exporte de novo.", "erro"); return; }
+        if (arquivo.size > Dxf.LIMITE_BYTES) { ui.aviso(`DXF maior que ${Math.round(Dxf.LIMITE_BYTES / 1048576)} MB: apague o que não interessa (textos, cotas, detalhes) e exporte de novo.`, "erro"); return; }
         if (/\.dwg$/i.test(arquivo.name)) { ui.aviso("DWG não dá para ler no navegador. No AutoCAD: Salvar como › DXF (ou converta com o ODA File Converter, que é grátis).", "erro"); return; }
         try {
-            const texto = await arquivo.text();
-            const lido = Dxf.ler(texto);
+            // arquivo grande: lê em fluxo (a memória não cresce com o tamanho) e mostra o andamento
+            const mbs = arquivo.size / 1048576;
+            const aviso = mbs >= 8 ? ui.aviso(`Lendo o DXF (${mbs.toFixed(0)} MB)… pode levar alguns segundos. Não feche a página.`, "info") : null;
+            const lido = await Dxf.lerArquivo(arquivo, {}, f => {
+                const p = aviso && aviso.querySelector("p");
+                if (p) p.textContent = `Lendo o DXF (${mbs.toFixed(0)} MB)… ${Math.round(f * 100)}%`;
+            });
+            if (aviso) aviso.remove();
             const d = Dxf.paraDesenho(lido, arquivo.name);
             registrarDesfazer();
             const planta = p();
