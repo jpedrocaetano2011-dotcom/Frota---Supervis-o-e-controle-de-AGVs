@@ -104,6 +104,8 @@
             const v = mapa.vista;
             svg.setAttribute("viewBox", `${v.x} ${v.y} ${v.largura} ${v.altura}`);
             desenharEscala(mapa);
+            desenharCanvasDXF(mapa);   // 0.25: DXF grande vai num canvas por baixo
+            if (typeof mapa.aoMudarVista === "function") { try { mapa.aoMudarVista(mapa); } catch (e) { /* ignora */ } }
         };
 
         mapa.ajustar = () => {
@@ -133,7 +135,7 @@
         mapa.zoom = (fator, cx, cy) => {
             mapa.usuarioMexeu = true;
             const v = mapa.vista;
-            const novaLargura = Math.max(0.5, Math.min(400, v.largura * fator));
+            const novaLargura = Math.max(0.5, Math.min(3000, v.largura * fator));   // 0.25: galpões grandes (DXF)
             const f = novaLargura / v.largura;
             const px = cx === undefined ? v.x + v.largura / 2 : cx;
             const py = cy === undefined ? v.y + v.altura / 2 : cy;
@@ -467,11 +469,12 @@
         if (!(ppm > 0)) return;
         const px = n => n / ppm;
         const t = mapa._tema || tema();
-        const passos = [0.1, 0.2, 0.25, 0.5, 1, 2, 5, 10, 20, 50];
+        const passos = [0.1, 0.2, 0.25, 0.5, 1, 2, 5, 10, 20, 50, 100, 200];
         let metros = passos[0];
         for (const p of passos) if (p * ppm <= 110) metros = p;
         const v = mapa.vista;
-        const x0 = v.x + px(18), y0 = v.y + v.altura - px(18);
+        const margem = mapa.opcoes.margemEscala || 18;   // 0.25: no ambiente, fora da régua
+        const x0 = v.x + px(margem), y0 = v.y + v.altura - px(18);
         el("path", {
             d: `M${x0},${y0}h${metros}M${x0},${y0 - px(5)}v${px(10)}M${x0 + metros},${y0 - px(5)}v${px(10)}`,
             stroke: t.muted, "stroke-width": 1.5, "vector-effect": "non-scaling-stroke", fill: "none", "pointer-events": "none"
@@ -479,6 +482,13 @@
         texto(g, x0 + metros + px(8), y0, `${String(metros).replace(".", ",")} m`, px(11), {
             fill: t.muted, "text-anchor": "start", "font-family": "IBM Plex Mono, monospace"
         });
+        // 0.25: no editor, se a escala foi confirmada (e por quem)
+        if (mapa.opcoes.notaEscala && typeof Escala !== "undefined") {
+            const ok = Escala.confirmada(mapa.planta);
+            texto(g, x0, y0 - px(12), Escala.texto(mapa.planta), px(10), {
+                fill: ok ? t.muted : (t.amber || "#C77700"), "text-anchor": "start", "font-family": "IBM Plex Sans, sans-serif"
+            });
+        }
     }
 
     // O desenho em coordenadas dele mesmo, com uma matriz: girar, escalar,
@@ -501,6 +511,73 @@
         cacheDXF.set(d.linhas, item);
         return item.caminhos;
     }
+    // 0.25: desenho grande (mais de LIMITE_SVG_DXF pontos) num <canvas> por baixo do SVG:
+    // o SVG com centenas de milhares de vértices trava o navegador; o canvas não.
+    const LIMITE_SVG_DXF = 25000;
+    const cachePontos = new WeakMap();
+    function pontosDesenho(d) {
+        let n = cachePontos.get(d.linhas);
+        if (n == null) { n = 0; d.linhas.forEach(l => { n += l.p.length / 2; }); cachePontos.set(d.linhas, n); }
+        return n;
+    }
+    function usarCanvasDXF(mapa, p) {
+        return Boolean(p && p.desenho && mapa.opcoes.desenho !== false && mapa.opcoes.dxfCanvas !== false &&
+            (mapa.opcoes.dxfCanvas === true || pontosDesenho(p.desenho) > LIMITE_SVG_DXF));
+    }
+    function desenharCanvasDXF(mapa) {
+        const p = mapa.planta;
+        const ativo = usarCanvasDXF(mapa, p);
+        if (!ativo) { if (mapa._canvas) mapa._canvas.hidden = true; return; }
+        if (!mapa._canvas) {
+            const c = document.createElement("canvas");
+            c.className = "mapa-dxf-canvas";
+            c.style.cssText = "position:absolute;left:0;top:0;width:100%;height:100%;pointer-events:none";
+            if (getComputedStyle(mapa.container).position === "static") mapa.container.style.position = "relative";
+            mapa.container.insertBefore(c, mapa.svg);
+            mapa.svg.style.position = "relative";
+            mapa._canvas = c;
+        }
+        const c = mapa._canvas;
+        c.hidden = false;
+        const r = mapa.svg.getBoundingClientRect();
+        if (!(r.width > 0 && r.height > 0)) return;
+        const dpr = Math.min(2, window.devicePixelRatio || 1);
+        const W = Math.round(r.width * dpr), Hc = Math.round(r.height * dpr);
+        if (c.width !== W || c.height !== Hc) { c.width = W; c.height = Hc; }
+        c.style.left = (r.left - mapa.container.getBoundingClientRect().left) + "px";
+        c.style.top = (r.top - mapa.container.getBoundingClientRect().top) + "px";
+        c.style.width = r.width + "px";
+        c.style.height = r.height + "px";
+        const ctx = c.getContext("2d");
+        const t = mapa._tema || tema();
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.fillStyle = t.papel || "#fff";
+        ctx.fillRect(0, 0, W, Hc);
+        const d = p.desenho, v = mapa.vista, H = p.dimensoes.altura;
+        const k = r.width / v.largura * dpr;
+        const a = (d.rotacao || 0) * Math.PI / 180, e = d.escala || 1;
+        const m = [e * Math.cos(a), -e * Math.sin(a), -e * Math.sin(a), -e * Math.cos(a), d.x, H - d.y];
+        ctx.setTransform(k * m[0], k * m[1], k * m[2], k * m[3], k * (m[4] - v.x), k * (m[5] - v.y));
+        ctx.globalAlpha = d.opacidade ?? 0.55;
+        ctx.lineJoin = "round";
+        const porPixel = 1 / (k * e);
+        d.camadas.forEach((cam, i) => {
+            if (!cam.visivel || cam.uso === "oculta") return;
+            const parede = cam.uso === "paredes";
+            ctx.beginPath();
+            for (const l of d.linhas) {
+                if (l.c !== i) continue;
+                const q = l.p;
+                ctx.moveTo(q[0], q[1]);
+                for (let j = 2; j < q.length; j += 2) ctx.lineTo(q[j], q[j + 1]);
+            }
+            ctx.strokeStyle = parede ? t.parede : t.muted;
+            ctx.lineWidth = (parede ? 2 : 1) * dpr * porPixel;
+            ctx.stroke();
+        });
+        ctx.globalAlpha = 1;
+    }
+
     function desenharDXF(mapa, p, grupo, t, H) {
         const d = p.desenho;
         const a = (d.rotacao || 0) * Math.PI / 180, e = d.escala || 1;
@@ -534,10 +611,11 @@
         const px = n => n * fator / ppm;
         const fonte = px(11.5);
         const editor = mapa.opcoes.editor;
-        mapa.svg.style.background = t.papel;
+        const dxfNoCanvas = usarCanvasDXF(mapa, p);
+        mapa.svg.style.background = dxfNoCanvas ? "transparent" : t.papel;
 
         // ---------- fundo ----------
-        el("rect", { x: mapa.vista.x - 50, y: mapa.vista.y - 50, width: mapa.vista.largura + 100, height: mapa.vista.altura + 100, fill: t.papel }, c.fundo);
+        if (!dxfNoCanvas) el("rect", { x: mapa.vista.x - 50, y: mapa.vista.y - 50, width: mapa.vista.largura + 100, height: mapa.vista.altura + 100, fill: t.papel }, c.fundo);
         if (p.fundo && p.fundo.imagem) {
             const f = p.fundo;
             el("image", {
@@ -547,7 +625,7 @@
         }
 
         // ---------- desenho do CAD (DXF, 0.17) ----------
-        if (p.desenho && mapa.opcoes.desenho !== false) desenharDXF(mapa, p, c.fundo, t, H);
+        if (p.desenho && mapa.opcoes.desenho !== false && !dxfNoCanvas) desenharDXF(mapa, p, c.fundo, t, H);
 
         // ---------- grade ----------
         if (mapa.opcoes.grade) {

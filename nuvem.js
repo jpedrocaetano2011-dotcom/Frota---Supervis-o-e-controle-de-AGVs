@@ -260,11 +260,24 @@
     }
 
     // Conexão MQTT para o script.js: { url, usuario, senha, empresa, nivel } ou null.
-    // Sem nuvem, usa config.js › mqttLocal (opcional, para testes na bancada).
+    // config.js › mqttLocal (opcional): broker LOCAL (Mosquitto na fábrica ou no PC da
+    // bancada). Com nuvem, mantém o login e os dados da nuvem e só troca o broker; sem
+    // nuvem, é o único broker. 0.25: o mesmo código serve a versão online e a Mosquitto.
     function conexaoMqtt() {
-        if (modo === "nuvem") return conexaoMqttEmpresa;
         const m = cfg.mqttLocal;
-        if (m && m.url && m.empresa) return { url: m.url, usuario: m.usuario || "", senha: m.senha || "", empresa: m.empresa, nivel: "operacao" };
+        // "localhost" vira o endereço que o navegador usou para abrir o site: assim o
+        // tablet e os outros PCs da fábrica acham o broker sozinhos.
+        const host = (typeof location !== "undefined" && location.hostname) || "localhost";
+        const local = m && m.url ? String(m.url).replace(/\/\/(localhost|127\.0\.0\.1)(?=[:/]|$)/i, "//" + (host.includes(":") ? `[${host}]` : host)) : "";
+        if (modo === "nuvem") {
+            if (local) {
+                const base = conexaoMqttEmpresa || (m.empresa ? { empresa: m.empresa, nivel: "operacao" } : null);
+                // usuário e senha: os do config.js, se tiver; senão os da empresa (chegam da nuvem depois do login)
+                if (base) return Object.assign({}, base, m.usuario ? { url: local, usuario: m.usuario, senha: m.senha || "" } : { url: local });
+            }
+            return conexaoMqttEmpresa;
+        }
+        if (local && m.empresa) return { url: local, usuario: m.usuario || "", senha: m.senha || "", empresa: m.empresa, nivel: "operacao" };
         return null;
     }
 

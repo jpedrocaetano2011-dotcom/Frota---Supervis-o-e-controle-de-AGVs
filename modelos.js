@@ -99,7 +99,8 @@ const Modelos = (function () {
     function PARAMETROS_PRODUCAO(modulo) {
         const v = PRODUCAO[modulo].vel_max_ms;
         return { VELOCIDADE_MAXIMA: v, FRACAO_CRUZEIRO: Math.round(Math.min(VEL_FROTA, v) / v * 100) / 100,
-            FRACAO_APROXIMACAO: 0.3, ACELERACAO_LINEAR: ACEL_PRODUCAO, VELOCIDADE_LATERAL: VEL_LATERAL_PRODUCAO };
+            FRACAO_APROXIMACAO: 0.3, ACELERACAO_LINEAR: ACEL_PRODUCAO, VELOCIDADE_LATERAL: VEL_LATERAL_PRODUCAO,
+            MODULO_CARGA: "EGRT".indexOf(modulo) + 1 };   // 0.25: o firmware usa o módulo do modelo
     }
 
     // O protótipo e os modelos de referência dos outros módulos (o mesmo do 01_esquema.sql)
@@ -122,7 +123,7 @@ const Modelos = (function () {
             cobertura: "Frente, até ~1,2 m", energia: "a definir", autonomia_h: "a medir", recarga: "a definir",
             piso: "Liso e plano, fita contrastante", desnivel_max_mm: "a medir", situacao: "Pronto para piloto"
         },
-        parametros: { RAIO_RODA: 0.036, VELOCIDADE_MAXIMA: 0.10, ACELERACAO_LINEAR: 0.20 },
+        parametros: { RAIO_RODA: 0.036, VELOCIDADE_MAXIMA: 0.10, ACELERACAO_LINEAR: 0.20, MODULO_CARGA: 1 },
         foto: "", docUrl: ""
     }, {
         // 0.20: os valores de produção são os do site de vendas (Atta › "Velocidade típica",

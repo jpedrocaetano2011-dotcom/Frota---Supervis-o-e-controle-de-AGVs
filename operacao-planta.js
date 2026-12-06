@@ -536,6 +536,8 @@ function iniciarAnimacaoMapa() {
 // Garra erguida (mais da metade do curso): desenha a caixa de carga
 function garraCarregada(agv) {
     const g = agv && agv.garra;
+    if (g && g.modulo === "R") return Boolean(g.e1);   // 0.25: rolos: o sensor de carga
+    if (g && g.modulo === "T") return Boolean(g.s1);   // 0.25: reboque: a trava ligada
     return Boolean(g && Number(g.curso) > 0 && Number(g.posicao) >= Number(g.curso) * 0.5);
 }
 

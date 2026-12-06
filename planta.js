@@ -50,9 +50,11 @@
     const LIMITES = {
         tamanhoId: 11,            // TAM_ID_PONTO - 1
         tamanhoRfid: 11,          // TAM_RFID - 1
-        trechosPorEtapa: 16,      // MAX_TRECHOS_ETAPA
+        // 0.25: iguais ao firmware desde a 0.24.4 (era 16 e 20 aqui; o Atta recusava a
+        // missão com "rota com 12 trechos (max 10)"). As rotas longas são divididas.
+        trechosPorEtapa: 10,      // MAX_TRECHOS_ETAPA
         checkpointsPorTrecho: 4,  // MAX_CHECKPOINTS_TRECHO
-        etapasPorMissao: 20,      // MAX_ETAPAS_MISSAO
+        etapasPorMissao: 20,      // MAX_ETAPAS_MISSAO (o protótipo aceita 12; produção, mais)
         barreiraMinima: 150,
         // 0.20: o teto é da placa de cada Atta (o protótipo para em 0,10 m/s sozinho);
         // a planta aceita até 2 m/s para os modelos de produção
@@ -386,7 +388,11 @@
         return {
             nome: String(d.nome || "desenho.dxf").slice(0, 80), unidade: String(d.unidade || ""), fator: n(d.fator, 1),
             camadas, linhas, x: n(d.x, 0), y: n(d.y, 0), rotacao: n(d.rotacao, 0), escala: Math.max(1e-4, n(d.escala, 1)),
-            opacidade: Math.max(0.05, Math.min(1, n(d.opacidade, 0.55))), largura: n(d.largura, 0), altura: n(d.altura, 0)
+            opacidade: Math.max(0.05, Math.min(1, n(d.opacidade, 0.55))), largura: n(d.largura, 0), altura: n(d.altura, 0),
+            // 0.25: blocos e formas do DXF (para interpretar a planta em 3D); no máximo 3000
+            objetos: (Array.isArray(d.objetos) ? d.objetos : []).slice(0, 3000).filter(o => o && Number.isFinite(Number(o.x)) && Number.isFinite(Number(o.y)))
+                .map(o => ({ f: ["BLOCO", "RET", "CIRC"].includes(o.f) ? o.f : "RET", b: String(o.b || "").slice(0, 60), c: String(o.c || "").slice(0, 80),
+                    x: n(o.x, 0), y: n(o.y, 0), w: Math.max(0, n(o.w, 0)), h: Math.max(0, n(o.h, 0)), r: n(o.r, 0) }))
         };
     }
 
@@ -827,6 +833,7 @@
             if (Number(o.altura) > 0) o.altura = arred(Number(o.altura), 2); else delete o.altura;
             normalizarIoObjeto(o);
             if (TEM_HORARIO.includes(o.tipo) && o.horario) o.horario = normalizarHorario(o.horario); else delete o.horario;
+            if (o.origemDxf) o.origemDxf = String(o.origemDxf).slice(0, 120); else delete o.origemDxf;   // 0.25: gerado pelo Interpretar em 3D
             if (!o.horario) delete o.horario;
         });
         p.dispositivos = (Array.isArray(p.dispositivos) ? p.dispositivos : []).map(normalizarDispositivo).filter(Boolean)
@@ -900,6 +907,14 @@
         // e "atta-g-o" é a família de garras. Planta antiga: a estação que era do
         // protótipo continua do protótipo.
         p.desenho = normalizarDesenho(p.desenho);
+        if (p.perfilInterpretacao && typeof p.perfilInterpretacao === "object") {
+            const perfil = {};
+            Object.entries(p.perfilInterpretacao).slice(0, 400).forEach(([k, v]) => { if (typeof v === "string" && (TIPOS_LAYOUT[v] || v === "IGNORAR" || v === "AUTO")) perfil[String(k).slice(0, 120)] = v; });
+            p.perfilInterpretacao = perfil;
+        } else delete p.perfilInterpretacao;
+        // 0.25: escala confirmada (quem, quando, como); sem ela o editor avisa ao publicar
+        p.escala = p.escala && p.escala.confirmada ? { confirmada: true, por: String(p.escala.por || "").slice(0, 80), em: String(p.escala.em || ""),
+            metodo: String(p.escala.metodo || "manual").slice(0, 12), nota: String(p.escala.nota || "").slice(0, 160) } : null;
         // modelos 3D (GLB): só a referência; o arquivo fica no Storage / no navegador
         p.modelos3d = (Array.isArray(p.modelos3d) ? p.modelos3d : []).filter(m => m && /^[0-9a-f]{20}$/.test(m.id))
             .map(m => ({ id: m.id, nome: String(m.nome || "modelo.glb").slice(0, 80), tamanho: Math.max(0, Number(m.tamanho) || 0) }));

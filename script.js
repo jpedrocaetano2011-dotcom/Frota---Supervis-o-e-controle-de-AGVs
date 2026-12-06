@@ -1777,6 +1777,35 @@ function processarMensagemMQTT(topico, valor) {
             break;
 
 
+        // 0.25: alarme com causa e porta, monitor de I/O e medição de escala
+        case "status/alarme": {
+            const alarme = lerJSON();
+            if (alarme) agv.alarme = Object.assign(alarme, { recebido: Date.now() });
+            break;
+        }
+
+        case "status/io": {
+            const io = lerJSON();
+            if (io) {
+                agv.io = { g: Number(io.g), x: Number(io.x) >>> 0, recebido: Date.now() };
+                if (typeof MonitorIO !== "undefined") MonitorIO.atualizar(agv);
+            }
+            return;   // vem ~6x/s: não salva a frota nem redesenha tudo
+        }
+
+        case "status/io/mapa": {
+            const mapa = lerJSON();
+            if (mapa && Array.isArray(mapa.portas)) agv.ioMapa = mapa.portas;
+            break;
+        }
+
+        case "status/medicao": {
+            const medicao = lerJSON();
+            if (medicao && typeof Escala !== "undefined") Escala.registrarMedicao(agv.id, medicao);
+            return;
+        }
+
+
         case "status/diagnostico": {
 
             const diagnostico = lerJSON();
@@ -2514,6 +2543,10 @@ const COR_ESTADO_PILULA = {
 function textoGarra(agv) {
     const g = agv.garra;
     if (!g) return "--";
+    if (g.fase === "FALHA") return `Falha: ${g.falha || "módulo"}`;
+    if (g.fase === "ESPERANDO_ESTEIRA") return "Esperando a esteira";
+    if (g.modulo === "R") return g.e1 ? "Rolos · com carga" : "Rolos · vazio";
+    if (g.modulo === "T") return g.s1 ? (g.e1 ? "Engatado" : "Trava ligada") : "Solto";
     const nomes = {
         NAO_CONFIGURADA: "Desativada", MOVENDO_AVANCAR: "Subindo", MOVENDO_RECUAR: "Descendo",
         RECUADA: "Abaixada (vazia)", AVANCADA: "Erguida (carregada)", PARADA: "No meio do curso"
@@ -5349,6 +5382,7 @@ function barrasWifi(rssi) {
 
 function renderizarDiagnostico() {
     const agv = agvAtual();
+    if (typeof MonitorIO !== "undefined") MonitorIO.desenhar();   // 0.25: monitor de I/O
     if (!agv) return;
     const d = agv.diagnostico || {};
     const sistema = agv.sistema || {};
@@ -5570,7 +5604,8 @@ document.getElementById("diagUso")?.addEventListener("change", evento => {
 
 function atualizarStatusGarraESP() {
     const agv = agvAtual();
-    if (!agv || !agv.garra) return;
+    const renderModulo = () => { if (typeof ModuloCarga !== "undefined") ModuloCarga.render(); };
+    if (!agv || !agv.garra) { renderModulo(); return; }
     const g = agv.garra;
     const barra = document.getElementById("garraBarra");
     const posicao = document.getElementById("garraPosicao");
@@ -5578,7 +5613,7 @@ function atualizarStatusGarraESP() {
     if (barra) barra.style.height = curso ? `${Math.max(0, Math.min(100, g.posicao / curso * 100))}%` : "0%";
     document.getElementById("garraBarraRotulo")?.setAttribute("aria-label", `Posição da garra: ${g.posicao ?? "--"} de ${curso || "--"} passos`);
     if (posicao) posicao.innerHTML = g.estado === "NAO_CONFIGURADA" ? `— <span>desativada</span>` : `${g.posicao ?? "--"} <span>/ ${curso || "--"} passos</span>`;
-    if (garraMovimentoAtivo) return;
+    if (garraMovimentoAtivo) { renderModulo(); return; }
     const estado = document.getElementById("garraEstadoManual");
     const mensagem = document.getElementById("garraMensagem");
     const nomes = { MOVENDO_AVANCAR: "Subindo", MOVENDO_RECUAR: "Descendo", RECUADA: "Embaixo", AVANCADA: "No topo", PARADA: "Parada", NAO_CONFIGURADA: "Desativada" };
@@ -5587,6 +5622,7 @@ function atualizarStatusGarraESP() {
         estado.textContent = nomes[g.estado] || g.estado || "--";
     }
     if (mensagem) mensagem.textContent = g.estado === "NAO_CONFIGURADA" ? "Curso da garra não configurado (GARRA_CURSO = 0)." : "Segure o botão para mover a garra.";
+    renderModulo();   // 0.25: E/G/R/T, sensores e falha
 }
 
 

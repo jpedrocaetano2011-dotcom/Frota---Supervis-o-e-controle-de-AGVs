@@ -11,7 +11,7 @@ const SECOES_CONFIG = [
     { id: "movimento", titulo: "Movimento", descricao: "Velocidades, rampas e manobras." },
     { id: "mecanica", titulo: "Mecânica e cinemática", descricao: "Medidas do AGV e sentido de cada motor. Use o assistente de calibração." },
     { id: "seguranca", titulo: "Segurança e rota", descricao: "Barreira dos VL53 e limites dos trechos." },
-    { id: "garra", titulo: "Garra", descricao: "Curso e velocidade do motor 5." },
+    { id: "garra", titulo: "Módulo de carga", descricao: "Qual módulo (E, G, R ou T), curso e velocidade do motor 5, sensores e fins de curso. Teste o sentido do M5 em Controle manual › Módulo de carga." },
     { id: "leds", titulo: "LEDs", descricao: "Quantidade, brilho e ordem das cores das duas fitas." },
     { id: "frota", titulo: "Frota e fila", descricao: "Partida automática da fila, saída do ponto para outro AGV e obstáculos na missão." }
 ];
@@ -66,8 +66,17 @@ const PARAMETROS_SITE = {
     AVANCO_APOS_RFID: { secao: "seguranca", rotulo: "Avanço depois da tag", unidade: "m", ajuda: "Para compensar se o leitor detecta a tag antes do centro." },
     IGNORAR_RFID_SAIDA: { secao: "seguranca", rotulo: "Ignorar tags na saída do ponto", unidade: "m" },
 
-    GARRA_CURSO: { secao: "garra", rotulo: "Curso da garra", unidade: "passos", ajuda: "0 = garra desativada." },
-    GARRA_FREQUENCIA: { secao: "garra", rotulo: "Velocidade da garra", unidade: "passos/s" },
+    MODULO_CARGA: { secao: "garra", rotulo: "Módulo de carga", tipo: "opcoes", opcoes: [[0, "O gravado no firmware"], [1, "E · elevação (fuso)"], [2, "G · garra"], [3, "R · rolos"], [4, "T · reboque (trava)"]], ajuda: "Os comandos são os mesmos para os quatro (carregar, descarregar, parar, manual). Precisa bater com o modelo cadastrado." },
+    GARRA_CURSO: { secao: "garra", rotulo: "Curso do M5 (E e G)", unidade: "passos", ajuda: "Fuso ou garra: de embaixo/aberta até em cima/fechada. 0 = desativado. Rolos (R) e trava (T) não usam." },
+    GARRA_FREQUENCIA: { secao: "garra", rotulo: "Velocidade do M5", unidade: "passos/s" },
+    INVERTER_M5: { secao: "garra", rotulo: "Inverter M5 (módulo)", tipo: "booleano", ajuda: "O motor do módulo andou ao contrário (mandou subir e desceu)? Ligue aqui em vez de trocar o fio. Confira com o “Testar sentido do M5”." },
+    MOD_FIM_CURSO: { secao: "garra", rotulo: "Fins de curso (E e G)", tipo: "booleano", ajuda: "E: para no fim de curso ALTO (GPIO35) e BAIXO (GPIO36) e confere o sentido do motor. G: E2 (GPIO36) = garra aberta." },
+    MOD_SENSOR: { secao: "garra", rotulo: "Sensor de carga", tipo: "booleano", ajuda: "G: sensor de peça · R: carga no módulo · T: engatado. Sempre no E1 (GPIO35)." },
+    MOD_NIVEL_ATIVO: { secao: "garra", rotulo: "Sensores ativos em", tipo: "opcoes", opcoes: [[0, "LOW (contato/NPN para o GND)"], [1, "HIGH (PNP / 3,3 V)"]], ajuda: "35 e 36 não têm pull-up interno: resistor de 10 k para 3V3." },
+    MOD_TEMPO_MAX_S: { secao: "garra", rotulo: "Tempo máximo do módulo", unidade: "s", ajuda: "Passou disso sem terminar: falha do módulo, com a porta no alarme." },
+    ROLOS_TEMPO_S: { secao: "garra", rotulo: "Tempo dos rolos (R)", unidade: "s", ajuda: "Sem sensor: quanto os rolos giram. Com sensor: na descarga, quanto giram depois que a carga sai do sensor (metade disso)." },
+    MOD_HANDSHAKE: { secao: "garra", rotulo: "Esperar a esteira liberar (R)", tipo: "booleano", ajuda: "Antes de girar os rolos o Atta espera o LIBERAR (do Eciton I/O da esteira ou do botão no Eciton). Desligado: rolos autônomos." },
+    TRAVA_TEMPO_S: { secao: "garra", rotulo: "Tempo da trava (T)", unidade: "s", ajuda: "Sem sensor de engatado: espera este tempo depois de ligar/soltar o relé (S1 = MCP GPA6)." },
 
     VELOCIDADE_LATERAL: { secao: "movimento", rotulo: "Velocidade da troca lateral", unidade: "m/s", ajuda: "Na troca de faixa sem fita o AGV anda de lado, sem os sensores de distância: mantenha devagar." },
     PERDER_POSICAO_MANUAL: { secao: "seguranca", rotulo: "Esquecer a posição ao mover no manual", tipo: "booleano", ajuda: "Recomendado. Mover mais de 3 cm ou 3° no manual deixa a posição desconhecida até informar de novo." },

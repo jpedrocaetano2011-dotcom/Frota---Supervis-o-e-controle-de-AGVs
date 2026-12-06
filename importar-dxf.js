@@ -26,7 +26,9 @@
     "use strict";
 
     const UNIDADES = { 0: ["sem unidade", 0], 1: ["polegada", 0.0254], 2: ["pé", 0.3048], 4: ["milímetro", 0.001], 5: ["centímetro", 0.01], 6: ["metro", 1], 14: ["decímetro", 0.1] };
-    const LIMITE_PONTOS = 40000;            // o desenho vai dentro da planta: fica leve
+    // 0.25: 80 mil (era 40 mil). Acima de 25 mil o mapa desenha o DXF num canvas
+    // (mapa-svg.js); o limite que sobra é o espaço do navegador (a planta guarda o desenho).
+    const LIMITE_PONTOS = 80000;
     const LIMITE_ENTIDADES = 2000000;     // só conta o que vira linha (texto, hachura e cota não contam)
     const LIMITE_BYTES = 400 * 1024 * 1024;   // tamanho máximo do arquivo (um só lugar para o site todo)
     const LOTE = 5000;                    // entidades interpretadas por vez (a memória não cresce com o arquivo)
@@ -103,6 +105,18 @@
 
         const camadas = new Map();
         const polis = [];
+        // 0.25: o que vira objeto 3D (interpretar a planta): blocos inseridos e formas soltas
+        const objetos = [];
+        const MAX_OBJETOS = 20000;
+        // caixa orientada (no ângulo dado) de um conjunto de polilinhas
+        const caixa = (lista, graus) => {
+            const a = -graus * Math.PI / 180, c = Math.cos(a), s = Math.sin(a);
+            let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+            lista.forEach(p => { for (let i = 0; i < p.pts.length; i += 2) { const x = p.pts[i] * c - p.pts[i + 1] * s, y = p.pts[i] * s + p.pts[i + 1] * c; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; } });
+            if (!isFinite(x0)) return null;
+            const mx = (x0 + x1) / 2, my = (y0 + y1) / 2;
+            return { x: mx * c + my * s, y: -mx * s + my * c, w: x1 - x0, h: y1 - y0 };
+        };
         const ignoradas = {};
         let entidades = 0;
         const camada = (e, herdada) => {
@@ -125,6 +139,7 @@
                 if (++entidades > LIMITE_ENTIDADES) throw new Error(`Desenho grande demais (mais de ${String(LIMITE_ENTIDADES / 1e6).replace(".", ",")} milhões de linhas e formas). Apague o que não interessa (detalhes, mobiliário, terreno) e exporte de novo.`);
                 const espelho = num(e, 230, 1) < 0;     // eixo de extrusão (0,0,-1): o 2D vem espelhado em x
                 const mo = espelho ? multiplicar(m, [-1, 0, 0, 1, 0, 0]) : m;
+                const antes = polis.length;
                 switch (e.tipo) {
                     case "LINE": {
                         const nome = camada(e, herdada);
@@ -224,6 +239,33 @@
                     }
                     default:
                         if (!["VERTEX", "SEQEND", "ATTRIB", "ATTDEF", "VIEWPORT"].includes(e.tipo)) ignoradas[e.tipo] = (ignoradas[e.tipo] || 0) + 1;
+                }
+                // 0.25: só o nível de cima (o bloco inteiro é um objeto; o que está dentro dele não)
+                if (profundidade === 0 && polis.length > antes && objetos.length < MAX_OBJETOS) {
+                    const novas = polis.slice(antes);
+                    const nomeCamada = novas[0].camada;
+                    if (e.tipo === "INSERT") {
+                        const graus = num(e, 50) * (espelho ? -1 : 1);
+                        const k = caixa(novas, graus);
+                        if (k) objetos.push({ f: "BLOCO", b: (valor(e, 2, "") || "").trim(), c: nomeCamada, x: k.x, y: k.y, w: k.w, h: k.h, r: graus });
+                    } else if (e.tipo === "CIRCLE") {
+                        const centro = aplicar(mo, [num(e, 10), num(e, 20)]);
+                        objetos.push({ f: "CIRC", c: nomeCamada, x: centro[0], y: centro[1], w: 2 * num(e, 40), h: 2 * num(e, 40), r: 0 });
+                    } else if ((e.tipo === "LWPOLYLINE" || e.tipo === "POLYLINE") && novas.length === 1) {
+                        const q = novas[0].pts;
+                        const n = q.length / 2;
+                        // retângulo: 4 cantos (fechado = 5 pontos com o primeiro repetido), lados em ângulo reto
+                        if ((n === 5 && Math.hypot(q[0] - q[8], q[1] - q[9]) < 1e-6) || n === 4) {
+                            const v = i => [q[(i + 1) * 2] - q[i * 2], q[(i + 1) * 2 + 1] - q[i * 2 + 1]];
+                            const a = v(0), b = v(1), c2 = v(2);
+                            const reto = (u, w) => Math.abs(u[0] * w[0] + u[1] * w[1]) <= 1e-3 * Math.hypot(...u) * Math.hypot(...w);
+                            if (reto(a, b) && reto(b, c2) && Math.hypot(...a) > 0 && Math.hypot(...b) > 0) {
+                                const graus = Math.atan2(a[1], a[0]) * 180 / Math.PI;
+                                const k = caixa(novas, graus);
+                                if (k) objetos.push({ f: "RET", c: nomeCamada, x: k.x, y: k.y, w: k.w, h: k.h, r: graus });
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -373,7 +415,7 @@
         }
         const nomesIgnorados = Object.entries(ignoradas).filter(([t]) => !["TEXT", "MTEXT", "DIMENSION", "HATCH", "POINT"].includes(t));
         if (nomesIgnorados.length) avisos.push("Ficaram de fora: " + nomesIgnorados.map(([t, n]) => `${n} ${t}`).join(", ") + ".");
-        return { polis, camadas: [...camadas.values()], unidade, fator, insunits, limites, avisos, ignoradas };
+        return { polis, objetos, camadas: [...camadas.values()], unidade, fator, insunits, limites, avisos, ignoradas };
         }
 
         return { alimentar, terminar };
@@ -505,9 +547,12 @@
             nome: c.nome, linhas: linhas.filter(l => l.c === i).length, visivel: true,
             uso: /parede|wall|alvenaria|muro/i.test(c.nome) ? "paredes" : /text|cota|dim|hatch|hach|anota/i.test(c.nome) ? "oculta" : "fundo"
         }));
+        // 0.25: objetos (blocos e formas) em metros, no mesmo canto (0, 0) do desenho
+        const objetos = (lido.objetos || []).map(o => ({ f: o.f, b: o.b || "", c: o.c, x: r3((o.x - L.x0) * fator), y: r3((o.y - L.y0) * fator),
+            w: r3(o.w * fator), h: r3(o.h * fator), r: Math.round(((o.r % 360) + 360) % 360 * 100) / 100 })).filter(o => o.w > 0.02 || o.h > 0.02);
         return {
             nome: String(nomeArquivo).slice(0, 80), unidade: lido.unidade, fator,
-            camadas, linhas,
+            camadas, linhas, objetos,
             x: 0, y: 0, rotacao: 0, escala: 1, opacidade: 0.55,
             largura: r3((L.x1 - L.x0) * fator), altura: r3((L.y1 - L.y0) * fator),
             pontos: total, tolerancia: tol,

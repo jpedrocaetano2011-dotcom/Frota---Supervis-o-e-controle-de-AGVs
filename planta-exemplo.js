@@ -81,6 +81,8 @@
             { id: "L08", tipo: "PILAR", nome: "", x: 12.5, y: 8.6, largura: 0.35, profundidade: 0.35, rotacao: 0 },
             { id: "L09", tipo: "PILAR", nome: "", x: 12.5, y: 2.9, largura: 0.35, profundidade: 0.35, rotacao: 0 }
         ];
+        // 0.25: a planta de exemplo é desenhada em metros: a escala vem confirmada
+        p.escala = { confirmada: true, por: "planta de exemplo", em: "2026-01-01T00:00:00Z", metodo: "manual", nota: "medidas de projeto" };
         const pronta = Planta.normalizar(p);
         pronta.revisao = 1;
         return pronta;
@@ -275,6 +277,7 @@
             obj("POSTO", 56.5, y, 0.6, 0.8, `Montagem ${i + 1}`);
             obj("PESSOA", 56.6, y + 0.9, 0.5, 0.4, "");
         });
+        p.escala = { confirmada: true, por: "planta de exemplo", em: "2026-01-01T00:00:00Z", metodo: "manual", nota: "medidas de projeto" };
         return Planta.normalizar(p);
     }
 

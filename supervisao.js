@@ -602,7 +602,7 @@ const Alarmes = (function () {
     };
     const SEV_BATERIA = { critica: "alto", temperatura: "alto", carga_falhou: "medio", saude: "baixo" };
     const TITULO_BATERIA = { critica: "com bateria crítica", temperatura: "com bateria quente", carga_falhou: "não está carregando", saude: "com bateria para trocar" };
-    const ATRASO = { obstaculo: 30000, offline: 15000, rearme: 5000, pedido: 0 };   // condição tem de durar isso
+    const ATRASO = { obstaculo: 30000, offline: 15000, rearme: 5000, pedido: 0, esteira: 15000 };   // condição tem de durar isso
     const ESPERA_PEDIDO_MIN = 10;
     const RETER = 7 * 86400000;
     const CHAVE_LOCAL = "alarmesFrota";
@@ -637,21 +637,41 @@ const Alarmes = (function () {
             if (agora - vistoDesde[chave] < (ATRASO[tipo] || 0)) return;
             out.set(chave, { chave, tipo, sev, agv: agv || "", titulo, texto: texto || "", local: Boolean(local) });
         };
+        // 0.25: o Atta diz a causa e a porta (status/alarme); o Eciton diz onde, com o nome da planta
+        const ondeNome = a => {
+            if (!a.posicaoConhecida || !a.pontoAtual) return a.alarme?.ponto ? `perto de ${a.alarme.ponto}` : "";
+            try { return `em ${Planta.nomeDoPonto(plantaPublicada(), a.pontoAtual)}`; } catch (e) { return `ponto ${a.pontoAtual}`; }
+        };
+        const alarmeAtta = (a, codigos) => {
+            const al = a.alarme;
+            return al && al.ativo && (!codigos || codigos.includes(al.codigo)) ? al : null;
+        };
+        const detalhe = (al, ...extra) => [al?.texto || "", ...extra, al?.porta ? `porta: ${al.porta}` : "", al?.dica ? `→ ${al.dica}` : ""].filter(Boolean).join(" · ");
         const vendo = vendoFrota();
         const frota = typeof agvs === "object" ? Object.values(agvs) : [];
         frota.forEach(a => {
             if (!registravel(a)) return;
             if (typeof Manutencao !== "undefined" && Manutencao.ativa(a)) return;
-            const onde = a.posicaoConhecida && a.pontoAtual ? `ponto ${a.pontoAtual}` : "";
+            const onde = ondeNome(a);
             if (a.online) {
                 if (a.emergencia || a.maquina === "EMERGENCIA") {
-                    add(`emergencia:${a.id}`, "emergencia", "critico", a.id, `${a.id} em emergência`, ["Botão de emergência acionado", a.missaoAtual ? `missão ${a.missaoAtual} parada` : "", onde].filter(Boolean).join(" · "));
+                    const al = alarmeAtta(a, ["EMERGENCIA"]);
+                    add(`emergencia:${a.id}`, "emergencia", "critico", a.id, `${a.id} em emergência${onde ? " " + onde : ""}`,
+                        al ? detalhe(al, a.missaoAtual ? `missão ${a.missaoAtual} parada` : "") : ["Botão de emergência acionado", a.missaoAtual ? `missão ${a.missaoAtual} parada` : "", onde].filter(Boolean).join(" · "));
                     return;
                 }
                 const cat = typeof categoriaEstadoAGV === "function" ? categoriaEstadoAGV(a) : { chave: "" };
-                if (cat.chave === "falha") add(`falha:${a.id}`, "falha", "alto", a.id, `${a.id}: ${String(cat.texto || "falha").toLowerCase()}`, [a.ultimoErro || a.mensagemErro || "", onde].filter(Boolean).join(" · "));
-                if (a.aguardandoRearme) add(`rearme:${a.id}`, "rearme", "medio", a.id, `${a.id} aguardando rearme`, onde);
-                if (a.barreira === "INVADIDA" && a.estadoMissao === "EM_EXECUCAO") add(`obstaculo:${a.id}`, "obstaculo", "medio", a.id, `${a.id} parado por obstáculo há mais de 30 s`, onde);
+                const al = alarmeAtta(a);
+                const alAlto = al && al.nivel === "alto" ? al : null;
+                if (cat.chave === "falha" || alAlto) {
+                    const titulo = alAlto ? `${a.id}: ${alAlto.texto}` : `${a.id}: ${String(cat.texto || "falha").toLowerCase()}`;
+                    add(`falha:${a.id}`, "falha", "alto", a.id, titulo + (onde ? ` (${onde})` : ""),
+                        alAlto ? detalhe({ porta: alAlto.porta, dica: alAlto.dica }, alAlto.missao ? `missão ${alAlto.missao}, etapa ${Number(alAlto.etapa) + 1}` : "")
+                               : [a.ultimoErro || a.mensagemErro || "", onde].filter(Boolean).join(" · "));
+                }
+                if (a.garra?.fase === "ESPERANDO_ESTEIRA") add(`esteira:${a.id}`, "esteira", "medio", a.id, `${a.id} esperando a esteira liberar${onde ? " " + onde : ""}`, "Rolos com handshake (MOD_HANDSHAKE): confira a esteira e libere aqui ou no Controle manual");
+                if (a.aguardandoRearme) add(`rearme:${a.id}`, "rearme", "medio", a.id, `${a.id} aguardando rearme`, detalhe(alarmeAtta(a, ["AGUARDANDO_REARME"]), onde) || onde);
+                if (a.barreira === "INVADIDA" && a.estadoMissao === "EM_EXECUCAO") add(`obstaculo:${a.id}`, "obstaculo", "medio", a.id, `${a.id} parado por obstáculo há mais de 30 s`, detalhe(alarmeAtta(a, ["OBSTACULO"]), onde) || onde);
             } else if (vendo && (["EM_EXECUCAO", "AGUARDANDO_CONFIRMACAO", "INTERROMPIDA"].includes(a.estadoMissao) || pedidoAtivoDo(a.id))) {
                 add(`offline:${a.id}`, "offline", "alto", a.id, `${a.id} sem sinal no meio da missão`, [a.missaoAtual ? `missão ${a.missaoAtual}` : "", a.pontoAtual ? `último ponto ${a.pontoAtual}` : ""].filter(Boolean).join(" · "));
             }
@@ -883,7 +903,9 @@ const Alarmes = (function () {
         if (!a.fim && !a.recEm && podeReconhecer()) acoes.push(`<button type="button" class="btn btn-primario btn-mini" data-al="reconhecer" data-uid="${esc(a.uid)}">Reconhecer</button>`);
         if (!a.fim && !a.recEm && podeReconhecer() && naNuvem() && !a.local) acoes.push(`<button type="button" class="btn btn-mini" data-al="nota" data-uid="${esc(a.uid)}">Reconhecer com nota</button>`);
         if (a.agv && typeof agvs === "object" && agvs[a.agv]) acoes.push(`<button type="button" class="btn btn-mini" data-al="abrir" data-agv="${esc(a.agv)}">Abrir o ${esc(a.agv)}</button>`);
+        if (a.agv && /porta: /.test(a.texto || "") && typeof agvs === "object" && agvs[a.agv]) acoes.push(`<button type="button" class="btn btn-mini" data-al="io" data-agv="${esc(a.agv)}">Ver no I/O</button>`);
         if (a.tipo === "pedido") acoes.push(`<button type="button" class="btn btn-mini" data-al="despacho">Ver no Despacho</button>`);
+        if (a.tipo === "esteira" && !a.fim && a.agv) acoes.push(`<button type="button" class="btn btn-mini btn-primario" data-al="liberar" data-agv="${esc(a.agv)}">Liberar esteira</button>`);
         if (a.tipo === "incendio") acoes.push(`<button type="button" class="btn btn-mini" data-al="dispositivos">Dispositivos</button>`);
         return `<article class="al-card sev-${esc(a.sev)} ${a.fim ? "fechado" : ""} ${a.recEm ? "reconhecido" : ""}">
             <div class="al-faixa"></div>
@@ -950,6 +972,8 @@ const Alarmes = (function () {
         }
         if (acao === "todos") await reconhecerTodos();
         if (acao === "abrir" && typeof selecionarAGV === "function") selecionarAGV(b.dataset.agv);
+        if (acao === "io" && typeof MonitorIO !== "undefined") MonitorIO.abrir(b.dataset.agv);
+        if (acao === "liberar" && typeof publicar === "function") publicar("comando/modulo", JSON.stringify({ acao: "LIBERAR" }), b.dataset.agv);
         if (acao === "despacho") mudarTela("despacho");
         if (acao === "dispositivos") mudarTela("dispositivos");
         if (acao === "historico") mudarTela("linhaTempo");

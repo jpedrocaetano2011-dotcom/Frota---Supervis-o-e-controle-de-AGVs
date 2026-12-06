@@ -474,9 +474,9 @@
                     </div>
                     <div class="vl53-leque" id="manualVl53"></div>
                 </section>
-                <section class="card card-garra" aria-label="Garra">
+                <section class="card card-garra" aria-label="Módulo de carga">
                     <div class="card-header">
-                        <h2>Garra</h2>
+                        <div><h2 id="moduloTitulo">Módulo de carga</h2><span id="moduloSub" class="suave">--</span></div>
                         <span class="pilula cinza" id="garraEstadoManual">Parada</span>
                     </div>
                     <div class="garra-corpo">
@@ -488,6 +488,15 @@
                         </div>
                     </div>
                     <div class="garra-aviso" style="margin-top:12px"><span class="status-dot"></span><span id="garraMensagem">Segure o botão para mover a garra.</span></div>
+                    <div class="modulo-sensores" id="moduloSensores"></div>
+                    <div class="modulo-falha" id="moduloFalha" hidden></div>
+                    <div class="modulo-acoes" id="moduloAcoes">
+                        <button type="button" class="btn btn-mini btn-primario" data-modulo="CARREGAR">Carregar</button>
+                        <button type="button" class="btn btn-mini" data-modulo="DESCARREGAR">Descarregar</button>
+                        <button type="button" class="btn btn-mini btn-perigo" data-modulo="PARAR">Parar</button>
+                        <button type="button" class="btn btn-mini" data-modulo="LIBERAR" hidden>Liberar esteira</button>
+                        <button type="button" class="btn btn-mini" data-modulo="TESTE_M5" title="Anda um pouco para o lado de carregar e volta">Testar sentido do M5</button>
+                    </div>
                 </section>
                 <section class="card" aria-label="Se algo der errado">
                     <h2 style="margin-bottom:6px">Se algo der errado</h2>
@@ -687,6 +696,7 @@
             <section class="card" aria-label="Uso e manutenção" id="diagUso"></section>
             <section class="card" aria-label="Último autoteste" id="diagAutotesteCard"></section>
         </div>
+        <section class="card diag-io" aria-label="Entradas e saídas (I/O)" id="diagIO"></section>
     </section>
 
     <!-- ========================================================
@@ -799,6 +809,7 @@
                     </select>
                 </span>
                 <button type="button" class="btn editor-ferramenta" data-ferramenta="ESCALA" title="Corrigir a escala">Escala <kbd>K</kbd></button>
+                <button type="button" class="btn editor-ferramenta" data-ferramenta="MEDIR" title="Medir uma distância (não muda a planta)">Medir <kbd>M</kbd></button>
             </div>
             <div class="editor-arquivo">
                 <button type="button" class="btn btn-icone" id="editorDesfazer" data-requer="administrar" title="Desfazer (Ctrl+Z)">↶</button>
@@ -806,6 +817,8 @@
                 <button type="button" class="btn btn-mini" id="editorImagem" data-requer="administrar">Imagem de fundo</button>
                 <button type="button" class="btn btn-mini" id="editorImportar" data-requer="administrar">Importar</button>
                 <button type="button" class="btn btn-mini" id="editorExportar">Exportar</button>
+                <button type="button" class="btn btn-mini" id="editorAmbiente" title="Editor em tela cheia, com réguas, minimapa e barra de status">⛶ Ambiente</button>
+                <button type="button" class="btn btn-mini" id="editorNovaAba" title="Abrir o ambiente em outra aba (só uma aba edita por vez)">Abrir em nova aba</button>
                 <span id="editorStatus" class="editor-status"></span>
                 <span class="pilula aviso-leitura">Somente leitura · só o administrador altera a planta</span>
                 <button type="button" class="btn btn-primario" id="editorPublicar" data-requer="administrar">Publicar</button>
@@ -823,6 +836,7 @@
                 <div class="editor-rodape">
                     <span id="editorDica" class="editor-dica"></span>
                     <span id="editorCoord" class="editor-coord"></span>
+                    <span id="editorStatusBarra" class="editor-status-barra"></span>
                 </div>
             </div>
             <aside class="editor-lateral">
@@ -1086,8 +1100,8 @@
 <script>
     // Sem nuvem configurada (config.js) os scripts carregam na hora, como antes.
     // Com nuvem, carregam depois do login e dos dados da empresa.
-    Nuvem.iniciar(["planta.js", "planta-exemplo.js", "importar-dxf.js", "arquivos-3d.js", "mapa-svg.js", "planta-3d.js", "editor-planta.js", "corrida-tags.js", "operacao-planta.js",
-                   "configuracoes.js", "agv-virtual.js", "script.js", "calendario.js", "rotina.js", "usuarios.js",
+    Nuvem.iniciar(["planta.js", "escala.js", "planta-exemplo.js", "importar-dxf.js", "arquivos-3d.js", "mapa-svg.js", "planta-3d.js", "editor-planta.js", "interpretar-planta.js", "corrida-tags.js", "operacao-planta.js",
+                   "configuracoes.js", "agv-virtual.js", "script.js", "modulo-carga.js", "monitor-io.js", "calendario.js", "rotina.js", "usuarios.js",
                    "despachante.js", "despacho.js", "postos.js", "programacao.js",
                    "modelos.js", "manutencao.js", "copias.js", "indicadores.js", "mira.js",
                    "dispositivos.js", "io-virtual.js", "corredores.js", "bateria.js", "bateria-tela.js", "sinalizacao.js", "frota-controle.js", "camadas.js", "estudo.js", "estudo-tela.js",

@@ -1,4 +1,4 @@
-ECITON 0.26 — VERSÃO ONLINE (Vercel + Supabase + EMQX na nuvem)
+ECITON 0.27 — VERSÃO ONLINE (Vercel + Supabase + EMQX na nuvem)
 =================================================================
 
 O site inteiro (abra o index.html). O broker é o EMQX na nuvem e o login e os
@@ -6,6 +6,12 @@ dados são do Supabase: o modo de produção normal.
 
 O QUE HÁ DE NOVO
 ----------------
+- 0.27 (com o firmware 0.25): alarme com a causa, o lugar e a PORTA do
+  controlador; monitor de I/O no Diagnóstico; módulos de carga E/G/R/T com os
+  mesmos comandos; INVERTER_M5 com teste de sentido; escala da planta
+  confirmada e conferida pelos Atta; ambiente da planta (tela cheia, nova aba,
+  réguas, minimapa, Medir, snap); DXF virando objetos 3D. Veja LEIAME-0.27.md.
+  O banco não muda. O firmware agora é um só: as senhas vão no segredos.h.
 - 0.26 (supervisão): Histórico da frota com quem fez o quê, faixa no rodapé,
   central de alarmes com som, aviso de sem internet e tablet que guarda o pedido,
   carga e "Onde está?", integração com MES/ERP e relatório de turno.

@@ -25,6 +25,8 @@
         TAG:        { tecla: "t", dica: "Clique sobre uma linha para colocar uma tag RFID intermediária." },
         OBJETO:     { tecla: "o", dica: "Arraste para desenhar o objeto escolhido (ou clique para o tamanho padrão)." },
         ESCALA:     { tecla: "k", dica: "Clique em dois pontos de distância conhecida (na imagem de fundo) para corrigir a escala." },
+        // 0.25: medir (não muda a planta); pega pontos, cantos do DXF e a grade
+        MEDIR:      { tecla: "m", dica: "Medir: clique em dois pontos. Pega os pontos da planta e os cantos do DXF (F3 liga/desliga); Alt = sem ajuste. Não muda a planta." },
         // 0.17: só pelo painel do desenho (sem tecla)
         ALINHAR:    { tecla: "", dica: "Alinhar o desenho: clique num canto do desenho e depois onde ele fica na planta; faça o mesmo com um segundo canto." }
     };
@@ -47,6 +49,9 @@
         arrasto: null,
         retangulo: null,
         escala: [],
+        medida: [],              // 0.25: ferramenta Medir
+        snap: { objetos: true }, // 0.25: pegar pontos e cantos do DXF (F3)
+        comprimento: "",         // 0.25: comprimento digitado enquanto desenha a linha
         validacao: { erros: [], avisos: [] },
         usarGrade: true,
         iniciado: false,
@@ -76,6 +81,7 @@
 
     // Com a nuvem, só o administrador altera a planta; os outros só olham.
     function somenteLeitura() {
+        if (Trava.outraAba()) return true;   // 0.25: a planta está sendo editada em outra aba
         return typeof Nuvem !== "undefined" && !Nuvem.pode("administrar");
     }
 
@@ -125,6 +131,7 @@
         try {
             localStorage.setItem(CHAVE_RASCUNHO, JSON.stringify(estado.rascunho));
             localStorage.setItem(CHAVE_PUBLICADA, JSON.stringify(estado.publicada));
+            Trava.salvou();   // 0.25: a outra aba recarrega
             return true;
         } catch (erro) {
             ui.aviso("Não foi possível salvar a planta no navegador (espaço cheio). " +
@@ -160,6 +167,7 @@
     }
 
     function registrarDesfazer() {
+        Trava.garantir();   // 0.25: quem muda a planta fica com a trava
         estado.desfazer.push(instantaneo());
         if (estado.desfazer.length > MAX_DESFAZER) estado.desfazer.shift();
         estado.refazer = [];
@@ -372,6 +380,11 @@
             planta.fundo.largura = Planta.arred(planta.fundo.largura * fator);
             planta.fundo.altura = Planta.arred(planta.fundo.altura * fator);
         }
+        if (planta.desenho) {   // 0.25: o DXF escala junto (antes ficava para trás)
+            planta.desenho.x = e(planta.desenho.x, origem.x);
+            planta.desenho.y = e(planta.desenho.y, origem.y);
+            planta.desenho.escala = Math.max(1e-4, Math.round(planta.desenho.escala * fator * 100000) / 100000);
+        }
         planta.dimensoes.largura = Math.max(1, Planta.arred(planta.dimensoes.largura * fator, 2));
         planta.dimensoes.altura = Math.max(1, Planta.arred(planta.dimensoes.altura * fator, 2));
     }
@@ -452,6 +465,8 @@
         estado.inicioLateral = null;
         if (nome !== "ESTACAO") estado.novoAcessoDe = null;
         estado.escala = [];
+        estado.medida = [];
+        estado.comprimento = "";
         document.querySelectorAll("[data-ferramenta]").forEach(b => {
             b.classList.toggle("ativo", b.dataset.ferramenta === nome);
         });
@@ -502,7 +517,7 @@
     function blocoDispositivos(planta) {
         const lista = planta.dispositivos || [];
         return `
-            <div class="editor-bloco">
+            <div class="editor-bloco" data-config>
                 <span class="editor-subtitulo">Eciton I/O (portas, semáforos e alarme)</span>
                 <p class="editor-texto suave">Cada módulo é um controlador na parede, com 4 relés e 4 entradas, no mesmo broker dos Atta. Ligue portas automáticas, faixas e cruzamentos a ele (selecione o objeto). O estado ao vivo fica em Dispositivos.</p>
                 ${lista.map(d => {
@@ -531,7 +546,7 @@
         const io = o.io || {};
         const seletor = campoSelect("Módulo", "ioDispositivo", io.dispositivo || "", [["", regra === "PORTA" ? "— escolha —" : "— sem semáforo —"]].concat(disp.map(d => [d.id, d.nome ? `${d.id} · ${d.nome}` : d.id])));
         if (!disp.length) {
-            return `<div class="editor-bloco"><span class="editor-subtitulo">${regra === "PORTA" ? "Eciton I/O" : "Semáforo e botão (Eciton I/O)"}</span>
+            return `<div class="editor-bloco" data-config><span class="editor-subtitulo">${regra === "PORTA" ? "Eciton I/O" : "Semáforo e botão (Eciton I/O)"}</span>
                 <p class="editor-texto suave">${regra === "PORTA" ? "A porta precisa de um módulo Eciton I/O para abrir para o Atta." : "Opcional: um semáforo para a empilhadeira ou o pedestre, e um botão que segura os Atta."} Crie o módulo no painel da planta (clique num lugar vazio do mapa).</p>
                 <button class="btn btn-mini" data-acao="novoDispositivo">+ Módulo Eciton I/O</button></div>`;
         }
@@ -573,7 +588,7 @@
         if (!Planta.TEM_HORARIO.includes(o.tipo)) return "";
         const h = o.horario;
         const NOMES = ["Dom", "Seg", "Ter", "Qua", "Qui", "Sex", "Sáb"];
-        return `<div class="editor-bloco"><span class="editor-subtitulo">Quando vale</span>
+        return `<div class="editor-bloco" data-config><span class="editor-subtitulo">Quando vale</span>
             <label class="config-chave"><input type="checkbox" data-campo="horarioLigado" ${h ? "checked" : ""}><span>Só num horário (ex.: troca de turno)</span></label>
             ${h ? `<div class="editor-linha">
                     <label class="editor-campo"><span>Das</span><input type="time" data-campo="horarioDe" value="${esc(h.de)}"></label>
@@ -635,7 +650,7 @@
     // Modelo 3D próprio (GLB, 0.17) de um objeto
     function blocoModelo3d(o) {
         const ref = o.modelo3d ? (p().modelos3d || []).find(m => m.id === o.modelo3d) : null;
-        return `<div class="editor-bloco">
+        return `<div class="editor-bloco" data-config>
             <span class="editor-subtitulo">Modelo 3D</span>
             ${ref ? `<p class="editor-texto"><strong>${esc(ref.nome)}</strong> · ${ref.tamanho >= 104858 ? (ref.tamanho / 1048576).toFixed(1) + " MB" : Math.max(1, Math.round(ref.tamanho / 1024)) + " kB"}</p>
                 ${campoSelect("Tamanho no 3D", "objAjuste3d", o.ajuste3d || "caber", [["caber", "Cabe no retângulo do objeto"], ["real", "Tamanho real do arquivo (metros)"]])}
@@ -648,7 +663,7 @@
     function blocoGalpao3d(planta) {
         const g = planta.galpao3d;
         const ref = g ? (planta.modelos3d || []).find(m => m.id === g.modelo) : null;
-        return `<div class="editor-bloco">
+        return `<div class="editor-bloco" data-config>
             <span class="editor-subtitulo">Galpão em 3D (GLB)</span>
             ${ref ? `<p class="editor-texto"><strong>${esc(ref.nome)}</strong> · ${ref.tamanho >= 104858 ? (ref.tamanho / 1048576).toFixed(1) + " MB" : Math.max(1, Math.round(ref.tamanho / 1024)) + " kB"}</p>
                 <div class="editor-linha">${campoNumero("X", "galpaoX", g.x, 0.05, "m")}${campoNumero("Y", "galpaoY", g.y, 0.05, "m")}</div>
@@ -723,6 +738,7 @@
                 <div class="editor-acoes">
                     <button class="btn btn-mini" data-acao="${alinhando ? "cancelarAlinhar" : "alinharDesenho"}">${alinhando ? "Cancelar alinhamento" : "Alinhar por 2 pontos"}</button>
                     <button class="btn btn-mini" data-acao="areaDoDesenho">Área = desenho</button>
+                    ${(d.objetos || []).length ? `<button class="btn btn-mini btn-primario" data-acao="interpretarDxf" title="Blocos e formas do DXF viram objetos 3D (e obstáculos)">Interpretar em 3D</button>` : ""}
                     <button class="btn btn-mini btn-perigo" data-acao="removerDesenho">Remover</button>
                 </div>
                 ${(d.avisos || []).length ? `<p class="editor-texto suave">${(d.avisos || []).map(esc).join(" ")}</p>` : ""}
@@ -752,6 +768,24 @@
         if (raiz.CorridaTags && CorridaTags.ativa()) {
             titulo.textContent = "Corrida das tags";
             painel.innerHTML = CorridaTags.html(planta, sel);
+            return;
+        }
+
+        if (estado.ferramenta === "MEDIR") {
+            titulo.textContent = "Medir";
+            const [a, b] = estado.medida;
+            if (!a || !b) {
+                painel.innerHTML = `<p class="editor-texto">Clique no ${a ? "segundo" : "primeiro"} ponto. ${estado.snap.objetos ? "Pega os pontos e os cantos do DXF (F3 desliga)." : "Snap de objeto desligado (F3 liga)."}</p>`;
+                return;
+            }
+            const L = Math.hypot(b.x - a.x, b.y - a.y);
+            painel.innerHTML = `<p class="editor-texto"><strong class="mono" style="font-size:20px">${Planta.arred(L, 3)} m</strong></p>
+                <p class="editor-texto suave mono">Δx ${Planta.arred(b.x - a.x, 3)} m · Δy ${Planta.arred(b.y - a.y, 3)} m · ${Planta.anguloEntre(a, b)}°</p>
+                <p class="editor-texto suave">${esc(a.de || "")}${a.de || b.de ? " → " : ""}${esc(b.de || "")}</p>
+                <div class="editor-bloco"><span class="editor-subtitulo">Conferir a escala com esta medida</span>
+                    <p class="editor-texto suave">Meça a mesma distância no local (trena, laser) e escreva aqui.</p>
+                    ${campoNumero("Medido no local", "medidaReal", Planta.arred(L, 3), 0.01, "m", 'id="editorMedidaReal"')}
+                    <div class="editor-acoes"><button class="btn btn-primario btn-mini" data-acao="conferirMedida">Conferir</button></div></div>`;
             return;
         }
 
@@ -798,6 +832,7 @@
                         <p class="editor-texto suave">Importe a planta baixa (foto, PDF exportado como imagem, CAD) para desenhar por cima.</p>
                         <button class="btn btn-mini" data-acao="escolherImagem">Importar imagem</button>`}
                 </div>
+                ${typeof Escala !== "undefined" ? Escala.htmlBloco(planta) : ""}
                 ${blocoDesenho(planta)}
                 ${blocoGalpao3d(planta)}
                 ${blocoDispositivos(planta)}
@@ -1045,7 +1080,7 @@
         const planta = p();
         const sel = estado.selecao;
 
-        if (nome === "escalaReal") return;
+        if (nome === "escalaReal" || nome === "medidaReal") return;
         if (nome === "paralelaDistancia") { estado.distanciaParalela = num; return; }
         if (nome === "paralelaLado") { estado.ladoParalela = num; return; }
         // ferramentas de ramal e de canto (0.16): só guardam o valor até clicar em criar
@@ -1069,7 +1104,7 @@
             case "desenhoX": planta.desenho.x = num || 0; break;
             case "desenhoY": planta.desenho.y = num || 0; break;
             case "desenhoRotacao": planta.desenho.rotacao = ((num || 0) % 360 + 360) % 360; break;
-            case "desenhoEscala": if (num > 0) planta.desenho.escala = num; break;
+            case "desenhoEscala": if (num > 0) { planta.desenho.escala = num; if (typeof Escala !== "undefined") Escala.invalidar(planta); } break;
             case "camadaVisivel": planta.desenho.camadas[Number(alvo.dataset.indice)].visivel = alvo.checked; break;
             case "camadaUso": planta.desenho.camadas[Number(alvo.dataset.indice)].uso = valor; break;
             case "dispNome": { const d = (planta.dispositivos || []).find(x => x.id === alvo.dataset.id); if (d) d.nome = valor.trim().slice(0, 40); break; }
@@ -1417,6 +1452,48 @@
                 });
                 return;
             case "ferramentaEscala": selecionarFerramenta("ESCALA"); return;
+            case "conferirMedida": {
+                const [a, b] = estado.medida;
+                const real = Number(document.getElementById("editorMedidaReal")?.value);
+                const medido = a && b ? Math.hypot(b.x - a.x, b.y - a.y) : 0;
+                if (!(real > 0) || !(medido > 0)) return;
+                const dif = (medido - real) / real;
+                if (Math.abs(dif) <= 0.01) {
+                    registrarDesfazer();
+                    Escala.confirmar(p(), "medida", `Medir: ${Planta.arred(medido, 2)} m na planta, ${Planta.arred(real, 2)} m no local`);
+                    alterado();
+                    ui.aviso(`Bateu (${(dif * 100).toFixed(1).replace(".", ",")} %). Escala confirmada.`, "sucesso");
+                    renderizarPropriedades();
+                    return;
+                }
+                ui.confirmar({ titulo: "A planta está fora de escala", texto: `Na planta: ${Planta.arred(medido, 3)} m; no local: ${Planta.arred(real, 3)} m (${(dif * 100).toFixed(1).replace(".", ",")} %). Corrigir a planta inteira (pontos, objetos, tags, imagem e DXF) por esta medida?`, confirmar: "Corrigir a escala" }).then(ok => {
+                    if (!ok) return;
+                    registrarDesfazer();
+                    escalarTudo(real / medido, a);
+                    Escala.confirmar(p(), "medida", `corrigida pela medida de ${Planta.arred(real, 2)} m no local`);
+                    estado.medida = [];
+                    estado.mapa.ajustar();
+                    alterado();
+                    renderizarPropriedades();
+                });
+                return;
+            }
+            case "interpretarDxf":
+                interpretarDesenho();
+                return;
+            case "escalaConfirmar":
+                Escala.perguntarConfirmacao(p()).then(ok => { if (ok) { alterado(); renderizarPropriedades(); } });
+                return;
+            case "escalaDesconfirmar":
+                registrarDesfazer();
+                Escala.invalidar(p());
+                alterado();
+                renderizarPropriedades();
+                return;
+            case "escalaLimparMedicoes":
+                Escala.limparMedicoes();
+                renderizarPropriedades();
+                return;
             case "cancelarEscala": selecionarFerramenta("SELECIONAR"); return;
             case "aplicarEscala": {
                 const [a, b] = estado.escala;
@@ -1425,6 +1502,8 @@
                 if (!(real > 0) || !(medido > 0)) return;
                 registrarDesfazer();
                 escalarTudo(real / medido, a);
+                // 0.25: corrigir por uma distância real medida também confirma a escala
+                if (typeof Escala !== "undefined") Escala.confirmar(p(), "medida", `corrigida por uma distância de ${Planta.arred(real, 3)} m`);
                 selecionarFerramenta("SELECIONAR");
                 estado.mapa.ajustar();
                 alterado();
@@ -1606,6 +1685,8 @@
             ui.aviso("Não há alterações para publicar.", "info");
             return;
         }
+        // 0.25: escala obrigatória e conferível
+        if (typeof Escala !== "undefined" && !(await Escala.conferirAntesDePublicar(p()))) return;
         const avisos = estado.validacao.avisos.length ? `\n\n${estado.validacao.avisos.length} aviso(s) na validação (não impedem).` : "";
         if (!(await ui.confirmar({
             titulo: `Publicar a revisão ${(estado.publicada.revisao || 0) + 1}?`,
@@ -1682,23 +1763,55 @@
             });
             if (aviso) aviso.remove();
             const d = Dxf.paraDesenho(lido, arquivo.name);
+            // 0.25: passo da escala (unidade e tamanho total em metros)
+            const passo = typeof Escala !== "undefined" ? await Escala.passoDxf(d) : { escala: 1, confirmada: false };
+            if (!passo) { ui.aviso("Importação cancelada.", "info"); return; }
             registrarDesfazer();
             const planta = p();
             planta.desenho = Planta.normalizarDesenho(d);
             planta.desenho.avisos = d.avisos;
+            planta.desenho.escala = Math.max(1e-4, passo.escala || 1);
+            if (typeof Escala !== "undefined") {
+                Escala.invalidar(planta);
+                if (passo.confirmada) Escala.confirmar(planta, "dxf", `${passo.unidade}: ${Planta.arred(d.largura * passo.escala, 1)} × ${Planta.arred(d.altura * passo.escala, 1)} m`);
+            }
             // planta vazia: do tamanho do desenho
             if (!planta.nos.length && !planta.layout.length) {
-                planta.dimensoes.largura = Math.max(1, Planta.arred(d.largura, 2));
-                planta.dimensoes.altura = Math.max(1, Planta.arred(d.altura, 2));
+                planta.dimensoes.largura = Math.max(1, Planta.arred(d.largura * planta.desenho.escala, 2));
+                planta.dimensoes.altura = Math.max(1, Planta.arred(d.altura * planta.desenho.escala, 2));
             }
             estado.mapa.ajustar();
             alterado();
             const paredes = d.camadas.filter(c => c.uso === "paredes" && c.linhas).map(c => c.nome);
+            // 0.25: oferece interpretar em 3D (sem travar a tela: um aviso com o botão)
+            if ((d.objetos || []).length && typeof InterpretarPlanta !== "undefined") setTimeout(() => {
+                const n = InterpretarPlanta.grupos(p()).reduce((t, g) => t + g.itens.length, 0);
+                if (!n) return;
+                const el = ui.aviso(`O desenho tem ${n} blocos e formas (máquinas, pilares, racks...). Dá para transformar em objetos 3D, que também viram obstáculo para a fita.`, "info");
+                const b = document.createElement("button");
+                b.type = "button"; b.className = "btn btn-mini toast-acao"; b.textContent = "Interpretar em 3D";
+                b.addEventListener("click", () => { el.remove(); interpretarDesenho(); });
+                el.querySelector("p")?.after(b);
+            }, 400);
             ui.aviso(`Desenho importado: ${d.linhas.length} linhas em ${d.camadas.filter(c => c.linhas).length} camadas, ${Planta.arred(d.largura, 1)} × ${Planta.arred(d.altura, 1)} m (${d.unidade}).` +
                 (paredes.length ? ` Camadas como parede: ${paredes.join(", ")}.` : " Marque as camadas de parede no painel da planta.") + (d.avisos.length ? " " + d.avisos.join(" ") : ""), "sucesso");
         } catch (e) {
             ui.aviso("Não foi possível ler o DXF: " + e.message, "erro");
         }
+    }
+
+    // 0.25: blocos e formas do DXF viram objetos do layout (3D e obstáculo)
+    function interpretarDesenho() {
+        if (typeof InterpretarPlanta === "undefined" || !p().desenho) return;
+        InterpretarPlanta.abrir(p(), (novos, escolhas) => {
+            registrarDesfazer();
+            const planta = p();
+            const antes = planta.layout.filter(o => o.origemDxf).length;
+            planta.layout = planta.layout.filter(o => !o.origemDxf).concat(novos);
+            if (escolhas) InterpretarPlanta.guardarPerfil(planta, escolhas);
+            alterado();
+            ui.aviso(`${novos.length} objetos criados a partir do desenho${antes ? ` (os ${antes} gerados antes foram trocados)` : ""}. Abra o 3D para ver.`, "sucesso");
+        });
     }
 
     function importarImagem(arquivo) {
@@ -1748,7 +1861,24 @@
     function pontoAjustado(evento) {
         const m = estado.mapa.paraMundo(evento);
         if (evento.altKey) return { x: Planta.arred(m.x), y: Planta.arred(m.y) };
+        const o = pontoDeObjeto(m);   // 0.25: pega ponto da planta / canto do DXF
+        if (o) return o;
         return { x: arredondarGrade(m.x), y: arredondarGrade(m.y) };
+    }
+
+    // 0.25: snap de objeto — o ponto da planta ou o canto do DXF mais perto (até ~10 px)
+    function pontoDeObjeto(m) {
+        if (!estado.snap.objetos || !estado.mapa) return null;
+        const raio = 10 / estado.mapa.pixelsPorMetro();
+        const planta = p();
+        let melhor = null, dist = raio;
+        planta.nos.forEach(n => { const d = Math.hypot(n.x - m.x, n.y - m.y); if (d < dist) { dist = d; melhor = { x: n.x, y: n.y, de: "ponto " + n.id }; } });
+        if (melhor) return melhor;
+        if (planta.desenho && typeof Dxf !== "undefined") {
+            const v = Dxf.verticeMaisPerto(planta.desenho, m.x, m.y, raio);
+            if (v) { const w = Dxf.paraPlanta(planta.desenho, v.x, v.y); return { x: Planta.arred(w.x, 3), y: Planta.arred(w.y, 3), de: "canto do DXF" }; }
+        }
+        return null;
     }
 
     function aoPressionar(evento) {
@@ -1837,6 +1967,16 @@
                 if (sugestao && sugestao.tipo === "LINHA") ui.aviso(sugestao.texto, "aviso");
             }
             alterado();
+            return;
+        }
+
+        if (ferramenta === "MEDIR") {
+            const pt = pontoAjustado(evento);
+            if (estado.medida.length >= 2) estado.medida = [];
+            estado.medida.push(Object.assign({}, pt));
+            desenharMapa();
+            renderizarPropriedades();
+            if (estado.medida.length === 2) setTimeout(() => document.getElementById("editorMedidaReal")?.select(), 30);
             return;
         }
 
@@ -1960,6 +2100,8 @@
         if (estado.ferramenta === "SEGMENTO" && estado.inicioSegmento) desenharMapa();
         if (estado.ferramenta === "LATERAL" && estado.inicioLateral) desenharMapa();
         if (estado.ferramenta === "ESCALA" && estado.escala.length === 1) desenharMapa();
+        if (estado.ferramenta === "MEDIR" && estado.medida.length === 1) desenharMapa();
+        Ambiente.status();
     }
 
     function aoSoltar(evento) {
@@ -2018,8 +2160,24 @@
                 MapaSVG.pilula(grupo, (a.x + pt.x) / 2, Y((a.y + pt.y) / 2) - px(14), `lateral ${Planta.arred(L, 2)} m`, px, { fundo: tema?.accentSoft || "#E5EEFB", cor, tamanho: 10.5, altura: 18 });
             }
         }
+        if (estado.ferramenta === "MEDIR" && estado.medida.length) {
+            const [a, b] = estado.medida;
+            const fim = b || pt;
+            [a, b].filter(Boolean).forEach(q => el("circle", { cx: q.x, cy: Y(q.y), r: px(4.5), fill: "none", stroke: corEscala, "stroke-width": 2, "vector-effect": "non-scaling-stroke", "pointer-events": "none" }, grupo));
+            if (fim) {
+                el("line", { x1: a.x, y1: Y(a.y), x2: fim.x, y2: Y(fim.y), stroke: corEscala, "stroke-width": 2, "stroke-dasharray": "8 4", "vector-effect": "non-scaling-stroke", "pointer-events": "none" }, grupo);
+                MapaSVG.pilula(grupo, (a.x + fim.x) / 2, Y((a.y + fim.y) / 2) - px(14), `${Planta.arred(Math.hypot(fim.x - a.x, fim.y - a.y), 3)} m`, px, { fundo: tema?.card || "#fff", cor: corEscala, tamanho: 11, altura: 20 });
+            }
+        }
         if (estado.ferramenta === "SEGMENTO" && estado.inicioSegmento && pt) {
             const a = Planta.noPorId(p(), estado.inicioSegmento);
+            if (a && estado.comprimento) {   // 0.25: comprimento digitado: mostra onde o ponto vai cair
+                const alvo = pontoPorComprimento(a, pt, Number(estado.comprimento.replace(",", ".")));
+                if (alvo) {
+                    el("circle", { cx: alvo.x, cy: Y(alvo.y), r: px(5), fill: cor, "pointer-events": "none" }, grupo);
+                    MapaSVG.pilula(grupo, alvo.x, Y(alvo.y) - px(16), `${estado.comprimento} m ↵`, px, { fundo: tema?.accentSoft || "#E5EEFB", cor, tamanho: 11, altura: 20 });
+                }
+            }
             if (a) {
                 el("line", { x1: a.x, y1: Y(a.y), x2: pt.x, y2: Y(pt.y), stroke: cor, "stroke-width": 2, "stroke-dasharray": "6 5", "vector-effect": "non-scaling-stroke", "pointer-events": "none" }, grupo);
                 const L = Math.hypot(pt.x - a.x, pt.y - a.y);
@@ -2047,6 +2205,28 @@
         }
     }
 
+    // 0.25: o ponto a L metros do início, na direção do mouse (ajustada a 15°; Shift = livre)
+    function pontoPorComprimento(a, alvo, L, livre) {
+        if (!(L > 0)) return null;
+        let ang = Math.atan2((alvo?.y ?? a.y) - a.y, (alvo?.x ?? a.x + 1) - a.x);
+        if (!livre) ang = Math.round(ang / (Math.PI / 12)) * (Math.PI / 12);
+        return { x: Planta.arred(a.x + L * Math.cos(ang), 3), y: Planta.arred(a.y + L * Math.sin(ang), 3) };
+    }
+    function linhaPorComprimento(livre) {
+        const planta = p();
+        const a = Planta.noPorId(planta, estado.inicioSegmento);
+        const L = Number(estado.comprimento.replace(",", "."));
+        const pt = a && pontoPorComprimento(a, estado.ponteiro, L, livre);
+        estado.comprimento = "";
+        if (!pt) { desenharMapa(); return; }
+        registrarDesfazer();
+        const no = criarNo("REFERENCIA", pt.x, pt.y);
+        const s = criarSegmento(a.id, no.id);
+        if (s) estado.selecao = { tipo: "segmento", id: s.id };
+        estado.inicioSegmento = no.id;
+        alterado();
+    }
+
     function aoTeclar(evento) {
         const tela = document.getElementById("controlePlanta");
         if (!tela || !tela.classList.contains("ativa")) return;
@@ -2063,12 +2243,34 @@
             return;
         }
         if (emCampo || evento.ctrlKey || evento.metaKey || evento.altKey) return;
+        // 0.25: F3 = snap de objeto (como no CAD), G = grade, F = ver tudo
+        if (evento.key === "F3") { evento.preventDefault(); estado.snap.objetos = !estado.snap.objetos; ui.aviso(`Snap de objeto ${estado.snap.objetos ? "ligado" : "desligado"}.`, "info"); Ambiente.status(); return; }
+        // 0.25: comprimento digitado enquanto desenha a linha (número + Enter)
+        if (estado.ferramenta === "SEGMENTO" && estado.inicioSegmento) {
+            if (/^[0-9]$/.test(evento.key) || ((evento.key === "," || evento.key === ".") && !/[.,]/.test(estado.comprimento))) {
+                evento.preventDefault();
+                estado.comprimento += evento.key;
+                desenharMapa(); Ambiente.status();
+                return;
+            }
+            if (estado.comprimento && evento.key === "Backspace") { evento.preventDefault(); estado.comprimento = estado.comprimento.slice(0, -1); desenharMapa(); Ambiente.status(); return; }
+            if (estado.comprimento && evento.key === "Enter") { evento.preventDefault(); linhaPorComprimento(evento.shiftKey); return; }
+            if (estado.comprimento && evento.key === "Escape") { estado.comprimento = ""; desenharMapa(); Ambiente.status(); return; }
+        }
+        if (evento.key.toLowerCase() === "g" && !evento.shiftKey) {
+            estado.usarGrade = !estado.usarGrade;
+            const c = document.getElementById("editorGrade"); if (c) c.checked = estado.usarGrade;
+            Ambiente.status();
+            return;
+        }
+        if (evento.key.toLowerCase() === "f" && !evento.shiftKey) { estado.mapa.ajustar(); return; }
         if (evento.key === "Escape") {
-            if (estado.inicioSegmento || estado.inicioLateral || estado.escala.length || estado.novoAcessoDe) {
+            if (estado.inicioSegmento || estado.inicioLateral || estado.escala.length || estado.medida.length || estado.novoAcessoDe) {
                 estado.inicioSegmento = null;
                 estado.inicioLateral = null;
                 estado.novoAcessoDe = null;
                 estado.escala = [];
+                estado.medida = [];
                 desenharMapa();
                 renderizarPropriedades();
             } else {
@@ -2093,6 +2295,7 @@
     function iniciar(ganchos = {}) {
         Object.assign(estado.ganchos, ganchos);
         carregar();
+        Ambiente.abrirPeloEndereco();   // 0.25: aberto em outra aba (#planta-ambiente)
         estado.validacao = Planta.validar(estado.rascunho, { perfis: perfisDaFrota() });
     }
 
@@ -2102,9 +2305,10 @@
         if (!container) return;
         if (!estado.iniciado) {
             estado.iniciado = true;
-            estado.mapa = MapaSVG.criar(container, { grade: true, editor: true, rastro: false, nome: "editor" });
+            estado.mapa = MapaSVG.criar(container, { grade: true, editor: true, rastro: false, nome: "editor", notaEscala: true });
             estado.mapa.ferramentaAtiva = () => estado.ferramenta;
             estado.mapa.sobreposicao = sobreposicao;
+            estado.mapa.aoMudarVista = () => Ambiente.atualizar();   // 0.25: réguas, minimapa e status
             estado.mapa.definirPlanta(p());
             const svg = estado.mapa.svg;
             svg.addEventListener("pointerdown", aoPressionar);
@@ -2139,6 +2343,8 @@
             document.getElementById("editorZoomMenos")?.addEventListener("click", () => estado.mapa.zoom(1.3));
             document.getElementById("editorGrade")?.addEventListener("change", e => { estado.usarGrade = e.target.checked; });
             document.getElementById("editorPublicar")?.addEventListener("click", publicar);
+            document.getElementById("editorAmbiente")?.addEventListener("click", () => Ambiente.alternar());
+            document.getElementById("editorNovaAba")?.addEventListener("click", () => Ambiente.novaAba());
             document.getElementById("editorExportar")?.addEventListener("click", exportar);
             document.getElementById("editorImportar")?.addEventListener("click", () => document.getElementById("editorArquivoJson")?.click());
             document.getElementById("editorImagem")?.addEventListener("click", () => document.getElementById("editorArquivoImagem")?.click());
@@ -2188,6 +2394,7 @@
         } else {
             estado.mapa.definirPlanta(p());
         }
+        Trava.aoAbrir();
         renderizarPropriedades();
         renderizarValidacao();
         atualizarStatus();
@@ -2243,6 +2450,274 @@
         document.getElementById("editorSairEstudo").onclick = () => sairModoEstudo();
     }
 
+    /* ========================================================
+       0.25: DUAS ABAS (sincronia e trava) e AMBIENTE DA PLANTA
+       ========================================================
+       Trava: só uma aba edita a planta por vez (localStorage + BroadcastChannel,
+       mesmo navegador). A outra fica em leitura e vê as mudanças ao vivo; o
+       botão "Editar aqui" passa a edição para ela.
+       Ambiente: o editor em tela cheia, com paleta de ferramentas à esquerda,
+       propriedades recolhíveis, réguas, minimapa e barra de status. Construir
+       fica no ambiente; configurar (dispositivos, horários, 3D, I/O) na tela normal. */
+    const ABA_ID = Math.random().toString(36).slice(2, 10);
+    const Trava = (function () {
+        const CHAVE = "plantaEdicaoTrava", VIVA_MS = 7000;
+        let canal = null, minha = false, timer = null;
+        try { canal = typeof BroadcastChannel !== "undefined" ? new BroadcastChannel("eciton-planta") : null; } catch (e) { canal = null; }
+        const ler = () => { try { return JSON.parse(localStorage.getItem(CHAVE) || "null"); } catch (e) { return null; } };
+        const viva = t => Boolean(t && Date.now() - Number(t.ts || 0) < VIVA_MS);
+        const enviar = m => { try { if (canal) canal.postMessage(m); } catch (e) { /* ignora */ } };
+        const escrever = () => { try { localStorage.setItem(CHAVE, JSON.stringify({ aba: ABA_ID, ts: Date.now() })); } catch (e) { /* ignora */ } };
+        function outraAba() {
+            if (estado.estudo) return false;
+            const t = ler();
+            return viva(t) && t.aba !== ABA_ID;
+        }
+        function pegar() {
+            minha = true;
+            escrever();
+            enviar({ tipo: "trava", aba: ABA_ID });
+            if (!timer) timer = setInterval(bater, 2500);
+            aplicar();
+        }
+        function bater() {
+            if (!minha) return;
+            const t = ler();
+            if (viva(t) && t.aba !== ABA_ID) { minha = false; aplicar(); return; }
+            escrever();
+        }
+        function soltar() {
+            const t = ler();
+            if (t && t.aba === ABA_ID) { try { localStorage.removeItem(CHAVE); } catch (e) { /* ignora */ } }
+            if (minha) enviar({ tipo: "solta", aba: ABA_ID });
+            minha = false;
+        }
+        // antes de mudar a planta: se ninguém edita, esta aba pega a trava
+        function garantir() { if (!minha && !outraAba()) pegar(); }
+        function podeEditar() { return typeof Nuvem === "undefined" || Nuvem.pode("administrar"); }
+        function aoAbrir() { if (!outraAba() && podeEditar()) pegar(); else aplicar(); }
+        function salvou() { enviar({ tipo: "salvou", aba: ABA_ID }); }
+        function recarregar() {
+            if (minha || estado.estudo) return;
+            const r = lerJSON(CHAVE_RASCUNHO), pub = lerJSON(CHAVE_PUBLICADA);
+            const revAntes = estado.publicada?.revisao || 0;
+            if (r) estado.rascunho = Planta.normalizar(r);
+            if (pub) estado.publicada = Planta.normalizar(pub);
+            if (estado.mapa) { estado.mapa.definirPlanta(p()); desenharMapa(); }
+            renderizarPropriedades();
+            atualizarStatus();
+            if ((estado.publicada?.revisao || 0) !== revAntes && estado.ganchos.aoPublicar) { try { estado.ganchos.aoPublicar(estado.publicada); } catch (e) { console.error(e); } }
+        }
+        // a faixa "editando em outra aba" e a leitura (esconde as ferramentas)
+        function aplicar() {
+            const tela = document.getElementById("controlePlanta");
+            if (!tela) return;
+            const travada = outraAba();
+            tela.classList.toggle("planta-travada", travada);
+            let f = document.getElementById("editorFaixaTrava");
+            if (!travada) { if (f) f.remove(); return; }
+            if (!f) { f = document.createElement("div"); f.id = "editorFaixaTrava"; f.className = "missao-dica ambar editor-faixa-trava"; tela.prepend(f); }
+            f.innerHTML = `<span><b>A planta está sendo editada em outra aba.</b> Aqui ela fica só para ver, e as mudanças aparecem sozinhas.</span> <button type="button" class="btn btn-mini" id="editorEditarAqui">Editar aqui</button>`;
+            document.getElementById("editorEditarAqui").onclick = () => { pegar(); recarregar(); selecionarFerramenta("SELECIONAR"); };
+        }
+        if (canal) canal.onmessage = e => {
+            const m = e.data;
+            if (!m || m.aba === ABA_ID) return;
+            if (m.tipo === "salvou") recarregar();
+            if (m.tipo === "trava") { minha = false; aplicar(); if (estado.ferramenta !== "SELECIONAR" && estado.iniciado) selecionarFerramenta("SELECIONAR"); }
+            if (m.tipo === "solta") aplicar();
+        };
+        if (typeof window !== "undefined") {
+            window.addEventListener("storage", e => {
+                if (e.key === CHAVE) aplicar();
+                if (!canal && e.key === CHAVE_RASCUNHO) recarregar();
+            });
+            window.addEventListener("pagehide", soltar);
+        }
+        return { outraAba, pegar, soltar, garantir, aoAbrir, salvou, recarregar, aplicar, minha: () => minha };
+    })();
+
+    const Ambiente = (function () {
+        let ativo = false, montado = false;
+        const $ = id => document.getElementById(id);
+        function montar() {
+            if (montado) return;
+            montado = true;
+            const mapaEl = $("editorMapa");
+            mapaEl.insertAdjacentHTML("beforeend", `<canvas class="amb-regua amb-regua-h" id="ambReguaH" aria-hidden="true"></canvas><canvas class="amb-regua amb-regua-v" id="ambReguaV" aria-hidden="true"></canvas><canvas class="amb-minimapa" id="ambMinimapa" title="Minimapa: clique para ir até lá"></canvas>`);
+            $("ambMinimapa").addEventListener("click", irPeloMinimapa);
+            const lateral = document.querySelector("#controlePlanta .editor-lateral");
+            if (lateral) lateral.insertAdjacentHTML("afterbegin", `<button type="button" class="btn btn-mini amb-recolher" id="ambRecolher" title="Recolher o painel">⟩ Painel</button><p class="amb-nota suave">Configuração (dispositivos, I/O, horários, 3D) fica na tela normal.</p>`);
+            $("ambRecolher")?.addEventListener("click", () => {
+                document.body.classList.toggle("amb-painel-recolhido");
+                $("ambRecolher").textContent = document.body.classList.contains("amb-painel-recolhido") ? "⟨ Painel" : "⟩ Painel";
+                setTimeout(() => desenharMapa(), 30);
+            });
+        }
+        function entrar(cheia = true) {
+            if (!estado.iniciado) abrir();
+            montar();
+            ativo = true;
+            document.body.classList.add("ambiente-planta");
+            if (estado.mapa) estado.mapa.opcoes.margemEscala = 30;
+            if (cheia && document.documentElement.requestFullscreen && !document.fullscreenElement) document.documentElement.requestFullscreen().catch(() => {});
+            const b = $("editorAmbiente"); if (b) b.textContent = "Sair do ambiente";
+            setTimeout(() => { desenharMapa(); atualizar(); }, 60);
+        }
+        function sair() {
+            ativo = false;
+            document.body.classList.remove("ambiente-planta", "amb-painel-recolhido");
+            if (estado.mapa) estado.mapa.opcoes.margemEscala = 18;
+            if (document.fullscreenElement && document.exitFullscreen) document.exitFullscreen().catch(() => {});
+            const b = $("editorAmbiente"); if (b) b.textContent = "⛶ Ambiente";
+            setTimeout(() => desenharMapa(), 60);
+        }
+        function alternar() { if (ativo) sair(); else entrar(); }
+        function novaAba() {
+            const url = location.href.split("#")[0] + "#planta-ambiente";
+            const w = window.open(url, "_blank");
+            if (!w) ui.aviso("O navegador bloqueou a nova aba. Libere pop-ups para este site.", "aviso");
+            else ui.aviso("Planta aberta em outra aba. Só uma aba edita por vez; a outra acompanha ao vivo.", "info");
+        }
+        function passoRegua(ppm) {
+            const passos = [0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500];
+            return passos.find(x => x * ppm >= 60) || 1000;
+        }
+        function prepararCanvas(c) {
+            const r = c.getBoundingClientRect(), dpr = Math.min(2, window.devicePixelRatio || 1);
+            if (!(r.width > 0 && r.height > 0)) return null;
+            if (c.width !== Math.round(r.width * dpr) || c.height !== Math.round(r.height * dpr)) { c.width = Math.round(r.width * dpr); c.height = Math.round(r.height * dpr); }
+            const ctx = c.getContext("2d");
+            ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+            return { ctx, w: r.width, h: r.height };
+        }
+        function cores() {
+            const css = getComputedStyle(document.documentElement);
+            return { fundo: css.getPropertyValue("--card").trim() || "#fff", texto: css.getPropertyValue("--muted").trim() || "#667", linha: css.getPropertyValue("--border").trim() || "#ccd", accent: css.getPropertyValue("--accent").trim() || "#1E63C7" };
+        }
+        function desenharReguas() {
+            const m = estado.mapa, hC = $("ambReguaH"), vC = $("ambReguaV");
+            if (!ativo || !m || !hC || !vC || !m.planta) return;
+            const ppm = m.pixelsPorMetro(), v = m.vista, H = m.planta.dimensoes.altura, cor = cores();
+            const passo = passoRegua(ppm);
+            const fmt = x => (Math.abs(x) < 1e-9 ? 0 : Math.round(x * 100) / 100).toLocaleString("pt-BR");
+            const h = prepararCanvas(hC);
+            if (h) {
+                const { ctx, w } = h;
+                ctx.fillStyle = cor.fundo; ctx.fillRect(0, 0, w, 20);
+                ctx.strokeStyle = cor.linha; ctx.fillStyle = cor.texto; ctx.font = "10px IBM Plex Mono, monospace"; ctx.beginPath();
+                for (let x = Math.ceil(v.x / passo) * passo; x <= v.x + v.largura; x += passo) {
+                    const sx = (x - v.x) * ppm;
+                    ctx.moveTo(sx + 0.5, 20); ctx.lineTo(sx + 0.5, 8);
+                    ctx.fillText(fmt(x), sx + 3, 10);
+                    const sub = passo / 5 * ppm;
+                    for (let i = 1; i < 5; i++) { ctx.moveTo(sx + i * sub + 0.5, 20); ctx.lineTo(sx + i * sub + 0.5, 15); }
+                }
+                ctx.stroke();
+                if (estado.ponteiro) { ctx.fillStyle = cor.accent; ctx.fillRect((estado.ponteiro.x - v.x) * ppm - 0.5, 0, 1.5, 20); }
+            }
+            const vv = prepararCanvas(vC);
+            if (vv) {
+                const { ctx, h: alt } = vv;
+                ctx.fillStyle = cor.fundo; ctx.fillRect(0, 0, 20, alt);
+                ctx.strokeStyle = cor.linha; ctx.fillStyle = cor.texto; ctx.font = "10px IBM Plex Mono, monospace"; ctx.beginPath();
+                const yTopo = H - v.y, yBase = H - (v.y + v.altura);
+                for (let y = Math.ceil(yBase / passo) * passo; y <= yTopo; y += passo) {
+                    const sy = (yTopo - y) * ppm;
+                    ctx.moveTo(20, sy + 0.5); ctx.lineTo(8, sy + 0.5);
+                    ctx.save(); ctx.translate(10, sy - 3); ctx.rotate(-Math.PI / 2); ctx.fillText(fmt(y), 0, 0); ctx.restore();
+                }
+                ctx.stroke();
+                if (estado.ponteiro) { ctx.fillStyle = cor.accent; ctx.fillRect(0, (yTopo - estado.ponteiro.y) * ppm - 0.5, 20, 1.5); }
+            }
+        }
+        function geometriaMinimapa(c, planta) {
+            const d = planta.dimensoes, w = c.w, h = c.h, mg = 6;
+            const k = Math.min((w - 2 * mg) / d.largura, (h - 2 * mg) / d.altura);
+            const ox = (w - d.largura * k) / 2, oy = (h - d.altura * k) / 2;
+            return { k, ox, oy, X: x => ox + x * k, Y: y => oy + (d.altura - y) * k };
+        }
+        function desenharMinimapa() {
+            const c = $("ambMinimapa"), m = estado.mapa;
+            if (!ativo || !c || !m || !m.planta) return;
+            const cv = prepararCanvas(c);
+            if (!cv) return;
+            const { ctx } = cv, planta = m.planta, cor = cores();
+            const g = geometriaMinimapa(cv, planta);
+            ctx.fillStyle = cor.fundo; ctx.fillRect(0, 0, cv.w, cv.h);
+            ctx.strokeStyle = cor.linha; ctx.lineWidth = 1;
+            ctx.strokeRect(g.X(0), g.Y(planta.dimensoes.altura), planta.dimensoes.largura * g.k, planta.dimensoes.altura * g.k);
+            ctx.fillStyle = cor.linha;
+            planta.layout.forEach(o => { const lw = (o.largura || 1) * g.k, lh = (o.profundidade || 1) * g.k; ctx.fillRect(g.X(o.x) - lw / 2, g.Y(o.y) - lh / 2, Math.max(1, lw), Math.max(1, lh)); });
+            ctx.strokeStyle = cor.texto; ctx.lineWidth = 1.2; ctx.beginPath();
+            planta.segmentos.forEach(sg => { const a = Planta.noPorId(planta, sg.a), b = Planta.noPorId(planta, sg.b); if (a && b) { ctx.moveTo(g.X(a.x), g.Y(a.y)); ctx.lineTo(g.X(b.x), g.Y(b.y)); } });
+            ctx.stroke();
+            const v = m.vista, H = planta.dimensoes.altura;
+            ctx.strokeStyle = cor.accent; ctx.lineWidth = 1.5;
+            ctx.strokeRect(g.X(v.x), g.Y(H - v.y), v.largura * g.k, v.altura * g.k);
+        }
+        function irPeloMinimapa(e) {
+            const c = $("ambMinimapa"), m = estado.mapa;
+            if (!c || !m || !m.planta) return;
+            const r = c.getBoundingClientRect();
+            const g = geometriaMinimapa({ w: r.width, h: r.height }, m.planta);
+            const x = (e.clientX - r.left - g.ox) / g.k, y = m.planta.dimensoes.altura - (e.clientY - r.top - g.oy) / g.k;
+            m.usuarioMexeu = true;
+            m.vista.x = x - m.vista.largura / 2;
+            m.vista.y = (m.planta.dimensoes.altura - y) - m.vista.altura / 2;
+            desenharMapa();
+        }
+        function status() {
+            const el = $("editorStatusBarra");
+            if (!el || !estado.mapa) return;
+            const ppm = estado.mapa.pixelsPorMetro();
+            const planta = p();
+            let linha = "";
+            if (estado.ferramenta === "SEGMENTO" && estado.inicioSegmento) {
+                const a = Planta.noPorId(planta, estado.inicioSegmento), pt = estado.ponteiro;
+                linha = estado.comprimento ? `comprimento: ${estado.comprimento} m ↵` : a && pt ? `linha: ${Planta.arred(Math.hypot(pt.x - a.x, pt.y - a.y), 2)} m (digite o comprimento)` : "";
+            } else if (estado.ferramenta === "MEDIR" && estado.medida.length) {
+                const [a, b] = estado.medida, fim = b || estado.ponteiro;
+                if (fim) linha = `medida: ${Planta.arred(Math.hypot(fim.x - a.x, fim.y - a.y), 3)} m`;
+            }
+            const v = estado.validacao || { erros: [], avisos: [] };
+            const conf = typeof Escala !== "undefined" && Escala.confirmada(planta);
+            const partes = [
+                `<span title="Zoom">🔍 ${ppm >= 10 ? Math.round(ppm) : ppm.toFixed(1)} px/m</span>`,
+                `<button type="button" class="amb-chip ${estado.usarGrade ? "ligado" : ""}" data-amb="grade" title="Grade (G)">grade ${planta.grade || 0.5} m</button>`,
+                `<button type="button" class="amb-chip ${estado.snap.objetos ? "ligado" : ""}" data-amb="snap" title="Pegar pontos e cantos do DXF (F3)">snap objetos</button>`,
+                `<span class="${conf ? "" : "texto-alerta"}" title="Escala">${typeof Escala !== "undefined" ? Escala.texto(planta) : ""}</span>`,
+                linha ? `<span class="mono">${linha}</span>` : "",
+                `<button type="button" class="amb-chip" data-amb="validacao" title="Ver a validação">${v.erros.length} erro(s) · ${v.avisos.length} aviso(s)</button>`
+            ];
+            el.innerHTML = partes.filter(Boolean).join("");
+            desenharReguas();
+        }
+        function atualizar() { desenharReguas(); desenharMinimapa(); status(); }
+        document.addEventListener("click", e => {
+            const b = e.target.closest("[data-amb]");
+            if (!b) return;
+            if (b.dataset.amb === "grade") { estado.usarGrade = !estado.usarGrade; const c = $("editorGrade"); if (c) c.checked = estado.usarGrade; }
+            if (b.dataset.amb === "snap") estado.snap.objetos = !estado.snap.objetos;
+            if (b.dataset.amb === "validacao") { document.body.classList.remove("amb-painel-recolhido"); $("editorValidacao")?.scrollIntoView({ behavior: "smooth" }); }
+            status();
+        });
+        document.addEventListener("fullscreenchange", () => { if (ativo) setTimeout(() => { desenharMapa(); atualizar(); }, 80); });
+        // aberto pela outra aba (#planta-ambiente): vai direto para o ambiente, sem tela cheia do navegador
+        function abrirPeloEndereco() {
+            if (typeof location === "undefined" || location.hash !== "#planta-ambiente") return;
+            let n = 0;
+            const t = setInterval(() => {
+                if (++n > 200) { clearInterval(t); return; }
+                if (typeof mudarTela !== "function" || !document.getElementById("controlePlanta") || !estado.rascunho) return;
+                clearInterval(t);
+                mudarTela("controlePlanta");
+                setTimeout(() => entrar(false), 150);
+            }, 100);
+        }
+        return { entrar, sair, alternar, novaAba, atualizar, status, ativo: () => ativo, abrirPeloEndereco };
+    })();
+
     raiz.EditorPlanta = {
         iniciar,
         abrir,
@@ -2258,6 +2733,7 @@
         alterarComDesfazer: fn => { registrarDesfazer(); fn(estado.rascunho); alterado(); },
         renderizarPropriedades: () => renderizarPropriedades(),
         redesenhar: () => { if (estado.mapa) desenharMapa(); },
+        ambiente: Ambiente, trava: Trava,
         _estado: estado
     };
 })(typeof window !== "undefined" ? window : globalThis);

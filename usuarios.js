@@ -254,13 +254,20 @@ const Usuarios = (() => {
         const hostBroker = (() => { try { return new URL(urlPadrao).hostname; } catch (e) { return ""; } })() || "SALVE-O-ENDERECO-NO-PASSO-1";
         const linhasAgv = !m ? "" : agvsDb.map(a => `<tr class="usuarios-mqtt-ficha"><td>
                 <details>
-                    <summary>Linhas do firmware do AGV <strong class="mono">${esc(a.id)}</strong> <span class="suave">${esc(a.nome)}</span></summary>
-                    <pre class="usuarios-codigo" data-copiar>#define EMPRESA "${esc(c)}"
+                    <summary>segredos.h do AGV <strong class="mono">${esc(a.id)}</strong> <span class="suave">${esc(a.nome)}</span></summary>
+                    <p class="suave usuarios-dica">0.25: estas linhas vão no arquivo <code>segredos.h</code>, na pasta do <code>AGV_FROTA.ino</code> (o .ino não muda de um Atta para outro). Complete o Wi-Fi e não mande este arquivo para ninguém.</p>
+                    <pre class="usuarios-codigo" data-copiar>// segredos.h — AGV ${esc(a.id)} (NAO COMPARTILHE)
+#pragma once
+#define EMPRESA "${esc(c)}"
 #define AGV_ID "${esc(a.id)}"
 #define MQTT_HOST_PADRAO "${esc(hostBroker)}"
+#define MQTT_TLS_PADRAO 1
 #define MQTT_USUARIO_PADRAO "${esc(m.usuario)}"
-#define MQTT_SENHA_PADRAO "${esc(m.senha)}"</pre>
-                    <button type="button" class="btn btn-mini" data-copiar-anterior>Copiar linhas</button>
+#define MQTT_SENHA_PADRAO "${esc(m.senha)}"
+#define WIFI_SSID_PADRAO "NOME-DA-REDE"
+#define WIFI_SENHA_PADRAO "SENHA-DA-REDE"
+#define OTA_SENHA_PADRAO "TROCAR-SENHA-OTA"</pre>
+                    <button type="button" class="btn btn-mini" data-copiar-anterior>Copiar segredos.h</button>
                 </details>
             </td></tr>`).join("");
         return `
