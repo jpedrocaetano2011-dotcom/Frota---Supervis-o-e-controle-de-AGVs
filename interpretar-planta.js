@@ -19,7 +19,7 @@ const InterpretarPlanta = (function () {
     "use strict";
     const esc = t => String(t ?? "").replace(/[&<>"']/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
     // 0.28: o que é desenho de apoio (marcação, legenda, cota, mobília pequena) não vira objeto
-    const IGNORAVEIS = /defpoints|demarc|legenda|\bcota|dimens|texto|\btext|hach|tracejad|localiza|\binfo\b|carimbo|selo|moldura|cadeira|chair|cal[cç]ada|tapete|vegeta|arvore|árvore|planta.?baixa|viewport|^am_|_clayer|visible|hidden|aresta/i;
+    const IGNORAVEIS = /defpoints|demarc|legenda|\bcota|(^|[^a-z])dimens|texto|\btext|hach|tracejad|localiza|\binfo\b|carimbo|selo|moldura|cadeira|chair|cal[cç]ada|tapete|vegeta|arvore|árvore|planta.?baixa|viewport|^am_(?![01]$)|_clayer|hidden|aresta/i;
     const REGRAS = [
         [/operador|operator|funcion[aá]rio/i, "PESSOA"],
         [/pilar|column|coluna|\bcol\b|pillar/i, "PILAR"], [/cnc|usinag|machining/i, "CNC"], [/torno|lathe/i, "TORNO"], [/prensa|press\b/i, "PRENSA"],
@@ -30,7 +30,8 @@ const InterpretarPlanta = (function () {
         [/grade|fence|alambrado/i, "GRADE"], [/empilhad|forklift/i, "EMPILHADEIRA"], [/pessoa|person|people|human/i, "PESSOA"],
         [/maq|m[áa]quina|machine|equip/i, "MAQUINA"], [/parede|wall|alvenaria|muro/i, "PAREDE"]
     ];
-    const IGNORAR = "IGNORAR", AUTO = "AUTO";
+    // 0.30: AM_0/AM_1 (contorno do AutoCAD Mechanical) e "Visible" (projeção de sólidos) são desenho de verdade
+    const IGNORAR = "IGNORAR", AUTO = "AUTO", ABRIR = "ABRIR";
     const MALHA_MIN = 6;      // a partir daqui, "pilar pela forma" exige estar numa malha
 
     function porNome(texto) {
@@ -101,6 +102,8 @@ const InterpretarPlanta = (function () {
         const usoCamada = Object.fromEntries((d.camadas || []).map(c => [c.nome, c.uso]));
         const perfil = lerPerfil(planta);
         const mapa = new Map();
+        // 0.30: blocos grandes que têm o de dentro guardado podem ser abertos
+        const comFilhos = new Set(d.objetos.filter(o => o.pai).map(o => o.pai));
         d.objetos.forEach(o => {
             if (usoCamada[o.c] === "oculta") return;
             const chave = o.f === "BLOCO" ? `b:${o.b}` : `c:${o.c}|${o.f}`;
@@ -111,6 +114,8 @@ const InterpretarPlanta = (function () {
             const ws = g.itens.map(o => Math.max(o.w, o.h)).sort((a, b) => a - b), hs = g.itens.map(o => Math.min(o.w, o.h)).sort((a, b) => a - b);
             const mid = a => a[Math.floor(a.length / 2)];
             g.tamanho = { w: mid(ws), h: mid(hs) };
+            g.abre = g.itens.filter(o => o.k && comFilhos.has(o.k)).length;
+            g.dentro = g.itens.filter(o => o.pai).length;
             const nome = g.forma === "BLOCO" ? (porNome(g.rotulo) || porNome(g.camada)) : porNome(g.camada);
             const apoio = !nome && (g.forma === "BLOCO" ? ehApoio(g.rotulo) && ehApoio(g.camada) || ehApoio(g.rotulo) : ehApoio(g.camada));
             g.origem = perfil[g.chave] ? "perfil" : nome ? "nome" : apoio ? "apoio" : "forma";
@@ -119,6 +124,8 @@ const InterpretarPlanta = (function () {
             // pela forma, "pilar" só se o grupo forma uma malha (senão é válvula, vaso, mesa redonda...)
             if (g.origem === "forma" && sug === "PILAR" && g.itens.length >= MALHA_MIN && g.alinhados.size < g.itens.length * 0.5) sug = IGNORAR;
             if (g.origem === "forma" && sug === AUTO && !g.itens.some(o => porFormaItem(o, g) !== IGNORAR)) sug = IGNORAR;
+            // 0.30: bloco grande (estoque, mezanino, célula inteira) que ia ser ignorado ou virar um caixote só: abre
+            if (g.abre && !perfil[g.chave] && (sug === IGNORAR || g.origem === "forma" || g.origem === "apoio")) sug = ABRIR;
             g.sugestao = sug;
             return g;
         }).sort((a, b) => b.itens.length - a.itens.length);
@@ -131,22 +138,69 @@ const InterpretarPlanta = (function () {
         return t === "PILAR" && g && g.alinhados && g.itens.length >= MALHA_MIN && !g.alinhados.has(o) ? IGNORAR : t;
     }
 
+    /* ---------------- 0.31: textos do desenho ---------------- */
+    // texto que é nome (não cota, número solto, código de 1 letra)
+    const textoUtil = t => t && t.length >= 2 && t.length <= 60 && /[a-zà-ú]{2}/i.test(t) && !/^[\d\s.,x×Ø°±%+\-/=()mMcC]+$/.test(t) && !/^(n[ºo°]?\s*)?\d+$/i.test(t);
+    const cacheTextos = new WeakMap();
+    function indiceTextos(d) {
+        if (!d || !Array.isArray(d.textos) || !d.textos.length) return null;
+        let r = cacheTextos.get(d);
+        if (r && r.n === d.textos.length) return r;
+        const C = 2, grade = new Map();
+        d.textos.forEach((t, i) => {
+            const cam = d.camadas[t.c];
+            if (!textoUtil(t.t) || (cam && cam.visivel === false)) return;
+            const k = Math.floor(t.x / C) + "," + Math.floor(t.y / C);
+            let l = grade.get(k); if (!l) grade.set(k, l = []); l.push(i);
+        });
+        r = { n: d.textos.length, C, grade };
+        cacheTextos.set(d, r);
+        return r;
+    }
+    // o texto dentro do retângulo (desenho: centro, w, h, giro em graus), com folga; o mais perto do centro
+    function textoEm(d, x, y, w, h, r = 0, folga = 0.4) {
+        const ix = indiceTextos(d);
+        if (!ix) return null;
+        const R = Math.hypot(w, h) / 2 + folga, C = ix.C;
+        const a = -r * Math.PI / 180, ca = Math.cos(a), sa = Math.sin(a);
+        let melhor = null, dMelhor = Infinity;
+        for (let gx = Math.floor((x - R) / C); gx <= Math.floor((x + R) / C); gx++)
+            for (let gy = Math.floor((y - R) / C); gy <= Math.floor((y + R) / C); gy++)
+                (ix.grade.get(gx + "," + gy) || []).forEach(i => {
+                    const t = d.textos[i], dx = t.x - x, dy = t.y - y;
+                    const u = dx * ca - dy * sa, v = dx * sa + dy * ca;
+                    if (Math.abs(u) > w / 2 + folga || Math.abs(v) > h / 2 + folga) return;
+                    const dist = Math.hypot(u, v) - (Math.abs(u) <= w / 2 && Math.abs(v) <= h / 2 ? 100 : 0) - Math.min(1, t.h || 0) * 0.01;   // dentro ganha; empate: letra maior
+                    if (dist < dMelhor) { dMelhor = dist; melhor = t.t; }
+                });
+        return melhor;
+    }
+
     function gerar(planta, lista, escolhas) {
         const d = planta.desenho;
         const novos = [];
         const nomeBase = g => (g.forma === "BLOCO" ? g.rotulo : "").slice(0, 40);
         const prox = (() => { let n = 0; planta.layout.forEach(o => { const m = /^L(\d+)$/.exec(o.id); if (m) n = Math.max(n, Number(m[1])); }); return () => "L" + String(++n).padStart(2, "0"); })();
+        // 0.30: o de dentro de um bloco só vira objeto se o bloco foi aberto (ou ignorado)
+        const doPai = new Map();
+        lista.forEach(g => { const esc = escolhas[g.chave] || g.sugestao; g.itens.forEach(o => { if (o.k) doPai.set(o.k, esc); }); });
+        const paiVira = o => o.pai && doPai.has(o.pai) && ![IGNORAR, ABRIR].includes(doPai.get(o.pai));
         lista.forEach(g => {
             const escolha = escolhas[g.chave] || g.sugestao;
-            if (escolha === IGNORAR) return;
+            if (escolha === IGNORAR || escolha === ABRIR) return;
             g.itens.forEach(o => {
-                const tipo = escolha === AUTO ? porFormaItem(o, g) : escolha;
+                if (paiVira(o)) return;
+                let tipo = escolha === AUTO ? porFormaItem(o, g) : escolha;
+                // 0.31: o texto escrito no desenho (ex.: "PRENSA 200T") dá o nome e, se o tipo veio só da forma, o tipo
+                // (só texto DENTRO do objeto; parede, pilar e porta não ganham nome de texto vizinho)
+                const texto = ["PAREDE", "PILAR", "PORTA", "PORTAO"].includes(tipo) ? null : textoEm(d, o.x, o.y, o.w, o.h, o.r, 0);
+                if (texto && (escolha === AUTO || (g.origem === "forma" && escolha === g.sugestao))) { const t2 = porNome(texto); if (t2 && t2 !== IGNORAR && !["PAREDE", "PILAR"].includes(t2)) tipo = t2; }
                 if (tipo === IGNORAR || !Planta.TIPOS_LAYOUT[tipo]) return;
                 const c = Dxf.paraPlanta(d, o.x, o.y);
                 const e = d.escala || 1;
                 // o lado maior do objeto vai na "largura" da biblioteca
                 const deitado = o.w >= o.h;
-                novos.push({ id: prox(), tipo, nome: nomeBase(g), x: Planta.arred(c.x, 3), y: Planta.arred(c.y, 3),
+                novos.push({ id: prox(), tipo, nome: (texto || nomeBase(g)).slice(0, 40), x: Planta.arred(c.x, 3), y: Planta.arred(c.y, 3),
                     largura: Planta.arred(Math.max(0.05, (deitado ? o.w : o.h) * e), 3), profundidade: Planta.arred(Math.max(0.05, (deitado ? o.h : o.w) * e), 3),
                     rotacao: Planta.arred((((o.r + (deitado ? 0 : 90) + (d.rotacao || 0)) % 360) + 360) % 360, 2), origemDxf: g.chave });
             });
@@ -162,7 +216,7 @@ const InterpretarPlanta = (function () {
         const escolhas = Object.fromEntries(lista.map(g => [g.chave, g.sugestao]));
         const fundo = document.createElement("div");
         fundo.className = "modal-overlay ativo";
-        const opcoes = (g, atual) => [[IGNORAR, "— ignorar —"]].concat(g.forma === "BLOCO" ? [] : [[AUTO, "pela forma (cada um)"]]).concat(tipos)
+        const opcoes = (g, atual) => [[IGNORAR, "— ignorar —"]].concat(g.abre ? [[ABRIR, "— abrir: o que tem dentro —"]] : []).concat(g.forma === "BLOCO" ? [] : [[AUTO, "pela forma (cada um)"]]).concat(tipos)
             .map(([v, t]) => `<option value="${v}" ${v === atual ? "selected" : ""}>${esc(t)}</option>`).join("");
         const origens = { perfil: "do perfil do cliente", nome: "pelo nome", forma: "pela forma", apoio: "desenho de apoio (marcação, legenda, mobília)" };
         fundo.innerHTML = `
@@ -173,7 +227,7 @@ const InterpretarPlanta = (function () {
                     <div class="interp-tabela-caixa"><table class="interp-tabela">
                         <thead><tr><th>Grupo</th><th>Qtd.</th><th>Tamanho típico</th><th>Vira</th></tr></thead>
                         <tbody>${lista.map(g => `<tr>
-                            <td><b>${esc(g.rotulo)}</b><small class="suave">${g.forma === "BLOCO" ? `bloco · camada ${esc(g.camada)}` : "forma solta"} · ${origens[g.origem]}</small></td>
+                            <td><b>${esc(g.rotulo)}</b><small class="suave">${g.forma === "BLOCO" ? `bloco · camada ${esc(g.camada)}` : "forma solta"} · ${origens[g.origem]}${g.abre ? ` · <b>bloco grande: dá para abrir</b>` : ""}${g.dentro ? ` · ${g.dentro} dentro de blocos grandes` : ""}</small></td>
                             <td class="mono">${g.itens.length}</td>
                             <td class="mono">${g.tamanho.w.toFixed(2).replace(".", ",")} × ${g.tamanho.h.toFixed(2).replace(".", ",")} m</td>
                             <td><select data-interp="${esc(g.chave)}" aria-label="Tipo de ${esc(g.rotulo)}">${opcoes(g, g.sugestao)}</select></td></tr>`).join("")}</tbody>
@@ -219,5 +273,5 @@ const InterpretarPlanta = (function () {
         });
     }
 
-    return { grupos, gerar, abrir, porNome, porForma, lerPerfil, guardarPerfil, IGNORAR, AUTO };
+    return { grupos, gerar, abrir, porNome, porForma, ehApoio, textoEm, textoUtil, lerPerfil, guardarPerfil, IGNORAR, AUTO, ABRIR };
 })();

@@ -69,7 +69,12 @@ const CamadasMapa = (function () {
     }
     const hoje = () => (typeof Calendario !== "undefined" ? Calendario.local(Date.now()).data : new Date().toISOString().slice(0, 10));
     const dia = () => { const d = (dados.dias[hoje()] = dados.dias[hoje()] || { wifi: {}, espera: {}, obst: {}, tags: {}, fita: {} }); if (!d.fita) d.fita = {}; return d; };
-    const celula = (x, y) => `${Math.floor(x / CELULA)},${Math.floor(y / CELULA)}`;
+    // 0.31: em planta com andares, a célula leva o ambiente ("A1@3,4"); no principal fica "3,4"
+    const celula = (x, y, amb) => `${amb ? amb + "@" : ""}${Math.floor(x / CELULA)},${Math.floor(y / CELULA)}`;
+    const ambDaPose = pose => {
+        const pl = typeof plantaPublicada === "function" ? plantaPublicada() : null;
+        return pose && pose.amb && pl && Planta.multiAmbiente && Planta.multiAmbiente(pl) && pose.amb !== Planta.ambientePrincipal(pl) ? pose.amb : null;
+    };
 
     // amostra a cada 5 s
     function coletar() {
@@ -80,7 +85,7 @@ const CamadasMapa = (function () {
             // a mesma posição estimada que a Visão geral desenha
             const pose = typeof poseEstimadaAGV === "function" ? poseEstimadaAGV(a) : null;
             if (!pose || typeof pose.x !== "number" || typeof pose.y !== "number") return;
-            const c = celula(pose.x, pose.y);
+            const c = celula(pose.x, pose.y, ambDaPose(pose));
             const rssi = Number(a.diagnostico?.rssi);
             if (Number.isFinite(rssi) && rssi < 0) {
                 const w = d.wifi[c] || (d.wifi[c] = [0, 0, 0]);
@@ -99,7 +104,7 @@ const CamadasMapa = (function () {
             const a = typeof agvs !== "undefined" ? agvs[agvId] : null;
             const pose = a && typeof poseEstimadaAGV === "function" ? poseEstimadaAGV(a) : null;
             if (!pose || typeof pose.x !== "number") return;
-            const d = dia(), c = celula(pose.x, pose.y);
+            const d = dia(), c = celula(pose.x, pose.y, ambDaPose(pose));
             d.fita[c] = (d.fita[c] || 0) + 1;
             sujo = true;
             return;
@@ -184,7 +189,12 @@ const CamadasMapa = (function () {
             return;
         }
         const max = Math.max(1, ...Object.values(agg).map(v => Array.isArray(v) ? 0 : v));
+        const pl = mapa.planta, multi = pl && Planta.multiAmbiente && Planta.multiAmbiente(pl);
+        const ambMapa = multi && mapa.ambienteAtual ? mapa.ambienteAtual() : null, principal = multi ? Planta.ambientePrincipal(pl) : null;
         Object.entries(agg).forEach(([c, v]) => {
+            let ca = null;
+            if (c.includes("@")) [ca, c] = c.split("@");
+            if (multi && (ca || principal) !== ambMapa) return;   // célula de outro andar
             const [cx, cy] = c.split(",").map(Number);
             const x = cx * CELULA, y = cy * CELULA;
             let fill, op;

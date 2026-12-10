@@ -57,6 +57,9 @@
         validacao: { erros: [], avisos: [] },
         ambiente: null,          // 0.29: ambiente (andar) aberto no editor
         revisao: null,           // 0.29: diferenças da última revisão do desenho { amb, novos, removidos }
+        cobertura: { ativa: false, res: null, assinatura: "" },   // 0.30: o que do DXF já é 3D e o que falta
+        previaParedes: null,     // 0.30: paredes achadas pela geometria, antes de gerar { amb, lista, metros, opcoes }
+        tipoMancha: {},          // 0.30: tipo escolhido para cada pendência / camada
         usarGrade: true,
         iniciado: false,
         timerSalvar: null,
@@ -440,7 +443,8 @@
         const existe =
             (sel.tipo === "no" && Planta.noPorId(p(), sel.id)) ||
             (sel.tipo === "segmento" && Planta.segmentoPorId(p(), sel.id)) ||
-            (sel.tipo === "layout" && p().layout.find(o => o.id === sel.id));
+            (sel.tipo === "layout" && p().layout.find(o => o.id === sel.id)) ||
+            (sel.tipo === "mancha" && calcularCobertura() && manchaPorChave(sel.id));
         if (!existe) estado.selecao = null;
         if (estado.novoAcessoDe && !Planta.estacaoPorId(p(), estado.novoAcessoDe)) estado.novoAcessoDe = null;
     }
@@ -458,9 +462,40 @@
         }, 200);
     }
 
+    /* ---------------- 0.30: cobertura 3D do desenho ---------------- */
+    function vistaAtual() { return Planta.multiAmbiente(p()) ? Planta.vistaAmbiente(p(), amb()) : p(); }
+    function assinaturaCobertura(v) {
+        const d = v.desenho;
+        if (!d) return "";
+        let soma = 0;
+        v.layout.forEach(o => { soma += o.x * 1.3 + o.y * 1.7 + o.largura * 2.1 + o.profundidade * 2.9 + (o.rotacao || 0) * 0.01 + o.tipo.length; });
+        return [amb(), d.nome, d.linhas.length, d.x, d.y, d.rotacao, d.escala, d.camadas.map(c => c.uso[0] + (c.visivel ? 1 : 0) + (c.semObjeto === true ? "s" : c.semObjeto === false ? "n" : "")).join(""),
+            (d.ignorar || []).length, v.layout.length, soma.toFixed(3)].join("|");
+    }
+    function calcularCobertura() {
+        const c = estado.cobertura;
+        if (!c.ativa || typeof Cobertura === "undefined" || !A().desenho) {
+            c.res = null; c.assinatura = "";
+            estado.diferencas = [];
+            if (estado.mapa) estado.mapa.cobertura = null;
+            return null;
+        }
+        const v = vistaAtual();
+        const ass = assinaturaCobertura(v);
+        if (ass !== c.assinatura || !c.res) {
+            c.res = Cobertura.calcular(v);
+            c.assinatura = ass;
+        }
+        if (estado.mapa) estado.mapa.cobertura = { pendentes: c.res.pendentes };
+        estado.diferencas = diferencasAtuais();
+        return c.res;
+    }
+    const manchaPorChave = chave => (estado.cobertura.res?.manchas || []).find(m => m.chave === chave) || null;
+
     function desenharMapa() {
         const mapa = estado.mapa;
         if (!mapa) return;
+        calcularCobertura();
         mapa.planta = p();
         mapa.selecao = estado.selecao;
         mapa.destaques = new Set(estado.validacao.erros.map(e => e.alvo));
@@ -844,6 +879,8 @@
         return `<div class="editor-bloco">
                 <span class="editor-subtitulo">Desenho do CAD (DXF)</span>
                 <p class="editor-texto"><strong>${esc(d.nome)}</strong> · ${Planta.arred(d.largura * d.escala, 1)} × ${Planta.arred(d.altura * d.escala, 1)} m · ${esc(d.unidade || "")}</p>
+                ${blocoCobertura(d)}
+                ${blocoPadrao(d)}
                 <label class="editor-campo"><span>Opacidade</span><input type="range" min="0.05" max="1" step="0.05" data-campo="desenhoOpacidade" value="${d.opacidade}"></label>
                 <div class="editor-linha">
                     ${campoNumero("X", "desenhoX", d.x, 0.05, "m")}
@@ -874,6 +911,166 @@
                 ${estado.revisao && estado.revisao.amb === amb() ? `<div class="editor-aviso"><strong>Revisão de ${esc(estado.revisao.quando)}:</strong> <span style="color:var(--green)">+${estado.revisao.novos.length} trechos novos</span> (verde no mapa) e <span style="color:var(--red)">−${estado.revisao.removidos.length} que saíram</span> (vermelho tracejado). Confira as fitas perto das mudanças.
                     <div class="editor-acoes"><button class="btn btn-mini" data-acao="ocultarRevisao">Ocultar diferenças</button></div></div>` : ""}
             </div>`;
+    }
+
+    /* 0.30: cobertura 3D: o que do desenho já virou objeto, as paredes pela geometria e as pendências */
+    const pct = v => `${Math.round(v * 100)}%`;
+    const metros = v => v >= 1000 ? `${(v / 1000).toFixed(1).replace(".", ",")} km` : `${Math.round(v)} m`;
+    function blocoCobertura(d) {
+        if (typeof Cobertura === "undefined") return "";
+        const c = estado.cobertura;
+        const pv = estado.previaParedes && estado.previaParedes.amb === amb() ? estado.previaParedes : null;
+        const geo = p().layout.filter(o => (o.origemGeo === "parede" || o.origemGeo === "porta") && doAmbiente(o)).length;
+        const previa = pv ? `<div class="editor-aviso cobertura-previa">
+                <strong>Prévia: ${pv.lista.length} paredes, ${metros(pv.metros)}${(pv.portas || []).length ? ` e ${pv.portas.length} porta${pv.portas.length > 1 ? "s" : ""}` : ""}</strong> (paredes em branco, portas em azul no mapa). Parede: duas linhas paralelas na mesma camada (ou o contorno de uma hachura fina). Porta: o arco de abertura com a dobradiça na ponta de uma parede.
+                <div class="editor-linha">
+                    ${campoNumero("Espessura de", "paredeEspMin", Math.round((pv.opcoes.espMin ?? 0.08) * 100), 1, "cm", 'min="2" max="100"')}
+                    ${campoNumero("até", "paredeEspMax", Math.round((pv.opcoes.espMax ?? 0.4) * 100), 1, "cm", 'min="5" max="120"')}
+                    ${campoNumero("Mín.", "paredeCompMin", pv.opcoes.compMin ?? 1, 0.1, "m", 'min="0.3" max="20"')}
+                </div>
+                ${geo ? `<p class="editor-texto suave">As ${geo} paredes e portas achadas antes neste desenho são trocadas por estas.</p>` : ""}
+                <div class="editor-acoes"><button class="btn btn-mini btn-primario" data-acao="gerarParedes">Gerar ${pv.lista.length} paredes${(pv.portas || []).length ? ` e ${pv.portas.length} portas` : ""}</button><button class="btn btn-mini" data-acao="cancelarParedes">Cancelar</button></div>
+            </div>` : "";
+        if (!c.ativa) return `<div class="cobertura-bloco">
+                <div class="editor-acoes"><button class="btn btn-mini btn-primario" data-acao="coberturaLigar" title="Mostra no 2D o que já virou objeto 3D e o que ainda falta">Cobertura 3D</button>
+                <button class="btn btn-mini" data-acao="acharParedes" title="O CAD não tem camada de parede? Acha as paredes pelas linhas duplas e as portas pelo arco">Achar paredes e portas</button></div>${previa}</div>`;
+        const r = calcularCobertura() || { total: 0, manchas: [], porCamada: [], camadasPeloNome: [] };
+        const camadas = d.camadas;
+        const linhaCamada = x => `<div class="cobertura-camada">
+                <div><b>${esc(x.camada)}</b><small class="suave">${x.n} pendência${x.n === 1 ? "" : "s"} · ${metros(x.comp)} de traço</small></div>
+                <div class="cobertura-camada-acoes">
+                    <select data-campo="camadaTodasTipo" data-indice="${x.c}" aria-label="Tipo para as pendências da camada ${esc(x.camada)}">${opcoesBiblioteca(estado.tipoMancha["camada:" + x.c] || "MAQUINA")}</select>
+                    <button class="btn btn-mini" data-acao="camadaTodasViram" data-valor="${x.c}" title="Cada pendência desta camada vira um objeto deste tipo">Todas viram</button>
+                    <button class="btn btn-mini" data-acao="camadaSoDesenho" data-valor="${x.c}" title="A camada é marcação, texto, mobília: não precisa de objeto">Só desenho</button>
+                    <button class="btn btn-mini" data-acao="camadaParede" data-valor="${x.c}" title="Parede de uma linha só: cada linha desta camada vira parede">É parede</button>
+                </div></div>`;
+        const peloNome = r.camadasPeloNome || [];
+        const conferidas = camadas.map((x, i) => ({ i, x })).filter(o => o.x.semObjeto === true);
+        return `<div class="cobertura-bloco ativo">
+                <div class="cobertura-cabeca"><span class="editor-subtitulo">Cobertura 3D</span><button class="btn btn-mini" data-acao="coberturaDesligar">Esconder</button></div>
+                <div class="cobertura-barra" title="Verde: já é 3D · cinza: só desenho · laranja: falta">
+                    <span class="em3d" style="width:${(r.total ? (r.obj + r.parede) / r.total : 0) * 100}%"></span><span class="so" style="width:${(r.total ? (r.soDesenho + r.conferido) / r.total : 0) * 100}%"></span><span class="falta" style="width:${(r.total ? r.pendente / r.total : 0) * 100}%"></span>
+                </div>
+                <p class="editor-texto"><strong>${pct(r.pronto || 0)} conferido</strong> · ${pct(r.em3d || 0)} já é 3D · ${pct(r.total ? (r.soDesenho + r.conferido) / r.total : 0)} só desenho · <span class="cobertura-falta">${r.manchas.length} pendência${r.manchas.length === 1 ? "" : "s"} (${metros(r.pendente || 0)})</span></p>
+                <p class="editor-texto suave">No mapa: objeto 3D preenchido, traço que falta em laranja e cada pendência num tracejado (clique nele). Quando não sobrar nada laranja, a planta está fiel ao desenho.</p>
+                <div class="editor-acoes">
+                    ${r.manchas.length ? `<button class="btn btn-mini btn-primario" data-acao="proximaPendencia">Próxima pendência</button>` : ""}
+                    <button class="btn btn-mini" data-acao="acharParedes">Achar paredes e portas</button>
+                </div>
+                ${previa}
+                ${r.porCamada.length ? `<span class="editor-subtitulo">Pendências por camada</span><div class="cobertura-camadas">${r.porCamada.slice(0, 12).map(linhaCamada).join("")}</div>
+                    ${r.porCamada.length > 12 ? `<p class="editor-texto suave">E mais ${r.porCamada.length - 12} camadas com pendências.</p>` : ""}` : `<p class="editor-texto">Nenhuma pendência: tudo o que é coisa de verdade no desenho já tem objeto 3D.</p>`}
+                ${blocoDiferencas()}
+                ${peloNome.length || conferidas.length ? `<details class="cobertura-detalhes"><summary>Camadas tratadas como só desenho (${peloNome.length + conferidas.length})</summary>
+                    ${peloNome.map(x => `<div class="cobertura-camada"><div><b>${esc(x.camada)}</b><small class="suave">pelo nome (marcação, texto, cota...)</small></div><button class="btn btn-mini" data-acao="camadaTemObjeto" data-valor="${x.c}">Não: tem objeto</button></div>`).join("")}
+                    ${conferidas.map(o => `<div class="cobertura-camada"><div><b>${esc(o.x.nome)}</b><small class="suave">você marcou</small></div><button class="btn btn-mini" data-acao="camadaTemObjeto" data-valor="${o.i}">Desfazer</button></div>`).join("")}
+                    ${(d.ignorar || []).length ? `<div class="cobertura-camada"><div><b>${d.ignorar.length} pendências</b><small class="suave">conferidas uma a uma como só desenho</small></div><button class="btn btn-mini" data-acao="limparIgnoradas">Voltar a mostrar</button></div>` : ""}
+                </details>` : ""}
+            </div>`;
+    }
+
+    /* 0.31: padrão de camadas (o jeito de desenhar de cada projetista/cliente) */
+    const CHAVE_PADROES = "ecitonPadroesCamadas";
+    function lerPadroes() { try { const l = JSON.parse(localStorage.getItem(CHAVE_PADROES) || "[]"); return Array.isArray(l) ? l.filter(x => x && x.nome && x.camadas) : []; } catch (e) { return []; } }
+    function gravarPadroes(l) { try { localStorage.setItem(CHAVE_PADROES, JSON.stringify(l.slice(0, 50))); } catch (e) { ui.aviso("Não deu para guardar o padrão neste navegador (sem espaço).", "erro"); } }
+    function padraoQueCombina(d) {
+        const nomes = d.camadas.filter(c => c.linhas > 0).map(c => c.nome);
+        if (!nomes.length) return null;
+        let melhor = null;
+        lerPadroes().forEach(pd => {
+            const n = nomes.filter(x => pd.camadas[x]).length;
+            if (n / nomes.length >= 0.5 && (!melhor || n > melhor.n)) melhor = { pd, n, total: nomes.length };
+        });
+        return melhor;
+    }
+    function padraoDoDesenho(d, nome) {
+        const camadas = {};
+        d.camadas.forEach(c => { camadas[c.nome] = Object.assign({ uso: c.uso, visivel: c.visivel !== false }, typeof c.semObjeto === "boolean" ? { semObjeto: c.semObjeto } : {}); });
+        return { nome, em: new Date().toISOString().slice(0, 10), camadas, grupos: typeof InterpretarPlanta !== "undefined" ? InterpretarPlanta.lerPerfil(p()) : {}, paredes: estado.opcoesParedes || {} };
+    }
+    function aplicarPadrao(pd) {
+        registrarDesfazer();
+        const d = A().desenho;
+        let n = 0;
+        d.camadas.forEach(c => {
+            const x = pd.camadas[c.nome];
+            if (!x) return;
+            if (["fundo", "paredes", "oculta"].includes(x.uso)) c.uso = x.uso;
+            c.visivel = x.visivel !== false;
+            if (typeof x.semObjeto === "boolean") c.semObjeto = x.semObjeto; else delete c.semObjeto;
+            n++;
+        });
+        if (pd.grupos && typeof InterpretarPlanta !== "undefined") InterpretarPlanta.guardarPerfil(p(), pd.grupos);
+        if (pd.paredes) estado.opcoesParedes = pd.paredes;
+        d.padrao = pd.nome;
+        alterado();
+        ui.aviso(`Padrão ${pd.nome}: ${n} camadas ajustadas${pd.grupos && Object.keys(pd.grupos).length ? `, ${Object.keys(pd.grupos).length} escolhas do Interpretar` : ""}. Agora: Interpretar em 3D e Achar paredes e portas.`, "sucesso");
+    }
+    function blocoPadrao(d) {
+        const m = padraoQueCombina(d);
+        const lista = lerPadroes();
+        const sugere = m && m.pd.nome !== d.padrao;
+        // sem sugestão, o bloco fica fechado (o painel do desenho já é comprido)
+        return `<details class="cobertura-padrao cobertura-detalhes" data-detalhe="padrao" ${sugere || estado.padraoAberto ? "open" : ""}><summary>Padrão de camadas${d.padrao ? `: ${esc(d.padrao)}` : sugere ? ": tem um que combina" : ""}</summary>
+            ${sugere ? `<div class="editor-aviso">O padrão <b>${esc(m.pd.nome)}</b> combina com ${m.n} de ${m.total} camadas deste desenho. Ele traz o uso de cada camada, o que é só desenho, as escolhas do Interpretar e a espessura das paredes.
+                <div class="editor-acoes"><button class="btn btn-mini btn-primario" data-acao="padraoAplicar" data-valor="${esc(m.pd.nome)}">Aplicar ${esc(m.pd.nome)}</button></div></div>` : ""}
+            <p class="editor-texto suave">Depois de acertar as camadas de um projetista ou cliente, salve o padrão: o próximo DXF dele já entra resolvido.</p>
+            <div class="editor-acoes">
+                <button class="btn btn-mini" data-acao="padraoSalvar">Salvar padrão</button>
+                ${lista.length ? `<button class="btn btn-mini" data-acao="padraoExportar" title="Arquivo para levar a outro computador">Exportar (${lista.length})</button>` : ""}
+                <button class="btn btn-mini" data-acao="padraoImportar">Importar</button>
+            </div>
+            ${lista.length ? `<div class="cobertura-camadas">${lista.map(pd => `<div class="cobertura-camada"><div><b>${esc(pd.nome)}</b><small class="suave">${Object.keys(pd.camadas).length} camadas · ${esc(pd.em || "")}</small></div>
+                <div class="cobertura-camada-acoes"><button class="btn btn-mini" data-acao="padraoAplicar" data-valor="${esc(pd.nome)}">Aplicar</button><button class="btn btn-mini" data-acao="padraoApagar" data-valor="${esc(pd.nome)}">Apagar</button></div></div>`).join("")}</div>` : ""}
+        </details>`;
+    }
+
+    /* 0.31: diferenças com a fábrica (onde os Atta param por obstáculo e a planta não tem nada) */
+    function diferencasAtuais() {
+        if (typeof Cobertura === "undefined" || typeof CamadasMapa === "undefined") return [];
+        const pl = p(), multi = Planta.multiAmbiente(pl);
+        return Cobertura.diferencas(vistaAtual(), CamadasMapa.agregado("obst", "7"), { amb: amb(), multi, principal: Planta.ambientePrincipal(pl), ignorar: pl.ignorarDiferencas || [] });
+    }
+    function blocoDiferencas() {
+        const lista = estado.diferencas || [];
+        const min = sg => sg >= 3600 ? `${(sg / 3600).toFixed(1).replace(".", ",")} h` : `${Math.round(sg / 60)} min`;
+        return `<span class="editor-subtitulo">Diferenças com a fábrica</span>
+            ${lista.length ? `<p class="editor-texto">Nos últimos 7 dias os Atta pararam por obstáculo em <b>${lista.length} lugar${lista.length > 1 ? "es" : ""}</b> onde a planta não tem nada perto (vermelho no mapa). Pode ser máquina nova, palete fixo, parede: aí a planta está desatualizada.</p>
+                <div class="cobertura-camadas">${lista.slice(0, 8).map(x => `<div class="cobertura-camada"><div><b>(${x.x.toFixed(0)}, ${x.y.toFixed(0)}) m</b><small class="suave">parados ${min(x.segundos)} por obstáculo</small></div>
+                    <div class="cobertura-camada-acoes"><button class="btn btn-mini" data-acao="difIr" data-valor="${esc(x.chave)}">Ir</button><button class="btn btn-mini" data-acao="difCriar" data-valor="${esc(x.chave)}" title="Põe uma máquina de 1 × 1 m ali para você ajustar">Criar objeto</button><button class="btn btn-mini" data-acao="difIgnorar" data-valor="${esc(x.chave)}" title="Era gente, empilhadeira, palete de passagem">Não é fixo</button></div></div>`).join("")}</div>`
+            : `<p class="editor-texto suave">Nenhuma: onde os Atta pararam por obstáculo nos últimos 7 dias, a planta tem objeto perto (ou ainda não há dados).</p>`}`;
+    }
+
+    function painelMancha(m) {
+        const tipo = estado.tipoMancha[m.chave] || m.sugestao;
+        const iguais = typeof Cobertura !== "undefined" && estado.cobertura.res ? Cobertura.iguais(estado.cobertura.res, m).length : 1;
+        const textos = { objeto: "Traço sem objeto 3D em cima.", linha: "Linha comprida e fina: parede de uma linha só, marcação no piso, tubulação ou contorno.", grande: "Muita coisa junta (mais de 25 m): costuma ser contorno de área ou parede de uma linha só." };
+        const pecas = m.tipo === "objeto" && Cobertura.preenchimento(m) < 0.8 ? Cobertura.objetosDaMancha(m, tipo, { res: estado.cobertura.res }).length : 1;
+        const espParede = estado.tipoMancha["esp:" + m.chave] || 15;
+        return `<p class="editor-texto">${textos[m.tipo] || ""}</p>
+            ${m.texto ? `<p class="editor-texto">Escrito no desenho: <b>${esc(m.texto)}</b></p>` : ""}
+            <p class="editor-texto mono">${String(m.w).replace(".", ",")} × ${String(m.h).replace(".", ",")} m · ${Planta.arred(m.rotacao, 1)}° · ${metros(m.comp)} de traço</p>
+            <p class="editor-texto suave">Camada <b>${esc(m.camada)}</b>${m.bloco ? ` · dentro do bloco <b>${esc(m.bloco)}</b>` : ""}</p>
+            ${m.dica === "mezanino" ? `<div class="editor-aviso">Isto parece um <b>mezanino</b>. Se o Atta não sobe nele, é só desenho (ou um objeto alto); se sobe, use <b>+ Andar</b> e importe o desenho dele lá.</div>` : ""}
+            <div class="editor-bloco"><span class="editor-subtitulo">Virar objeto</span>
+                <label class="editor-campo"><span>Tipo</span><select data-campo="manchaTipo" data-id="${esc(m.chave)}">${opcoesBiblioteca(tipo)}</select></label>
+                <div class="editor-acoes">
+                    <button class="btn btn-mini btn-primario" data-acao="manchaVirar">${pecas > 1 ? `Virar objeto (${pecas} peças)` : "Virar objeto"}</button>
+                    ${iguais > 1 ? `<button class="btn btn-mini" data-acao="manchaIguais" title="Mesma camada e o mesmo tamanho (±10%)">Converter as ${iguais} iguais</button>` : ""}
+                </div>
+                <p class="editor-texto suave">Tamanho, posição e giro vêm do desenho${pecas > 1 ? "; a forma não é um retângulo (L, T, U), então vira peças que seguem o contorno" : ""}. Depois dá para ajustar como qualquer objeto.</p>
+            </div>
+            <div class="editor-bloco"><span class="editor-subtitulo">É parede de uma linha só</span>
+                <div class="editor-linha">${campoNumero("Espessura", "manchaEspParede", espParede, 1, "cm", `min="5" max="60" data-id="${esc(m.chave)}"`)}</div>
+                <div class="editor-acoes"><button class="btn btn-mini" data-acao="manchaParede" title="Os traços retos (1 m ou mais) desta pendência viram paredes">Virar parede</button></div>
+            </div>
+            <div class="editor-bloco"><span class="editor-subtitulo">Não precisa de objeto</span>
+                <div class="editor-acoes">
+                    <button class="btn btn-mini" data-acao="manchaIgnorar">É só desenho</button>
+                    <button class="btn btn-mini" data-acao="camadaSoDesenho" data-valor="${m.c}" title="Tudo o que está na camada ${esc(m.camada)} é só desenho">Camada inteira é só desenho</button>
+                </div>
+            </div>
+            <div class="editor-acoes"><button class="btn btn-mini" data-acao="proximaPendencia">Próxima pendência</button></div>`;
     }
 
     function campo(rotulo, nomeCampo, valor, extra = "") {
@@ -1172,6 +1369,11 @@
             return;
         }
 
+        if (sel.tipo === "mancha") {
+            const m = manchaPorChave(sel.id);
+            if (m) { titulo.textContent = "Pendência do desenho"; painel.innerHTML = painelMancha(m); return; }
+        }
+
         if (sel.tipo === "layout") {
             const o = planta.layout.find(x => x.id === sel.id);
             titulo.textContent = Planta.TIPOS_LAYOUT[o.tipo]?.nome || "Objeto";
@@ -1223,6 +1425,16 @@
         if (chavesRamal[nome]) { estado.ramal = Object.assign({}, estado.ramal, { [chavesRamal[nome]]: nome === "ramalLado" ? valor : num }); return; }
         if (nome === "cantoRaio") { estado.raioCanto = num; return; }
         if (nome === "alinharEscala") { estado.alinhar = Object.assign({ pontos: [] }, estado.alinhar, { escala: alvo.checked }); return; }
+        // 0.30: tipo escolhido para uma pendência ou camada (só guarda) e as opções da prévia de paredes
+        if (nome === "manchaTipo") { estado.tipoMancha[alvo.dataset.id] = valor; renderizarPropriedades(); return; }
+        if (nome === "manchaEspParede") { estado.tipoMancha["esp:" + alvo.dataset.id] = num; return; }
+        if (nome === "camadaTodasTipo") { estado.tipoMancha["camada:" + alvo.dataset.indice] = valor; return; }
+        if (nome === "paredeEspMin" || nome === "paredeEspMax" || nome === "paredeCompMin") {
+            const o = Object.assign({}, estado.previaParedes?.opcoes);
+            o[{ paredeEspMin: "espMin", paredeEspMax: "espMax", paredeCompMin: "compMin" }[nome]] = nome === "paredeCompMin" ? num : num / 100;
+            acharParedes(o);
+            return;
+        }
         registrarDesfazer();
 
         switch (nome) {
@@ -1614,6 +1826,123 @@
             case "cancelarAlinhar": estado.alinhar = null; selecionarFerramenta("SELECIONAR"); return;
             case "recortarDesenho": recortarDesenho(); return;
             case "revisarDxf": estado.dxfRevisao = true; document.getElementById("editorArquivoDxf")?.click(); return;
+            // 0.30: cobertura 3D e pendências
+            case "coberturaLigar": estado.cobertura.ativa = true; desenharMapa(); renderizarPropriedades(); return;
+            case "coberturaDesligar": estado.cobertura.ativa = false; if (sel?.tipo === "mancha") estado.selecao = null; desenharMapa(); renderizarPropriedades(); return;
+            case "acharParedes": acharParedes(estado.previaParedes?.opcoes || estado.opcoesParedes || {}); return;
+            case "cancelarParedes": estado.previaParedes = null; desenharMapa(); renderizarPropriedades(); return;
+            case "gerarParedes": gerarParedes(); return;
+            case "proximaPendencia": proximaPendencia(); return;
+            case "manchaVirar": { const m = manchaPorChave(sel?.id); if (m) virarManchas([m], estado.tipoMancha[m.chave] || m.sugestao, true); return; }
+            case "manchaParede": {
+                const m = manchaPorChave(sel?.id);
+                if (!m) return;
+                const esp = (estado.tipoMancha["esp:" + m.chave] || 15) / 100;
+                const ws = Cobertura.paredesDaMancha(m, esp, estado.cobertura.res);
+                if (!ws.length) { ui.aviso("Esta pendência não tem traço reto de 1 m ou mais para virar parede.", "aviso"); return; }
+                registrarDesfazer();
+                ws.forEach(w => { const o = Object.assign({ id: Planta.proximoId(p().layout, "L") }, w); marcarAmbiente(o); p().layout.push(o); });
+                estado.selecao = null;
+                alterado();
+                ui.aviso(`${ws.length} parede${ws.length > 1 ? "s" : ""} de ${Math.round(esp * 100)} cm (${metros(ws.reduce((a, w) => a + w.largura, 0))}).`, "sucesso");
+                proximaPendencia(true);
+                return;
+            }
+            case "padraoAplicar": { const pd = lerPadroes().find(x => x.nome === botao.dataset.valor); if (pd) aplicarPadrao(pd); return; }
+            case "padraoApagar": gravarPadroes(lerPadroes().filter(x => x.nome !== botao.dataset.valor)); renderizarPropriedades(); return;
+            case "padraoSalvar":
+                ui.perguntar({ titulo: "Nome do padrão", texto: "Quem desenha assim (projetista, escritório, cliente). O próximo DXF com as mesmas camadas recebe as mesmas escolhas.", valor: A().desenho.padrao || "", confirmar: "Salvar" }).then(nome => {
+                    nome = String(nome || "").trim().slice(0, 60);
+                    if (!nome) return;
+                    const pd = padraoDoDesenho(A().desenho, nome);
+                    gravarPadroes([pd].concat(lerPadroes().filter(x => x.nome !== nome)));
+                    A().desenho.padrao = nome;
+                    alterado();
+                    ui.aviso(`Padrão ${nome} guardado (${Object.keys(pd.camadas).length} camadas).`, "sucesso");
+                });
+                return;
+            case "padraoExportar": {
+                const blob = new Blob([JSON.stringify({ tipo: "eciton-padroes-camadas", versao: 1, padroes: lerPadroes() }, null, 1)], { type: "application/json" });
+                const a = document.createElement("a");
+                a.href = URL.createObjectURL(blob);
+                a.download = "padroes-de-camadas-eciton.json";
+                document.body.appendChild(a); a.click(); a.remove();
+                setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+                return;
+            }
+            case "padraoImportar": {
+                const entrada = document.createElement("input");
+                entrada.type = "file"; entrada.accept = "application/json,.json";
+                entrada.addEventListener("change", () => {
+                    const f = entrada.files && entrada.files[0];
+                    if (!f) return;
+                    f.text().then(t => {
+                        const j = JSON.parse(t);
+                        const novos = (Array.isArray(j) ? j : j.padroes || []).filter(x => x && typeof x.nome === "string" && x.camadas && typeof x.camadas === "object");
+                        if (!novos.length) throw new Error("vazio");
+                        const nomes = new Set(novos.map(x => x.nome));
+                        gravarPadroes(novos.concat(lerPadroes().filter(x => !nomes.has(x.nome))));
+                        ui.aviso(`${novos.length} padrão(ões) importado(s).`, "sucesso");
+                        renderizarPropriedades();
+                    }).catch(() => ui.aviso("Este arquivo não é um arquivo de padrões de camadas do Eciton.", "erro"));
+                });
+                entrada.click();
+                return;
+            }
+            case "difIr": case "difCriar": case "difIgnorar": {
+                const x = (estado.diferencas || []).find(q => q.chave === botao.dataset.valor);
+                if (!x) return;
+                if (acao === "difIr") { if (estado.mapa?.focar) estado.mapa.focar(x.x, x.y, 8); return; }
+                registrarDesfazer();
+                if (acao === "difCriar") {
+                    const o = { id: Planta.proximoId(p().layout, "L"), tipo: "MAQUINA", nome: "Visto pelos Atta", x: x.x, y: x.y, largura: 1, profundidade: 1, rotacao: 0 };
+                    marcarAmbiente(o);
+                    p().layout.push(o);
+                    estado.selecao = { tipo: "layout", id: o.id };
+                    if (estado.mapa?.focar) estado.mapa.focar(x.x, x.y, 8);
+                } else p().ignorarDiferencas = (p().ignorarDiferencas || []).concat(x.chave);
+                alterado();
+                return;
+            }
+            case "camadaParede": {
+                const cam = A().desenho.camadas[Number(botao.dataset.valor)];
+                if (!cam) return;
+                registrarDesfazer();
+                cam.uso = "paredes";
+                alterado();
+                ui.aviso(`Camada ${cam.nome}: cada linha dela é uma parede (no 2D, no 3D e para a fita).`, "info");
+                return;
+            }
+            case "manchaIguais": { const m = manchaPorChave(sel?.id); if (m) virarManchas(Cobertura.iguais(estado.cobertura.res, m), estado.tipoMancha[m.chave] || m.sugestao); return; }
+            case "manchaIgnorar": {
+                const m = manchaPorChave(sel?.id);
+                if (!m) return;
+                registrarDesfazer();
+                const d = A().desenho;
+                d.ignorar = (d.ignorar || []).concat(m.chave);
+                estado.selecao = null;
+                alterado();
+                proximaPendencia(true);
+                return;
+            }
+            case "limparIgnoradas": registrarDesfazer(); delete A().desenho.ignorar; alterado(); return;
+            case "camadaSoDesenho": case "camadaTemObjeto": {
+                const cam = A().desenho.camadas[Number(botao.dataset.valor)];
+                if (!cam) return;
+                registrarDesfazer();
+                cam.semObjeto = acao === "camadaSoDesenho";
+                if (sel?.tipo === "mancha") estado.selecao = null;
+                alterado();
+                ui.aviso(acao === "camadaSoDesenho" ? `Camada ${cam.nome}: só desenho (não precisa de objeto 3D).` : `Camada ${cam.nome}: o que estiver nela sem objeto volta a aparecer como pendência.`, "info");
+                return;
+            }
+            case "camadaTodasViram": {
+                const c = Number(botao.dataset.valor);
+                const lista = (estado.cobertura.res?.manchas || []).filter(m => m.c === c && m.tipo === "objeto");
+                if (!lista.length) { ui.aviso("Nesta camada só sobraram linhas compridas ou áreas grandes: confira uma a uma.", "aviso"); return; }
+                virarManchas(lista, estado.tipoMancha["camada:" + c] || "MAQUINA");
+                return;
+            }
             case "ocultarRevisao": estado.revisao = null; desenharMapa(); renderizarPropriedades(); return;
             case "areaDoDesenho": {
                 const d = A().desenho;
@@ -2102,7 +2431,10 @@
         const usoAntes = new Map((d0.camadas || []).map(cm => [cm.nome, cm]));
         const novo = Planta.normalizarDesenho(Object.assign({}, r.novo, {
             x: c.dPos.x, y: c.dPos.y, rotacao: d0.rotacao || 0, escala: d0.escala || 1, opacidade: d0.opacidade,
-            camadas: r.novo.camadas.map(cm => usoAntes.has(cm.nome) ? Object.assign({}, cm, { uso: usoAntes.get(cm.nome).uso, visivel: usoAntes.get(cm.nome).visivel }) : cm)
+            camadas: r.novo.camadas.map(cm => usoAntes.has(cm.nome) ? Object.assign({}, cm, { uso: usoAntes.get(cm.nome).uso, visivel: usoAntes.get(cm.nome).visivel },
+                typeof usoAntes.get(cm.nome).semObjeto === "boolean" ? { semObjeto: usoAntes.get(cm.nome).semObjeto } : {}) : cm),
+            // 0.30: pendências conferidas como "só desenho" continuam (mesma chave = mesmo lugar)
+            ignorar: d0.ignorar
         }));
         novo.avisos = (r.novo.avisos || []).concat([`Revisão de ${new Date().toLocaleDateString("pt-BR")}: +${r.dif.novos.length} / −${r.dif.removidos.length} trechos.`]);
         A().desenho = novo;
@@ -2168,6 +2500,75 @@
     }
 
     // 0.25: blocos e formas do DXF viram objetos do layout (3D e obstáculo)
+    /* ---------------- 0.30: paredes pela geometria e pendências ---------------- */
+    function acharParedes(opcoes = {}) {
+        if (typeof Cobertura === "undefined" || !A().desenho) return;
+        // as achadas antes saem da conta (vão ser trocadas)
+        const v = vistaAtual();
+        const semGeo = Object.assign({}, v, { layout: v.layout.filter(o => o.origemGeo !== "parede") });
+        const semGeo2 = Object.assign({}, semGeo, { layout: semGeo.layout.filter(o => o.origemGeo !== "porta") });
+        const r = Cobertura.paredes(semGeo2, opcoes);
+        // 0.31: as portas pelo arco de abertura (com as paredes novas)
+        const pt = Cobertura.portas(semGeo2, r.paredes);
+        estado.opcoesParedes = opcoes;
+        estado.previaParedes = { amb: amb(), lista: r.paredes, metros: r.metros, portas: pt.portas, opcoes };
+        if (!r.paredes.length && !pt.portas.length) ui.aviso("Não achei linhas duplas com cara de parede nem arcos de porta neste desenho (com estas espessuras).", "aviso");
+        desenharMapa();
+        renderizarPropriedades();
+    }
+    function gerarParedes() {
+        const pv = estado.previaParedes;
+        if (!pv || pv.amb !== amb()) return;
+        registrarDesfazer();
+        const planta = p();
+        const antes = planta.layout.filter(o => (o.origemGeo === "parede" || o.origemGeo === "porta") && doAmbiente(o)).length;
+        planta.layout = planta.layout.filter(o => !((o.origemGeo === "parede" || o.origemGeo === "porta") && doAmbiente(o)));
+        pv.lista.concat(pv.portas || []).forEach(w => {
+            const o = { id: Planta.proximoId(planta.layout, "L"), tipo: w.tipo, nome: w.nome || "", x: w.x, y: w.y, largura: w.largura, profundidade: w.profundidade, rotacao: w.rotacao, origemGeo: w.origemGeo };
+            marcarAmbiente(o);
+            planta.layout.push(o);
+        });
+        estado.previaParedes = null;
+        alterado();
+        const np = (pv.portas || []).length;
+        ui.aviso(`${pv.lista.length} paredes (${metros(pv.metros)})${np ? ` e ${np} porta${np > 1 ? "s" : ""}` : ""} criadas${antes ? `, no lugar das ${antes} de antes` : ""}. Parede é obstáculo para a fita; porta é passagem.`, "sucesso");
+    }
+    function virarManchas(lista, tipo, exato) {
+        if (!lista.length || !Planta.TIPOS_LAYOUT[tipo]) return;
+        registrarDesfazer();
+        const planta = p();
+        lista.forEach(m => {
+            // 0.31: forma em L/T/U vira peças que seguem o contorno
+            const objs = exato ? Cobertura.objetosDaMancha(m, tipo, { res: estado.cobertura.res }) : [Cobertura.objetoDaMancha(m, tipo)];
+            objs.forEach(ob => {
+                const o = Object.assign({ id: Planta.proximoId(planta.layout, "L") }, ob);
+                marcarAmbiente(o);
+                planta.layout.push(o);
+            });
+        });
+        estado.selecao = null;
+        alterado();
+        ui.aviso(lista.length === 1 ? `Virou ${Planta.TIPOS_LAYOUT[tipo].nome.toLowerCase()}.` : `${lista.length} pendências viraram ${Planta.TIPOS_LAYOUT[tipo].nome.toLowerCase()}.`, "sucesso");
+        proximaPendencia(true);
+    }
+    // a maior pendência que sobrou (depois da que está aberta), com a vista nela
+    function proximaPendencia(silencioso) {
+        if (!estado.cobertura.ativa) { estado.cobertura.ativa = true; }
+        const r = calcularCobertura();
+        const lista = (r?.manchas || []).filter(m => m.tipo !== "grande");
+        if (!lista.length) {
+            if (!silencioso) ui.aviso("Nenhuma pendência: tudo o que é coisa de verdade no desenho já tem objeto 3D.", "sucesso");
+            renderizarPropriedades();
+            return;
+        }
+        const atual = estado.selecao?.tipo === "mancha" ? lista.findIndex(m => m.chave === estado.selecao.id) : -1;
+        const m = lista[(atual + 1) % lista.length];
+        estado.selecao = { tipo: "mancha", id: m.chave };
+        if (estado.mapa && estado.mapa.focar) estado.mapa.focar(m.cx, m.cy, Math.max(6, Math.max(m.w, m.h) * 3));
+        desenharMapa();
+        renderizarPropriedades();
+    }
+
     function interpretarDesenho() {
         if (typeof InterpretarPlanta === "undefined" || !A().desenho) return;
         // 0.29: o desenho do ambiente aberto; os objetos ficam nele
@@ -2270,6 +2671,8 @@
                 estado.selecao = { tipo: "segmento", id: alvo.id };
             } else if (alvo.tipo === "tag") {
                 estado.selecao = { tipo: "segmento", id: alvo.id, tag: Number(alvo.indice) };
+            } else if (alvo.tipo === "mancha") {
+                estado.selecao = { tipo: "mancha", id: alvo.id };
             }
             desenharMapa();
             renderizarPropriedades();
@@ -2519,6 +2922,40 @@
     // Desenhos temporarios: linha em construcao, retangulo, medida de escala
     function sobreposicao(mapa, grupo, { Y, px, tema }) {
         const el = MapaSVG.el;
+        // 0.30: prévia das paredes achadas pela geometria
+        const pv = estado.previaParedes;
+        if (pv && pv.amb === amb() && (pv.lista.length || (pv.portas || []).length)) {
+            const g = el("g", { "pointer-events": "none" }, grupo);
+            pv.lista.forEach(w => el("rect", { x: -w.largura / 2, y: -w.profundidade / 2, width: w.largura, height: w.profundidade, transform: `translate(${w.x},${Y(w.y)}) rotate(${-w.rotacao})`,
+                fill: tema ? tema.texto : "#111", stroke: tema ? tema.accent : "#1E63C7", "stroke-width": 1, "vector-effect": "non-scaling-stroke", opacity: 0.9 }, g));
+            (pv.portas || []).forEach(w => el("rect", { x: -w.largura / 2, y: -Math.max(w.profundidade, 0.25) / 2, width: w.largura, height: Math.max(w.profundidade, 0.25), transform: `translate(${w.x},${Y(w.y)}) rotate(${-w.rotacao})`,
+                fill: tema ? tema.accent : "#1E63C7", "fill-opacity": 0.75, stroke: "none", "data-previa": "porta" }, g));
+        }
+        // 0.31: diferenças com a fábrica (parada por obstáculo sem objeto perto)
+        if (estado.cobertura.ativa && (estado.diferencas || []).length) {
+            const g = el("g", { "pointer-events": "none" }, grupo);
+            estado.diferencas.forEach(x => {
+                el("circle", { cx: x.x, cy: Y(x.y), r: px(11), fill: tema ? tema.red : "#D92D20", "fill-opacity": 0.85, stroke: "#fff", "stroke-width": px(2), "data-diferenca": x.chave }, g);
+                const t = el("text", { x: x.x, y: Y(x.y) + px(4), "text-anchor": "middle", "font-size": px(12), "font-weight": 800, fill: "#fff" }, g);
+                t.textContent = "!";
+            });
+        }
+        // 0.30: pendências da cobertura (tracejado; clique para abrir)
+        const res = estado.cobertura.ativa ? estado.cobertura.res : null;
+        if (res && res.manchas.length) {
+            const g = el("g", {}, grupo);
+            const corM = tema ? tema.amber : "#E08A00";
+            const sel = estado.selecao?.tipo === "mancha" ? estado.selecao.id : null;
+            // de longe (planta inteira) o tracejado vira ruído: só o traço laranja e a escolhida
+            const perto = mapa.pixelsPorMetro() >= 9;
+            res.manchas.slice(0, 3000).forEach(m => {
+                const atrs = { x: -m.w / 2 - 0.1, y: -m.h / 2 - 0.1, width: m.w + 0.2, height: m.h + 0.2, transform: `translate(${m.cx},${Y(m.cy)}) rotate(${-m.rotacao})` };
+                const escolhida = m.chave === sel;
+                if (perto || escolhida) el("rect", Object.assign({}, atrs, { fill: escolhida ? corM : "none", "fill-opacity": escolhida ? 0.18 : 0, stroke: corM, "stroke-width": escolhida ? 2.5 : 1.2, "stroke-dasharray": escolhida ? "none" : "5 4", "vector-effect": "non-scaling-stroke", "pointer-events": "none" }), g);
+                // faixa invisível para o clique (só a borda: não tampa os objetos de dentro)
+                el("rect", Object.assign({}, atrs, { fill: "none", stroke: "transparent", "stroke-width": 12, "vector-effect": "non-scaling-stroke", "pointer-events": "stroke", "data-tipo": "mancha", "data-id": m.chave, style: "cursor:pointer" }), g);
+            });
+        }
         // 0.29: diferenças da revisão do desenho (verde = entrou, vermelho tracejado = saiu)
         if (estado.revisao && estado.revisao.amb === amb()) {
             const caminho = lista => lista.slice(0, 8000).map(t => `M${t[0]},${Y(t[1])}L${t[2]},${Y(t[3])}`).join("");
@@ -2751,6 +3188,8 @@
             });
             const painel = document.getElementById("editorPropriedades");
             painel?.addEventListener("change", aoMudarCampo);
+            // 0.31: o bloco "Padrão de camadas" lembra se a pessoa abriu
+            painel?.addEventListener("toggle", e => { if (e.target?.dataset?.detalhe === "padrao") estado.padraoAberto = e.target.open; }, true);
             painel?.addEventListener("click", aoClicarPainel);
             painel?.addEventListener("keydown", evento => {
                 if (evento.key === "Enter" && evento.target.matches("input")) evento.target.blur();

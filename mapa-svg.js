@@ -141,6 +141,19 @@
             mapa.desenhar();
         };
 
+        // 0.30: leva a vista até um lugar (centro x, y em metros; tamanho a mostrar)
+        mapa.focar = (x, y, tamanho = 8) => {
+            const r = svg.getBoundingClientRect();
+            const prop = r.width > 0 && r.height > 0 ? r.height / r.width : 0.6;
+            const largura = Math.max(3, tamanho / Math.min(1, prop));
+            mapa.vista.largura = largura;
+            mapa.vista.altura = largura * prop;
+            mapa.vista.x = x - largura / 2;
+            mapa.vista.y = mapa.Y(y) - mapa.vista.altura / 2;
+            mapa.usuarioMexeu = true;
+            mapa.desenhar();
+        };
+
         mapa.paraMundo = evento => {
             const r = svg.getBoundingClientRect();
             const sx = mapa.vista.x + (evento.clientX - r.left) / r.width * mapa.vista.largura;
@@ -578,7 +591,9 @@
         const a = (d.rotacao || 0) * Math.PI / 180, e = d.escala || 1;
         const m = [e * Math.cos(a), -e * Math.sin(a), -e * Math.sin(a), -e * Math.cos(a), d.x, H - d.y];
         ctx.setTransform(k * m[0], k * m[1], k * m[2], k * m[3], k * (m[4] - v.x), k * (m[5] - v.y));
-        ctx.globalAlpha = d.opacidade ?? 0.55;
+        // 0.30: cobertura 3D ligada: o desenho fica apagado e o traço que falta sai em laranja
+        const cob = mapa.cobertura && mapa.cobertura.pendentes;
+        ctx.globalAlpha = (d.opacidade ?? 0.55) * (cob ? 0.45 : 1);
         ctx.lineJoin = "round";
         const porPixel = 1 / (k * e);
         d.camadas.forEach((cam, i) => {
@@ -595,6 +610,14 @@
             ctx.lineWidth = (parede ? 2 : 1) * dpr * porPixel;
             ctx.stroke();
         });
+        if (cob && cob.length) {
+            ctx.globalAlpha = 1;
+            ctx.beginPath();
+            for (let i = 0; i < cob.length; i += 5) { ctx.moveTo(cob[i], cob[i + 1]); ctx.lineTo(cob[i + 2], cob[i + 3]); }
+            ctx.strokeStyle = t.amber || "#E08A00";
+            ctx.lineWidth = 1.6 * dpr * porPixel;
+            ctx.stroke();
+        }
         ctx.globalAlpha = 1;
     }
 
@@ -602,12 +625,19 @@
         const d = p.desenho;
         const a = (d.rotacao || 0) * Math.PI / 180, e = d.escala || 1;
         const m = [e * Math.cos(a), -e * Math.sin(a), -e * Math.sin(a), -e * Math.cos(a), d.x, H - d.y].map(v => Math.round(v * 1e6) / 1e6);
-        const g = el("g", { transform: `matrix(${m.join(" ")})`, opacity: d.opacidade ?? 0.55, "pointer-events": "none", "data-desenho": d.nome }, grupo);
+        const cob = mapa.cobertura && mapa.cobertura.pendentes;
+        const g = el("g", { transform: `matrix(${m.join(" ")})`, opacity: (d.opacidade ?? 0.55) * (cob ? 0.45 : 1), "pointer-events": "none", "data-desenho": d.nome }, grupo);
         caminhosDXF(d).forEach((caminho, i) => {
             if (!caminho) return;
             const parede = d.camadas[i].uso === "paredes";
             el("path", { d: caminho, fill: "none", stroke: parede ? t.parede : t.muted, "stroke-width": parede ? 2 : 1, "vector-effect": "non-scaling-stroke", "stroke-linejoin": "round", "data-camada": d.camadas[i].nome }, g);
         });
+        // 0.30: traço que ainda não tem objeto 3D (cobertura ligada)
+        if (cob && cob.length) {
+            let caminho = "";
+            for (let i = 0; i < cob.length; i += 5) caminho += `M${Math.round(cob[i] * 1000) / 1000} ${Math.round(cob[i + 1] * 1000) / 1000}L${Math.round(cob[i + 2] * 1000) / 1000} ${Math.round(cob[i + 3] * 1000) / 1000}`;
+            el("path", { d: caminho, fill: "none", stroke: t.amber || "#E08A00", "stroke-width": 1.6, "vector-effect": "non-scaling-stroke", "data-cobertura": "pendente", transform: `matrix(1 0 0 1 0 0)` }, el("g", { transform: `matrix(${m.join(" ")})`, "pointer-events": "none" }, grupo));
+        }
     }
 
     // 0.29: abas dos ambientes (andares) por cima do mapa, quando a planta tem mais de um
@@ -706,6 +736,10 @@
             const base = { x: -o.largura / 2, y: -o.profundidade / 2, width: o.largura, height: o.profundidade, "vector-effect": "non-scaling-stroke" };
             const destaque = selecionado ? { stroke: t.accent, "stroke-width": 2.5 } : {};
             const corTexto = simboloLayout(mapa, g, o, t, px, base, destaque);
+            // 0.30: cobertura ligada: o que já é 3D fica preenchido (dá para ver o que falta)
+            if (mapa.cobertura && ((Planta.TIPOS_LAYOUT[o.tipo]?.altura || 0) > 0 || Number(o.altura) > 0)) {
+                el("rect", Object.assign({}, base, { fill: t.green || "#1F9D6B", "fill-opacity": o.origemGeo === "parede" ? 0.7 : 0.32, stroke: "none", "pointer-events": "none", "data-cobertura": "3d" }), g);
+            }
             // 0.19: semáforo (Eciton I/O) no canto da faixa/cruzamento
             if (o.io && Planta.TIPOS_LAYOUT[o.tipo]?.regra === "FAIXA") {
                 const ao = typeof Dispositivos !== "undefined" ? Dispositivos.estadoObjeto(o.id) : null;

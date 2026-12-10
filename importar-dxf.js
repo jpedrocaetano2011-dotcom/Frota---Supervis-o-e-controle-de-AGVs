@@ -29,13 +29,23 @@
     // 0.25: 80 mil (era 40 mil). Acima de 25 mil o mapa desenha o DXF num canvas
     // (mapa-svg.js); o limite que sobra é o espaço do navegador (a planta guarda o desenho).
     const LIMITE_PONTOS = 80000;
+    const BLOCO_GRANDE = 6;     // 0.30: bloco com 6 m ou mais pode ser aberto (o de dentro vira objeto)
     const LIMITE_ENTIDADES = 2000000;     // só conta o que vira linha (texto, hachura e cota não contam)
     const LIMITE_BYTES = 400 * 1024 * 1024;   // tamanho máximo do arquivo (um só lugar para o site todo)
     const LOTE = 5000;                    // entidades interpretadas por vez (a memória não cresce com o arquivo)
     const PEDACO = 4 * 1024 * 1024;       // caracteres por pedaço em Dxf.ler(texto)
     // tipos que o leitor realmente usa; o resto só é contado
-    const USADAS = new Set(["LINE", "LWPOLYLINE", "POLYLINE", "VERTEX", "SEQEND", "CIRCLE", "ARC", "ELLIPSE", "SPLINE", "INSERT", "SOLID", "TRACE"]);
-    const SILENCIOSAS = new Set(["VERTEX", "SEQEND", "ATTRIB", "ATTDEF", "VIEWPORT"]);   // nem aparecem no aviso "ficaram de fora"
+    // 0.31: TEXT/MTEXT/ATTRIB (nomes no desenho) e HATCH (parede pintada) também são lidos
+    const USADAS = new Set(["LINE", "LWPOLYLINE", "POLYLINE", "VERTEX", "SEQEND", "CIRCLE", "ARC", "ELLIPSE", "SPLINE", "INSERT", "SOLID", "TRACE", "TEXT", "MTEXT", "ATTRIB", "HATCH"]);
+    const SILENCIOSAS = new Set(["VERTEX", "SEQEND", "ATTRIB", "ATTDEF", "VIEWPORT"]);
+    // texto do MTEXT sem os códigos de formatação (\P, {\fArial;...}, \A1; ...)
+    function textoLimpo(t) {
+        return String(t || "")
+            .replace(/\\P/g, " ").replace(/\\~/g, " ")
+            .replace(/\\[ACcFfHhQqTtWwpS][^;\\{}]*;/g, "").replace(/\\[LlOoKk]/g, "")
+            .replace(/[{}]/g, "").replace(/%%[cdpCDP]/g, m => ({ c: "Ø", d: "°", p: "±" })[m[2].toLowerCase()])
+            .replace(/%%[uoUO]/g, "").replace(/\s+/g, " ").trim();
+    }
     const PROFUNDIDADE_BLOCOS = 8;
 
     const valor = (e, codigo, padrao = null) => { const p = e.g.find(x => x[0] === codigo); return p ? p[1] : padrao; };
@@ -108,6 +118,15 @@
         // 0.25: o que vira objeto 3D (interpretar a planta): blocos inseridos e formas soltas
         const objetos = [];
         const MAX_OBJETOS = 20000;
+        // 0.30: o que está dentro de cada bloco (um nível): um bloco grande (estoque, mezanino,
+        // célula inteira) pode ser "aberto" no Interpretar e virar os objetos de dentro
+        const filhos = [];
+        const MAX_FILHOS = 20000;
+        // 0.31: textos (nome de máquina, sala), arcos de 60 a 120° (folha de porta) e hachuras finas (parede pintada)
+        const textos = [], arcos = [], hachuras = [];
+        const MAX_TEXTOS = 20000, MAX_ARCOS = 20000, MAX_PONTOS_HACHURA = 400000;
+        let pontosHachura = 0;
+        let proximoK = 0;
         // caixa orientada (no ângulo dado) de um conjunto de polilinhas
         const caixa = (lista, graus) => {
             const a = -graus * Math.PI / 180, c = Math.cos(a), s = Math.sin(a);
@@ -136,6 +155,8 @@
         function processar(ents, m, herdada, profundidade) {
             for (let k = 0; k < ents.length; k++) {
                 const e = ents[k];
+                // 0.30: filhos sem dono (o bloco de cima não virou objeto) não passam para o próximo
+                if (profundidade === 0) for (let j = filhos.length - 1; j >= 0 && filhos[j].pai === undefined; j--) filhos[j].pai = -1;
                 if (++entidades > LIMITE_ENTIDADES) throw new Error(`Desenho grande demais (mais de ${String(LIMITE_ENTIDADES / 1e6).replace(".", ",")} milhões de linhas e formas). Apague o que não interessa (detalhes, mobiliário, terreno) e exporte de novo.`);
                 const espelho = num(e, 230, 1) < 0;     // eixo de extrusão (0,0,-1): o 2D vem espelhado em x
                 const mo = espelho ? multiplicar(m, [-1, 0, 0, 1, 0, 0]) : m;
@@ -186,6 +207,31 @@
                         const pts = [];
                         arco(num(e, 10), num(e, 20), num(e, 40), num(e, 50), num(e, 51), pts);
                         guardar(nome, pts, false, mo);
+                        let varre = num(e, 51) - num(e, 50); while (varre <= 0) varre += 360;
+                        if (varre >= 60 && varre <= 120 && arcos.length < MAX_ARCOS) {
+                            const r = num(e, 40), a0 = num(e, 50) * Math.PI / 180, a1 = num(e, 51) * Math.PI / 180;
+                            const q = aplicar(mo, [num(e, 10), num(e, 20), num(e, 10) + r * Math.cos(a0), num(e, 20) + r * Math.sin(a0), num(e, 10) + r * Math.cos(a1), num(e, 20) + r * Math.sin(a1)]);
+                            arcos.push({ c: nome, x: q[0], y: q[1], x0: q[2], y0: q[3], x1: q[4], y1: q[5] });
+                        }
+                        break;
+                    }
+                    case "TEXT": case "ATTRIB": case "MTEXT": {
+                        if (textos.length >= MAX_TEXTOS) break;
+                        const t = e.tipo === "MTEXT" ? textoLimpo(e.g.filter(x => x[0] === 3).map(x => x[1]).join("") + (valor(e, 1, "") || "")) : textoLimpo(valor(e, 1, ""));
+                        if (!t || num(e, 70) & 1 && e.tipo === "ATTRIB") break;     // atributo invisível
+                        const alinhado = e.tipo !== "MTEXT" && (num(e, 72) || num(e, 73) || num(e, 74)) && valor(e, 11) !== null;
+                        const q = aplicar(mo, alinhado ? [num(e, 11), num(e, 21)] : [num(e, 10), num(e, 20)]);
+                        const esc = Math.hypot(mo[0], mo[1]) || 1;
+                        let graus = e.tipo === "MTEXT" ? (valor(e, 11) !== null ? Math.atan2(num(e, 21), num(e, 11)) * 180 / Math.PI : num(e, 50) * 180 / Math.PI) : num(e, 50);
+                        graus += Math.atan2(mo[1], mo[0]) * 180 / Math.PI;
+                        textos.push({ t: t.slice(0, 120), c: camada(e, herdada), x: q[0], y: q[1], h: num(e, 40, 0.25) * esc, r: graus });
+                        break;
+                    }
+                    case "HATCH": {
+                        if (pontosHachura >= MAX_PONTOS_HACHURA) break;
+                        const nome = camada(e, herdada);
+                        const laços = lerHachura(e);
+                        laços.forEach(pts => { if (pts.length >= 6) { aplicar(mo, pts); pontosHachura += pts.length / 2; hachuras.push({ c: nome, pts, solido: num(e, 70) === 1, padrao: (valor(e, 2, "") || "").trim() }); } });
                         break;
                     }
                     case "ELLIPSE": {
@@ -240,17 +286,28 @@
                     default:
                         if (!["VERTEX", "SEQEND", "ATTRIB", "ATTDEF", "VIEWPORT"].includes(e.tipo)) ignoradas[e.tipo] = (ignoradas[e.tipo] || 0) + 1;
                 }
-                // 0.25: só o nível de cima (o bloco inteiro é um objeto; o que está dentro dele não)
-                if (profundidade === 0 && polis.length > antes && objetos.length < MAX_OBJETOS) {
+                // 0.25: o nível de cima vira objeto (o bloco inteiro é um objeto);
+                // 0.30: o primeiro nível de dentro dos blocos também fica guardado (filhos, com o pai)
+                const destino = profundidade === 0 ? objetos : filhos;
+                if (profundidade <= 1 && polis.length > antes && destino.length < (profundidade === 0 ? MAX_OBJETOS : MAX_FILHOS)) {
                     const novas = polis.slice(antes);
                     const nomeCamada = novas[0].camada;
+                    const giroM = Math.atan2(mo[1], mo[0]) * 180 / Math.PI, escM = Math.hypot(mo[0], mo[1]) || 1;
                     if (e.tipo === "INSERT") {
-                        const graus = num(e, 50) * (espelho ? -1 : 1);
+                        const graus = num(e, 50) * (espelho ? -1 : 1) + (profundidade ? giroM : 0);
                         const k = caixa(novas, graus);
-                        if (k) objetos.push({ f: "BLOCO", b: (valor(e, 2, "") || "").trim(), c: nomeCamada, x: k.x, y: k.y, w: k.w, h: k.h, r: graus });
+                        if (k) {
+                            const o = { f: "BLOCO", b: (valor(e, 2, "") || "").trim(), c: nomeCamada, x: k.x, y: k.y, w: k.w, h: k.h, r: graus };
+                            if (profundidade === 0) {
+                                o.k = ++proximoK;
+                                // os filhos que este bloco acabou de deixar (o fim da lista) são dele
+                                for (let j = filhos.length - 1; j >= 0 && filhos[j].pai === undefined; j--) filhos[j].pai = o.k;
+                            }
+                            destino.push(o);
+                        }
                     } else if (e.tipo === "CIRCLE") {
                         const centro = aplicar(mo, [num(e, 10), num(e, 20)]);
-                        objetos.push({ f: "CIRC", c: nomeCamada, x: centro[0], y: centro[1], w: 2 * num(e, 40), h: 2 * num(e, 40), r: 0 });
+                        destino.push({ f: "CIRC", c: nomeCamada, x: centro[0], y: centro[1], w: 2 * num(e, 40) * escM, h: 2 * num(e, 40) * escM, r: 0 });
                     } else if ((e.tipo === "LWPOLYLINE" || e.tipo === "POLYLINE") && novas.length === 1) {
                         const q = novas[0].pts;
                         const n = q.length / 2;
@@ -262,12 +319,63 @@
                             if (reto(a, b) && reto(b, c2) && Math.hypot(...a) > 0 && Math.hypot(...b) > 0) {
                                 const graus = Math.atan2(a[1], a[0]) * 180 / Math.PI;
                                 const k = caixa(novas, graus);
-                                if (k) objetos.push({ f: "RET", c: nomeCamada, x: k.x, y: k.y, w: k.w, h: k.h, r: graus });
+                                if (k) destino.push({ f: "RET", c: nomeCamada, x: k.x, y: k.y, w: k.w, h: k.h, r: graus });
                             }
                         }
                     }
                 }
             }
+        }
+        // contornos de uma HATCH (laços de polilinha ou de arestas: reta, arco, elipse; spline pelos pontos)
+        function lerHachura(e) {
+            const g = e.g, lacos = [];
+            let i = g.findIndex(x => x[0] === 91);
+            if (i < 0) return lacos;
+            const nLacos = Math.min(500, parseInt(g[i][1], 10) || 0);
+            i++;
+            const prox = (cod) => { while (i < g.length && g[i][0] !== cod) { if (g[i][0] === 75 || g[i][0] === 98) return null; i++; } return i < g.length ? parseFloat(g[i++][1]) : null; };
+            for (let L = 0; L < nLacos && i < g.length; L++) {
+                const flags = prox(92);
+                if (flags === null) break;
+                const pts = [];
+                if (flags & 2) {
+                    const temBulge = prox(72), fechado = prox(73), nv = prox(93);
+                    const vs = [];
+                    for (let k = 0; k < nv && i < g.length; k++) {
+                        const x = prox(10), y = prox(20);
+                        let b = 0;
+                        if (temBulge && i < g.length && g[i][0] === 42) b = parseFloat(g[i++][1]) || 0;
+                        vs.push({ x, y, b });
+                    }
+                    if (vs.length >= 2) {
+                        pts.push(vs[0].x, vs[0].y);
+                        for (let k = 0; k < vs.length; k++) { const a = vs[k], b = vs[(k + 1) % vs.length]; bulge(a.x, a.y, b.x, b.y, a.b, pts); }
+                    }
+                } else {
+                    const ne = prox(93);
+                    for (let k = 0; k < ne && i < g.length; k++) {
+                        const tipo = prox(72);
+                        if (tipo === 1) { const x0 = prox(10), y0 = prox(20), x1 = prox(11), y1 = prox(21); if (!pts.length) pts.push(x0, y0); pts.push(x1, y1); }
+                        else if (tipo === 2) {
+                            const cx = prox(10), cy = prox(20), r = prox(40), a0 = prox(50), a1 = prox(51), ccw = prox(73);
+                            const q = []; ccw ? arco(cx, cy, r, a0, a1, q) : arco(cx, cy, r, 360 - a1, 360 - a0, q);
+                            if (!ccw) { const inv = []; for (let j = q.length - 2; j >= 0; j -= 2) inv.push(q[j], q[j + 1]); q.length = 0; q.push(...inv); }
+                            pts.push(...q);
+                        } else if (tipo === 3) {
+                            const cx = prox(10), cy = prox(20), ax = prox(11), ay = prox(21), raz = prox(40), t0 = prox(50) * Math.PI / 180, t1 = prox(51) * Math.PI / 180; prox(73);
+                            const ra = Math.hypot(ax, ay), rb = ra * raz, rot = Math.atan2(ay, ax);
+                            let fim = t1; while (fim <= t0) fim += 2 * Math.PI;
+                            for (let j = 0; j <= 16; j++) { const t = t0 + (fim - t0) * j / 16, x = ra * Math.cos(t), y = rb * Math.sin(t); pts.push(cx + x * Math.cos(rot) - y * Math.sin(rot), cy + x * Math.sin(rot) + y * Math.cos(rot)); }
+                        } else if (tipo === 4) {
+                            prox(94); prox(73); prox(74); const nn = prox(95), nc = prox(96);
+                            for (let j = 0; j < nn; j++) prox(40);
+                            for (let j = 0; j < nc && i < g.length; j++) pts.push(prox(10), prox(20));
+                        } else break;
+                    }
+                }
+                if (pts.length >= 6 && pts.every(Number.isFinite)) { pts.push(pts[0], pts[1]); lacos.push(pts); }
+            }
+            return lacos;
         }
         function polilinha(nome, vs, fechada, m) {
             if (vs.length < 2) return;
@@ -415,7 +523,8 @@
         }
         const nomesIgnorados = Object.entries(ignoradas).filter(([t]) => !["TEXT", "MTEXT", "DIMENSION", "HATCH", "POINT"].includes(t));
         if (nomesIgnorados.length) avisos.push("Ficaram de fora: " + nomesIgnorados.map(([t, n]) => `${n} ${t}`).join(", ") + ".");
-        return { polis, objetos, camadas: [...camadas.values()], unidade, fator, insunits, limites, avisos, ignoradas };
+        filhos.forEach(f => { if (f.pai === undefined) f.pai = -1; });
+        return { polis, objetos, filhos: filhos.filter(f => f.pai > 0), textos, arcos, hachuras, camadas: [...camadas.values()], unidade, fator, insunits, limites, avisos, ignoradas };
         }
 
         return { alimentar, terminar };
@@ -547,6 +656,27 @@
             if (comp < 0.02) continue;
             prep.push({ c: indice.get(p.camada), m, ext: Math.max(x1 - x0, y1 - y0), parede: ehParede(p.camada) });
         }
+        // 0.31: hachura fina (largura média até 60 cm) é parede pintada: o contorno dela entra como
+        // linha numa camada "Pintado · <camada>" (o Achar paredes acha as linhas duplas dela)
+        const camadasExtra = [];
+        let paredesPintadas = 0;
+        (lido.hachuras || []).forEach(hc => {
+            const m = emMetros(hc);
+            let A = 0, P = 0;
+            for (let i = 2; i < m.length; i += 2) { A += m[i - 2] * m[i + 1] - m[i] * m[i - 1]; P += Math.hypot(m[i] - m[i - 2], m[i + 1] - m[i - 1]); }
+            A = Math.abs(A) / 2;
+            if (P < 3 || A <= 0 || 2 * A / P > 0.6 || 2 * A / P < 0.04) return;
+            const nome = "Pintado · " + hc.c;
+            let idx = indice.get(nome);
+            if (idx === undefined) { idx = lido.camadas.length + camadasExtra.length; indice.set(nome, idx); camadasExtra.push({ nome, linhas: 0, pintada: true }); }
+            const pedacos = R ? cortarPolilinha(m, R).map(q => q.map((v, i) => r3(v - (i % 2 ? R.y0 : R.x0)))) : [m.map(r3)];
+            pedacos.forEach(q => {
+                let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+                for (let i = 0; i < q.length; i += 2) { x0 = Math.min(x0, q[i]); x1 = Math.max(x1, q[i]); y0 = Math.min(y0, q[i + 1]); y1 = Math.max(y1, q[i + 1]); }
+                if (q.length >= 4) prep.push({ c: idx, m: q, ext: Math.max(x1 - x0, y1 - y0), parede: true });
+            });
+            paredesPintadas++;
+        });
         let descartados = 0;
         for (let tentativa = 0; tentativa < 8; tentativa++) {
             linhas = []; total = 0; descartados = 0;
@@ -577,25 +707,53 @@
         }
         linhas = linhas.map(l => ({ c: l.c, p: l.p }));
         const usadas = new Set(linhas.map(l => l.c));
-        const camadas = lido.camadas.map((c, i) => ({
+        const camadas = lido.camadas.concat(camadasExtra).map((c, i) => ({
             nome: c.nome, linhas: linhas.filter(l => l.c === i).length, visivel: true,
-            uso: /parede|wall|alvenaria|muro/i.test(c.nome) ? "paredes" : /text|cota|dim|hatch|hach|anota/i.test(c.nome) ? "oculta" : "fundo"
+            // 0.31: "dim" só no começo de uma palavra (TRIDIMENSIONAL não é cota); contorno de hachura nunca fica oculto
+            uso: /parede|wall|alvenaria|muro/i.test(c.nome) ? "paredes" : !c.pintada && /text|cota|(^|[^a-z])dim|hatch|hach|anota/i.test(c.nome) ? "oculta" : "fundo"
         }));
+        // 0.31: textos (para dar nome aos objetos) e arcos de porta (folha de 40 cm a 1,6 m), em metros
+        const noRecorte = (x, y) => !R || (x >= R.x0 && x <= R.x1 && y >= R.y0 && y <= R.y1);
+        const mx = x => (x - L.x0) * fator - (R ? R.x0 : 0), my = y => (y - L.y0) * fator - (R ? R.y0 : 0);
+        const textos = [];
+        (lido.textos || []).forEach(t => {
+            const x = (t.x - L.x0) * fator, y = (t.y - L.y0) * fator;
+            if (!noRecorte(x, y) || textos.length >= 8000) return;
+            textos.push({ t: t.t, c: indice.get(t.c) ?? 0, x: r3(mx(t.x)), y: r3(my(t.y)), h: r3(Math.max(0.01, t.h * fator)), r: Math.round(((t.r % 360) + 360) % 360 * 10) / 10 });
+        });
+        const arcos = [];
+        (lido.arcos || []).forEach(a => {
+            const raio = Math.hypot(a.x0 - a.x, a.y0 - a.y) * fator;
+            if (raio < 0.4 || raio > 1.6 || arcos.length >= 3000) return;
+            const x = (a.x - L.x0) * fator, y = (a.y - L.y0) * fator;
+            if (!noRecorte(x, y)) return;
+            arcos.push({ c: indice.get(a.c) ?? 0, x: r3(mx(a.x)), y: r3(my(a.y)), x0: r3(mx(a.x0)), y0: r3(my(a.y0)), x1: r3(mx(a.x1)), y1: r3(my(a.y1)) });
+        });
         // 0.25: objetos (blocos e formas) em metros, no mesmo canto (0, 0) do desenho
         let objetos = (lido.objetos || []).map(o => ({ f: o.f, b: o.b || "", c: o.c, x: r3((o.x - L.x0) * fator), y: r3((o.y - L.y0) * fator),
-            w: r3(o.w * fator), h: r3(o.h * fator), r: Math.round(((o.r % 360) + 360) % 360 * 100) / 100 })).filter(o => o.w > 0.02 || o.h > 0.02);
+            w: r3(o.w * fator), h: r3(o.h * fator), r: Math.round(((o.r % 360) + 360) % 360 * 100) / 100, ...(o.k ? { k: o.k } : {}) })).filter(o => o.w > 0.02 || o.h > 0.02);
+        // 0.30: o "k" de cada bloco e, de blocos grandes (6 m ou mais), o que está dentro (com "pai")
+        const grandes = new Map((lido.objetos || []).filter(o => o.k && Math.max(o.w, o.h) * fator >= BLOCO_GRANDE).map(o => [o.k, o]));
+        (lido.filhos || []).forEach(o => {
+            const pai = grandes.get(o.pai);
+            if (!pai) return;
+            // o contorno do próprio bloco (do tamanho dele) não é coisa de dentro
+            if (Math.max(o.w, o.h) >= 0.9 * Math.max(pai.w, pai.h) && Math.min(o.w, o.h) >= 0.9 * Math.min(pai.w, pai.h)) return;
+            const f = { f: o.f, b: o.b || "", c: o.c, x: r3((o.x - L.x0) * fator), y: r3((o.y - L.y0) * fator), w: r3(o.w * fator), h: r3(o.h * fator), r: Math.round(((o.r % 360) + 360) % 360 * 100) / 100, pai: o.pai };
+            if (f.w > 0.02 || f.h > 0.02) objetos.push(f);
+        });
         if (R) objetos = objetos.filter(o => o.x >= R.x0 && o.x <= R.x1 && o.y >= R.y0 && o.y <= R.y1).map(o => Object.assign(o, { x: r3(o.x - R.x0), y: r3(o.y - R.y0) }));
         const largTotal = r3((L.x1 - L.x0) * fator), altTotal = r3((L.y1 - L.y0) * fator);
         // 0.28: no máximo 6000 objetos (a planta guarda tudo); ficam os blocos e as formas maiores
         let objetosCortados = 0;
         if (objetos.length > 6000) {
-            objetos.sort((a, b) => ((b.f === "BLOCO") - (a.f === "BLOCO")) || (b.w * b.h - a.w * a.h));
+            objetos.sort((a, b) => ((a.pai ? 1 : 0) - (b.pai ? 1 : 0)) || ((b.f === "BLOCO") - (a.f === "BLOCO")) || (b.w * b.h - a.w * a.h));
             objetosCortados = objetos.length - 6000;
             objetos = objetos.slice(0, 6000);
         }
         return {
             nome: String(nomeArquivo).slice(0, 80), unidade: lido.unidade, fator,
-            camadas, linhas, objetos,
+            camadas, linhas, objetos, textos, arcos,
             x: 0, y: 0, rotacao: 0, escala: 1, opacidade: 0.55,
             largura: R ? r3(R.x1 - R.x0) : largTotal, altura: R ? r3(R.y1 - R.y0) : altTotal,
             recorte: R ? { x0: r3(R.x0), y0: r3(R.y0), largura: r3(R.x1 - R.x0), altura: r3(R.y1 - R.y0), original: { largura: largTotal, altura: altTotal } } : null,
@@ -603,6 +761,7 @@
             avisos: lido.avisos.concat(tol > 0.01 ? [`Desenho muito detalhado: simplificado com tolerância de ${Math.round(tol * 100)} cm.`] : [],
                 descartados ? [`${descartados} detalhes pequenos (menores que ${Math.round(tol * 200)} cm) foram descartados.`] : [],
                 objetosCortados ? [`${objetosCortados} formas pequenas ficaram fora da interpretação 3D (limite de 6000 objetos).`] : [],
+                paredesPintadas ? [`${paredesPintadas} paredes pintadas (hachura) viraram contorno nas camadas "Pintado · ...": use Achar paredes.`] : [],
                 cortados ? [`O desenho é enorme: ficaram os ${linhas.length} maiores elementos (${cortados} menores foram descartados). As camadas de parede são mantidas primeiro.`] : []),
             camadasVazias: lido.camadas.filter((c, i) => !usadas.has(i)).length
         };
@@ -722,12 +881,15 @@
             pontos += q.length / 2;
         }));
         const objetos = (d.objetos || []).filter(o => o.x >= x0 && o.x <= x1 && o.y >= y0 && o.y <= y1).map(o => Object.assign({}, o, { x: r3(o.x - x0), y: r3(o.y - y0) }));
+        const dentro = o => o.x >= x0 && o.x <= x1 && o.y >= y0 && o.y <= y1;
+        const textos = (d.textos || []).filter(dentro).map(t => Object.assign({}, t, { x: r3(t.x - x0), y: r3(t.y - y0) }));
+        const arcos = (d.arcos || []).filter(dentro).map(a => Object.assign({}, a, { x: r3(a.x - x0), y: r3(a.y - y0), x0: r3(a.x0 - x0), y0: r3(a.y0 - y0), x1: r3(a.x1 - x0), y1: r3(a.y1 - y0) }));
         const usadas = new Map();
         linhas.forEach(l => usadas.set(l.c, (usadas.get(l.c) || 0) + 1));
         const pos = paraPlanta(d, x0, y0);
         const antes = d.recorte || null;
         return Object.assign({}, d, {
-            linhas, objetos, pontos,
+            linhas, objetos, pontos, textos, arcos,
             camadas: (d.camadas || []).map((c, i) => Object.assign({}, c, { linhas: usadas.get(i) || 0 })),
             largura: r3(x1 - x0), altura: r3(y1 - y0),
             x: r3(pos.x), y: r3(pos.y),
@@ -886,7 +1048,7 @@
         return lista;
     }
 
-    const Dxf = { ler, lerArquivo, paraDesenho, simplificarPts, ilhas, sugerirRecorte, caixaDasIlhas, recortar, registrar, diferencas, paraPlanta, daPlanta, alinharDoisPontos, verticeMaisPerto, paredesNaPlanta, UNIDADES, LIMITE_PONTOS, LIMITE_ENTIDADES, LIMITE_BYTES };
+    const Dxf = { BLOCO_GRANDE, ler, lerArquivo, paraDesenho, simplificarPts, ilhas, sugerirRecorte, caixaDasIlhas, recortar, registrar, diferencas, paraPlanta, daPlanta, alinharDoisPontos, verticeMaisPerto, paredesNaPlanta, UNIDADES, LIMITE_PONTOS, LIMITE_ENTIDADES, LIMITE_BYTES };
     if (typeof module !== "undefined" && module.exports) module.exports = Dxf;
     else raiz.Dxf = Dxf;
 })(typeof window !== "undefined" ? window : globalThis);

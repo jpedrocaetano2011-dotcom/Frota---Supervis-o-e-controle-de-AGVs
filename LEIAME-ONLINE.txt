@@ -1,4 +1,4 @@
-ECITON 0.29 — VERSÃO ONLINE (Vercel + Supabase + EMQX na nuvem)
+ECITON 0.31 — VERSÃO ONLINE (Vercel + Supabase + EMQX na nuvem)
 =================================================================
 
 O site inteiro (abra o index.html). O broker é o EMQX na nuvem e o login e os
@@ -6,6 +6,17 @@ dados são do Supabase: o modo de produção normal.
 
 O QUE HÁ DE NOVO
 ----------------
+- 0.31 (planta): o DXF de qualquer projetista: nomes pelo texto do
+  desenho, portas pelo arco, paredes pintadas (hachura) e de uma linha só,
+  padrão de camadas por projetista, contorno exato (L, T, U) e diferenças
+  com a fábrica (onde os Atta param por obstáculo e a planta não tem nada).
+  Importe o DXF de novo (Atualizar › nova revisão) para ler textos e
+  arcos. Só o site muda. Veja LEIAME-0.31.md.
+- 0.30 (planta): painel do DXF › "Cobertura 3D": no 2D, o que já virou
+  objeto 3D fica preenchido e o traço que falta sai em laranja; cada
+  pendência vira objeto num clique (ou "é só desenho"); "Achar paredes no
+  desenho" acha as paredes pelas linhas duplas; o Interpretar abre blocos
+  grandes (estoque, mezanino). Só o site muda. Veja LEIAME-0.30.md.
 - 0.29 (planta): "Atualizar (nova revisão)" troca o DXF pelo novo sem
   perder pontos, fitas, tags e objetos (encaixa sozinho e mostra o que
   entrou e saiu); andares e áreas em abas, cada um com o seu desenho,

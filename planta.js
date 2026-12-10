@@ -468,7 +468,9 @@
         const n = (v, padrao) => Number.isFinite(Number(v)) ? Number(v) : padrao;
         const camadas = d.camadas.slice(0, 500).map(c => ({
             nome: String(c.nome || "0").slice(0, 80), linhas: Math.max(0, n(c.linhas, 0) | 0), visivel: c.visivel !== false,
-            uso: ["fundo", "paredes", "oculta"].includes(c.uso) ? c.uso : "fundo"
+            uso: ["fundo", "paredes", "oculta"].includes(c.uso) ? c.uso : "fundo",
+            // 0.30: conferida como "só desenho" (true) ou "tem objeto" (false); sem o campo = pelo nome
+            ...(typeof c.semObjeto === "boolean" ? { semObjeto: c.semObjeto } : {})
         }));
         const linhas = d.linhas.filter(l => l && Array.isArray(l.p) && l.p.length >= 4 && l.p.length % 2 === 0 && Number.isInteger(l.c) && l.c >= 0 && l.c < camadas.length)
             .map(l => ({ c: l.c, p: l.p.map(v => n(v, 0)) }));
@@ -482,7 +484,14 @@
                 original: { largura: n(d.recorte.original?.largura, 0), altura: n(d.recorte.original?.altura, 0) } } : null,
             objetos: (Array.isArray(d.objetos) ? d.objetos : []).slice(0, 6000).filter(o => o && Number.isFinite(Number(o.x)) && Number.isFinite(Number(o.y)))
                 .map(o => ({ f: ["BLOCO", "RET", "CIRC"].includes(o.f) ? o.f : "RET", b: String(o.b || "").slice(0, 60), c: String(o.c || "").slice(0, 80),
-                    x: n(o.x, 0), y: n(o.y, 0), w: Math.max(0, n(o.w, 0)), h: Math.max(0, n(o.h, 0)), r: n(o.r, 0) }))
+                    x: n(o.x, 0), y: n(o.y, 0), w: Math.max(0, n(o.w, 0)), h: Math.max(0, n(o.h, 0)), r: n(o.r, 0),
+                    ...(Number.isInteger(o.k) && o.k > 0 ? { k: o.k } : {}), ...(Number.isInteger(o.pai) && o.pai > 0 ? { pai: o.pai } : {}) })),
+            ...(typeof d.padrao === "string" && d.padrao ? { padrao: d.padrao.slice(0, 60) } : {}),   // 0.31: padrão de camadas aplicado
+            // 0.31: textos do desenho (nome de máquina, sala) e arcos de porta
+            ...(Array.isArray(d.textos) && d.textos.length ? { textos: d.textos.filter(t => t && typeof t.t === "string" && t.t.trim()).slice(0, 8000).map(t => ({ t: String(t.t).slice(0, 120), c: Math.max(0, Math.round(n(t.c, 0))), x: n(t.x, 0), y: n(t.y, 0), h: Math.max(0.01, n(t.h, 0.25)), r: n(t.r, 0) })) } : {}),
+            ...(Array.isArray(d.arcos) && d.arcos.length ? { arcos: d.arcos.slice(0, 3000).map(a => ({ c: Math.max(0, Math.round(n(a.c, 0))), x: n(a.x, 0), y: n(a.y, 0), x0: n(a.x0, 0), y0: n(a.y0, 0), x1: n(a.x1, 0), y1: n(a.y1, 0) })) } : {}),
+            // 0.30: pendências de cobertura conferidas como "só desenho" (chave da mancha)
+            ...(Array.isArray(d.ignorar) && d.ignorar.length ? { ignorar: [...new Set(d.ignorar.map(String).filter(k => k.length <= 120))].slice(0, 3000) } : {})
         };
     }
 
@@ -940,6 +949,7 @@
             normalizarIoObjeto(o);
             if (TEM_HORARIO.includes(o.tipo) && o.horario) o.horario = normalizarHorario(o.horario); else delete o.horario;
             if (o.origemDxf) o.origemDxf = String(o.origemDxf).slice(0, 120); else delete o.origemDxf;   // 0.25: gerado pelo Interpretar em 3D
+            if (["parede", "porta", "linha"].includes(o.origemGeo)) o.origemGeo = String(o.origemGeo); else delete o.origemGeo;   // 0.30/0.31: achado pela geometria do DXF
             if (!o.horario) delete o.horario;
         });
         p.dispositivos = (Array.isArray(p.dispositivos) ? p.dispositivos : []).map(normalizarDispositivo).filter(Boolean)
@@ -1059,9 +1069,12 @@
         p.desenho = normalizarDesenho(p.desenho);
         if (p.perfilInterpretacao && typeof p.perfilInterpretacao === "object") {
             const perfil = {};
-            Object.entries(p.perfilInterpretacao).slice(0, 400).forEach(([k, v]) => { if (typeof v === "string" && (TIPOS_LAYOUT[v] || v === "IGNORAR" || v === "AUTO")) perfil[String(k).slice(0, 120)] = v; });
+            Object.entries(p.perfilInterpretacao).slice(0, 400).forEach(([k, v]) => { if (typeof v === "string" && (TIPOS_LAYOUT[v] || v === "IGNORAR" || v === "AUTO" || v === "ABRIR")) perfil[String(k).slice(0, 120)] = v; });
             p.perfilInterpretacao = perfil;
         } else delete p.perfilInterpretacao;
+        // 0.31: diferenças com a fábrica conferidas (parada por obstáculo que não é coisa fixa)
+        if (Array.isArray(p.ignorarDiferencas) && p.ignorarDiferencas.length) p.ignorarDiferencas = [...new Set(p.ignorarDiferencas.map(String).filter(k => k.length <= 60))].slice(0, 2000);
+        else delete p.ignorarDiferencas;
         // 0.25: escala confirmada (quem, quando, como); sem ela o editor avisa ao publicar
         p.escala = p.escala && p.escala.confirmada ? { confirmada: true, por: String(p.escala.por || "").slice(0, 80), em: String(p.escala.em || ""),
             metodo: String(p.escala.metodo || "manual").slice(0, 12), nota: String(p.escala.nota || "").slice(0, 160) } : null;

@@ -2863,3 +2863,23 @@ body.ambiente-planta #toasts, body.ambiente-planta .toasts { z-index: 1001; }
 .revisao-resumo b { display: block; font: 700 18px/1.2 "IBM Plex Mono", monospace; }
 .revisao-resumo .mais b { color: var(--green); }
 .revisao-resumo .menos b { color: var(--red); }
+
+/* 0.30: cobertura 3D do desenho (editor da planta) */
+.cobertura-bloco { margin: 4px 0 10px; }
+.cobertura-bloco.ativo { border: 1px solid var(--border); border-radius: 10px; padding: 10px; background: var(--card); }
+.cobertura-cabeca { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
+.cobertura-barra { display: flex; height: 8px; border-radius: 4px; overflow: hidden; background: var(--border); margin: 4px 0 8px; }
+.cobertura-barra span { display: block; height: 100%; }
+.cobertura-barra .em3d { background: var(--green); }
+.cobertura-barra .so { background: var(--muted); opacity: .55; }
+.cobertura-barra .falta { background: var(--amber); }
+.cobertura-falta { color: var(--amber); font-weight: 600; }
+.cobertura-camadas { display: grid; gap: 6px; margin-top: 6px; max-height: 360px; overflow: auto; }
+.cobertura-camada { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; padding: 6px 0; border-top: 1px solid var(--border); }
+.cobertura-camada > div:first-child { min-width: 0; display: grid; }
+.cobertura-camada b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 220px; }
+.cobertura-camada-acoes { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+.cobertura-camada-acoes select { max-width: 140px; min-height: 30px; font-size: 12px; }
+.cobertura-detalhes { margin-top: 8px; }
+.cobertura-detalhes summary { cursor: pointer; color: var(--muted); font-size: 12.5px; }
+.cobertura-previa .editor-linha { margin-top: 6px; }
