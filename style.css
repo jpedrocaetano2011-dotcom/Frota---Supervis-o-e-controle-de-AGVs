@@ -1051,7 +1051,7 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); width
 .editor-problema .btn { margin-left: auto; }
 .editor-rfids { display: flex; flex-direction: column; gap: 6px; }
 .editor-orientacao { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; }
-.editor-orientacao .btn { min-height: 36px; padding: 0; }
+.editor-orientacao .btn { min-height: 36px; padding: 0; min-width: 0; }
 .editor-orientacao.compacto .btn { min-height: 32px; font-size: 12px; }
 .editor-acessos { display: flex; flex-direction: column; gap: 6px; }
 .editor-acesso { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 10px; border-radius: 8px; background: var(--soft); font-size: 13px; }
@@ -2828,3 +2828,38 @@ body.ambiente-planta #controlePlanta .editor-rodape { padding: 6px 12px; }
 /* no ambiente, caixas de diálogo e avisos ficam por cima do editor em tela cheia */
 body.ambiente-planta .modal-overlay { z-index: 1000; }
 body.ambiente-planta #toasts, body.ambiente-planta .toasts { z-index: 1001; }
+
+/* 0.28: área do desenho (recorte do DXF) */
+.escala-passo-area { display: flex; flex-direction: column; gap: 6px; }
+.area-dxf { display: flex; flex-direction: column; gap: 6px; }
+.area-dxf-tela { width: 100%; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; background: var(--mapa-papel); line-height: 0; }
+.area-dxf-tela canvas { display: block; max-width: 100%; touch-action: none; cursor: crosshair; }
+.area-dxf-linha { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; }
+.area-dxf-resumo { font-size: 13px; color: var(--text); min-width: 0; }
+.area-dxf-acoes { display: flex; gap: 6px; }
+.area-dxf-modal { max-width: 720px; width: calc(100vw - 32px); }
+.area-dxf-nota { margin: 10px 0 0; font-size: 12.5px; }
+.area-dxf-telas { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.area-dxf-telas .area-dxf-tela { margin: 0; position: relative; }
+.area-dxf-tela figcaption { position: absolute; left: 8px; top: 6px; font-size: 11px; line-height: 1.4; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); background: var(--mapa-papel); padding: 1px 5px; border-radius: 4px; pointer-events: none; }
+@media (max-width: 620px) { .area-dxf-telas { grid-template-columns: 1fr; } }
+
+/* 0.29: ambientes (andares) — abas no canto do mapa */
+.mapa-ambientes { position: absolute; top: 10px; left: 10px; z-index: 4; display: inline-flex; flex-wrap: wrap; gap: 2px; padding: 2px; border-radius: 9px;
+    background: var(--card); border: 1px solid var(--border); box-shadow: 0 2px 8px rgba(0,0,0,.08); max-width: calc(100% - 200px); }
+.mapa-ambientes[hidden] { display: none; }
+.mapa-ambientes button { font: 600 12px/1 "IBM Plex Sans", system-ui, sans-serif; padding: 6px 10px; border: 0; border-radius: 7px; background: transparent; color: var(--muted); cursor: pointer; display: inline-flex; gap: 6px; align-items: center; }
+.mapa-ambientes button.ativo { background: var(--text); color: var(--card); }
+.mapa-ambientes-n { font: 600 10.5px/1 "IBM Plex Mono", monospace; padding: 2px 5px; border-radius: 6px; background: var(--green-soft); color: var(--green); }
+.mapa-ambientes button.ativo .mapa-ambientes-n { background: var(--green); color: #fff; }
+@media (max-width: 620px) { .mapa-ambientes { left: 10px !important; max-width: calc(100% - 20px); top: 52px; } }
+/* painel do editor: ambiente e elevador */
+.editor-ambientes { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.editor-ambiente-chip { font: 600 12px/1 "IBM Plex Sans", system-ui, sans-serif; padding: 6px 10px; border-radius: 7px; border: 1px solid var(--border); background: var(--card); color: var(--text); cursor: pointer; }
+.editor-ambiente-chip.ativo { background: var(--text); color: var(--card); border-color: var(--text); }
+/* revisão do desenho */
+.revisao-resumo { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 8px; }
+.revisao-resumo div { border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; }
+.revisao-resumo b { display: block; font: 700 18px/1.2 "IBM Plex Mono", monospace; }
+.revisao-resumo .mais b { color: var(--green); }
+.revisao-resumo .menos b { color: var(--red); }

@@ -75,8 +75,13 @@
     // (a troca lateral anda sem a protecao dos sensores de distancia).
     const DISTANCIA_SUGESTAO_LATERAL = 1.0;
 
-    const TIPOS_NO = ["ESTACAO", "REFERENCIA", "ESPERA", "BERCO"];
-    const TIPOS_SEGMENTO = ["LINHA", "LATERAL", "CURVA"];
+    const TIPOS_NO = ["ESTACAO", "REFERENCIA", "ESPERA", "BERCO", "ELEVADOR"];
+    // 0.29: ELEVADOR liga a parada de um elevador num ambiente à parada dele em outro (não tem fita)
+    const TIPOS_SEGMENTO = ["LINHA", "LATERAL", "CURVA", "ELEVADOR"];
+    // 0.29: ambientes (andares ou áreas), cada um com o seu desenho, tags e pontos
+    const AMB_PADRAO = Object.freeze({ id: "T", nome: "Térreo", tipo: "andar", cota: 0, x: 0, y: 0 });
+    const TIPOS_AMBIENTE = { andar: "Andar", area: "Área (ao lado)" };
+    const ELEVADOR_PADRAO = { esperaS: 15, viagemS: 5, entPorta: 1, pulsoMs: 600 };
     const GUIAS = { OPTICA: "Fita óptica", MAGNETICA: "Fita magnética", VIRTUAL: "Sem fita (LiDAR)" };
     // O que cada estação troca e qual módulo faz isso
     const CARGAS = {
@@ -232,7 +237,7 @@
     function comprimentoSegmento(planta, segmento) {
         const a = noPorId(planta, segmento.a);
         const b = noPorId(planta, segmento.b);
-        if (!a || !b) return 0;
+        if (!a || !b || segmento.tipo === "ELEVADOR") return 0;
         if (segmento.tipo === "CURVA") {
             const g = geometriaCurva(planta, segmento);
             return g ? g.comprimento : 0;
@@ -263,20 +268,103 @@
     }
 
     function prefixoNo(tipo) {
-        return tipo === "ESTACAO" ? "E" : tipo === "ESPERA" ? "W" : tipo === "BERCO" ? "B" : "R";
+        return tipo === "ESTACAO" ? "E" : tipo === "ESPERA" ? "W" : tipo === "BERCO" ? "B" : tipo === "ELEVADOR" ? "L" : "R";
     }
 
     function tipoSegmento(segmento) {
-        return segmento && (segmento.tipo === "LATERAL" || segmento.tipo === "CURVA") ? segmento.tipo : "LINHA";
+        return segmento && (segmento.tipo === "LATERAL" || segmento.tipo === "CURVA" || segmento.tipo === "ELEVADOR") ? segmento.tipo : "LINHA";
     }
 
     // Segmento com fita no chão (ou caminho virtual, para o -L): linha reta ou curva
     function temFita(segmento) {
-        return tipoSegmento(segmento) !== "LATERAL";
+        const t = tipoSegmento(segmento);
+        return t !== "LATERAL" && t !== "ELEVADOR";
+    }
+
+    /* ---------- ambientes e elevadores (0.29) ----------
+       planta.ambientes = [{ id, nome, tipo: "andar"|"area", cota, x, y, ... }]
+       O primeiro é o principal: o desenho, o fundo, o tamanho e o galpão 3D dele
+       continuam em planta.desenho, planta.fundo... (plantas antigas nem mudam).
+       Os outros guardam os seus em si mesmos (dimensoes, desenho, fundo, galpao3d).
+       Ponto e objeto de outro ambiente têm "amb"; sem "amb" = o principal.
+       planta.elevadores = [{ id, nome, dispositivo, entPorta, esperaS, viagemS, pulsoMs }]
+       Parada: ponto ELEVADOR (dentro da cabine) com "elevador", "porta" (para onde o
+       Atta fica virado ao entrar, em graus) e "rele" (o relé do Eciton I/O que chama
+       a cabine para este ambiente). Os trechos ELEVADOR entre as paradas são automáticos. */
+    function ambientes(planta) {
+        return planta && Array.isArray(planta.ambientes) && planta.ambientes.length ? planta.ambientes : [AMB_PADRAO];
+    }
+    function ambientePrincipal(planta) { return ambientes(planta)[0].id; }
+    function multiAmbiente(planta) { return Boolean(planta && Array.isArray(planta.ambientes) && planta.ambientes.length > 1); }
+    function ambientePorId(planta, id) { return ambientes(planta).find(a => a.id === id) || null; }
+    function ambienteDe(planta, elemento) {
+        const id = elemento && elemento.amb;
+        return id && ambientePorId(planta, id) ? id : ambientePrincipal(planta);
+    }
+    // Onde ficam o desenho, o fundo, o tamanho e o galpão 3D de um ambiente
+    function dadosAmbiente(planta, id) {
+        if (!id || id === ambientePrincipal(planta)) return planta;
+        return ambientePorId(planta, id) || planta;
+    }
+    // A planta vista de um ambiente só (para o mapa 2D e a validação geométrica).
+    // Os pontos e objetos são os mesmos (não é cópia): mexer neles mexe na planta.
+    function vistaAmbiente(planta, id) {
+        if (!multiAmbiente(planta)) return planta;
+        const principal = ambientePrincipal(planta);
+        if (!ambientePorId(planta, id)) id = principal;
+        const dados = dadosAmbiente(planta, id);
+        const deste = el => (el.amb || principal) === id;
+        const nos = planta.nos.filter(deste);
+        const ids = new Set(nos.map(n => n.id));
+        return Object.assign({}, planta, {
+            dimensoes: dados.dimensoes || planta.dimensoes, desenho: dados.desenho || null, fundo: dados.fundo || null, galpao3d: dados.galpao3d || null,
+            nos, layout: planta.layout.filter(deste),
+            segmentos: planta.segmentos.filter(s => tipoSegmento(s) !== "ELEVADOR" && ids.has(s.a) && ids.has(s.b)),
+            ambienteAtual: id
+        });
+    }
+    function elevadorPorId(planta, id) { return (planta.elevadores || []).find(e => e.id === id) || null; }
+    function paradasDoElevador(planta, id) {
+        const ordem = new Map(ambientes(planta).map((a, i) => [a.id, i]));
+        const cota = n => Number(ambientePorId(planta, ambienteDe(planta, n))?.cota) || 0;
+        return planta.nos.filter(n => n.tipo === "ELEVADOR" && n.elevador === id)
+            .sort((a, b) => cota(a) - cota(b) || ordem.get(ambienteDe(planta, a)) - ordem.get(ambienteDe(planta, b)));
+    }
+    // Zona de tráfego de uma parada (o Eciton I/O do elevador segura enquanto a cabine não está ali)
+    function zonaElevador(elevadorId, ambId) { return ("E" + elevadorId + ambId).slice(0, 9); }
+    // Quanto custa (s) ir de uma parada à outra: espera a cabine + viagem por andar
+    function tempoElevador(planta, de, para) {
+        const e = elevadorPorId(planta, de.elevador) || ELEVADOR_PADRAO;
+        const paradas = paradasDoElevador(planta, de.elevador);
+        const niveis = Math.max(1, Math.abs(paradas.indexOf(para) - paradas.indexOf(de)));
+        return (Number(e.esperaS) || ELEVADOR_PADRAO.esperaS) + (Number(e.viagemS) || ELEVADOR_PADRAO.viagemS) * niveis;
+    }
+    // Trechos ELEVADOR: um entre cada par de paradas do mesmo elevador (em ambientes diferentes)
+    function sincronizarElevadores(planta) {
+        const paradas = planta.nos.filter(n => n.tipo === "ELEVADOR" && n.elevador);
+        const chave = (a, b) => a < b ? a + "|" + b : b + "|" + a;
+        const queremos = new Set();
+        paradas.forEach((a, i) => paradas.slice(i + 1).forEach(b => {
+            if (a.elevador === b.elevador && ambienteDe(planta, a) !== ambienteDe(planta, b)) queremos.add(chave(a.id, b.id));
+        }));
+        const temos = new Set();
+        planta.segmentos = planta.segmentos.filter(s => {
+            if (s.tipo !== "ELEVADOR") return true;
+            const k = chave(s.a, s.b);
+            if (!queremos.has(k) || temos.has(k)) return false;
+            temos.add(k);
+            return true;
+        });
+        queremos.forEach(k => {
+            if (temos.has(k)) return;
+            const [a, b] = k.split("|");
+            planta.segmentos.push({ id: proximoId(planta.segmentos, "V"), tipo: "ELEVADOR", a, b, sentido: "DUPLO", velocidadeMaxima: 0, barreira: 0, tags: [] });
+        });
+        return planta;
     }
 
     function guiaSegmento(planta, segmento) {
-        if (tipoSegmento(segmento) === "LATERAL") return null;
+        if (tipoSegmento(segmento) === "LATERAL" || tipoSegmento(segmento) === "ELEVADOR") return null;
         return GUIAS[segmento.guia] ? segmento.guia : (GUIAS[planta.guiaPadrao] ? planta.guiaPadrao : "OPTICA");
     }
 
@@ -389,8 +477,10 @@
             nome: String(d.nome || "desenho.dxf").slice(0, 80), unidade: String(d.unidade || ""), fator: n(d.fator, 1),
             camadas, linhas, x: n(d.x, 0), y: n(d.y, 0), rotacao: n(d.rotacao, 0), escala: Math.max(1e-4, n(d.escala, 1)),
             opacidade: Math.max(0.05, Math.min(1, n(d.opacidade, 0.55))), largura: n(d.largura, 0), altura: n(d.altura, 0),
-            // 0.25: blocos e formas do DXF (para interpretar a planta em 3D); no máximo 3000
-            objetos: (Array.isArray(d.objetos) ? d.objetos : []).slice(0, 3000).filter(o => o && Number.isFinite(Number(o.x)) && Number.isFinite(Number(o.y)))
+            // 0.25: blocos e formas do DXF (para interpretar a planta em 3D); 0.28: até 6000 (o importador já manda os mais importantes primeiro)
+            recorte: d.recorte && typeof d.recorte === "object" ? { x0: n(d.recorte.x0, 0), y0: n(d.recorte.y0, 0), largura: n(d.recorte.largura, 0), altura: n(d.recorte.altura, 0),
+                original: { largura: n(d.recorte.original?.largura, 0), altura: n(d.recorte.original?.altura, 0) } } : null,
+            objetos: (Array.isArray(d.objetos) ? d.objetos : []).slice(0, 6000).filter(o => o && Number.isFinite(Number(o.x)) && Number.isFinite(Number(o.y)))
                 .map(o => ({ f: ["BLOCO", "RET", "CIRC"].includes(o.f) ? o.f : "RET", b: String(o.b || "").slice(0, 60), c: String(o.c || "").slice(0, 80),
                     x: n(o.x, 0), y: n(o.y, 0), w: Math.max(0, n(o.w, 0)), h: Math.max(0, n(o.h, 0)), r: n(o.r, 0) }))
         };
@@ -722,6 +812,14 @@
         });
         const cfg = { rev: Number(planta.revisao) || 0, portas, cruzamentos };
         if (d.alarme) cfg.alarme = { entrada: d.alarme.entrada, nf: d.alarme.nf };
+        // 0.29: elevador: um relé por parada (chama/manda a cabine) e a entrada "porta aberta"
+        const elevadores = (planta.elevadores || []).filter(e => e.dispositivo === dispositivoId).map(e => {
+            const paradas = paradasDoElevador(planta, e.id);
+            return { id: e.id, nome: e.nome, porta: e.entPorta, pulso: e.pulsoMs,
+                abrirMax: Math.round(Math.min(600, 2 * e.esperaS + e.viagemS * Math.max(1, paradas.length - 1) + 30)),
+                paradas: paradas.map(n => ({ zona: zonaElevador(e.id, ambienteDe(planta, n)), rele: n.rele || 0, ponto: n.id })) };
+        }).filter(e => e.paradas.length >= 2);
+        if (elevadores.length) cfg.elevadores = elevadores;
         return cfg;
     }
 
@@ -770,10 +868,18 @@
                 marcar(o.io.dispositivo, "entradas", o.io.botao, nome + " (botão)", o.id);
             }
         });
+        // 0.29: elevadores
+        (planta.elevadores || []).forEach(e => {
+            if (!e.dispositivo) return;
+            if (!disp.some(d => d.id === e.dispositivo)) { erros.push({ alvo: null, msg: `${e.nome}: o módulo ${e.dispositivo} não existe (crie em Dispositivos da planta).` }); return; }
+            const u = uso(e.dispositivo);
+            marcar(e.dispositivo, "entradas", e.entPorta, `${e.nome} (porta aberta)`, null);
+            paradasDoElevador(planta, e.id).forEach(n => { u.zonas++; marcar(e.dispositivo, "reles", n.rele, `${e.nome} (parada ${n.id})`, n.id); });
+        });
         disp.forEach(d => {
             const u = usados.get(d.id);
             if (!u || (!u.zonas && !d.alarme)) avisos.push({ alvo: null, msg: `Módulo ${d.id}${d.nome ? " (" + d.nome + ")" : ""} sem nada ligado.` });
-            if (u && u.zonas > IO.maxZonas) erros.push({ alvo: null, msg: `Módulo ${d.id}: no máximo ${IO.maxZonas} portas e cruzamentos.` });
+            if (u && u.zonas > IO.maxZonas) erros.push({ alvo: null, msg: `Módulo ${d.id}: no máximo ${IO.maxZonas} portas, cruzamentos e paradas de elevador.` });
             const portas = objetosIo(planta, d.id).filter(o => TIPOS_LAYOUT[o.tipo].regra === "PORTA").length;
             if (portas > 4 || objetosIo(planta, d.id).length - portas > 4) erros.push({ alvo: null, msg: `Módulo ${d.id}: no máximo 4 portas e 4 cruzamentos.` });
         });
@@ -885,6 +991,12 @@
                 no.orientacaoChegada = null;
                 delete no.estacao;
             }
+            // 0.29: parada de elevador
+            if (no.tipo === "ELEVADOR") {
+                no.elevador = String(no.elevador || "").replace(/[^A-Za-z0-9]/g, "").slice(0, 4) || "EL1";
+                no.porta = normalizarAngulo(Number(no.porta) || 0);
+                no.rele = Math.max(0, Math.min(IO.reles, Math.round(Number(no.rele) || 0)));
+            } else { delete no.elevador; delete no.porta; delete no.rele; }
         });
         p.segmentos.forEach(s => {
             s.tipo = TIPOS_SEGMENTO.includes(s.tipo) ? s.tipo : "LINHA";
@@ -901,7 +1013,45 @@
             if (s.tipo === "LATERAL" || !GUIAS[s.guia]) delete s.guia;
             if (Array.isArray(s.modulos)) { s.modulos = s.modulos.map(String).filter(m => /^[GERT]$/.test(m)); if (!s.modulos.length) delete s.modulos; } else delete s.modulos;
             if (s.ramal) s.ramal = true; else delete s.ramal;
+            if (s.tipo === "ELEVADOR") { s.tags = []; s.velocidadeMaxima = 0; s.barreira = 0; s.sentido = "DUPLO"; delete s.guia; delete s.modulos; delete s.ramal; }
         });
+        // 0.29: ambientes (andares / áreas)
+        if (Array.isArray(p.ambientes) && p.ambientes.length) {
+            const vistos = new Set();
+            p.ambientes = p.ambientes.filter(a => a && typeof a === "object").slice(0, 12).map((a, i) => {
+                let id = String(a.id || "").replace(/[^A-Za-z0-9]/g, "").slice(0, 4) || ("A" + (i + 1));
+                for (let k = 2; vistos.has(id); k++) id = (id.slice(0, 3) + k).slice(0, 4);
+                vistos.add(id);
+                const r = { id, nome: String(a.nome || (i ? `Ambiente ${i + 1}` : "Térreo")).slice(0, 40), tipo: a.tipo === "area" ? "area" : "andar",
+                    cota: arred(Number(a.cota) || 0, 2), x: arred(Number(a.x) || 0, 3), y: arred(Number(a.y) || 0, 3) };
+                if (i > 0) {
+                    r.dimensoes = { largura: Math.max(1, Number(a.dimensoes?.largura) || 20), altura: Math.max(1, Number(a.dimensoes?.altura) || 12) };
+                    r.desenho = normalizarDesenho(a.desenho);
+                    r.fundo = a.fundo && a.fundo.imagem ? a.fundo : null;
+                    r.galpao3d = a.galpao3d || null;
+                }
+                return r;
+            });
+            if (!p.ambientes.length) delete p.ambientes;
+        } else delete p.ambientes;
+        const idsAmb = new Set(ambientes(p).map(a => a.id)), principalAmb = ambientePrincipal(p);
+        const acertarAmb = el => { if (el.amb && idsAmb.has(el.amb) && el.amb !== principalAmb) el.amb = String(el.amb); else delete el.amb; };
+        p.nos.forEach(acertarAmb);
+        p.layout.forEach(acertarAmb);
+        // 0.29: elevadores (os das paradas que existem; um elevador novo nasce com o padrão)
+        const elevs = new Map();
+        (Array.isArray(p.elevadores) ? p.elevadores : []).forEach(e => {
+            const id = String(e && e.id || "").replace(/[^A-Za-z0-9]/g, "").slice(0, 4);
+            if (!id || elevs.has(id)) return;
+            elevs.set(id, { id, nome: String(e.nome || "Elevador " + id).slice(0, 40), dispositivo: String(e.dispositivo || "").slice(0, 12),
+                entPorta: Math.max(1, Math.min(IO.entradas, Math.round(Number(e.entPorta) || ELEVADOR_PADRAO.entPorta))),
+                esperaS: Math.max(1, Math.min(600, Number(e.esperaS) || ELEVADOR_PADRAO.esperaS)),
+                viagemS: Math.max(1, Math.min(120, Number(e.viagemS) || ELEVADOR_PADRAO.viagemS)),
+                pulsoMs: Math.max(100, Math.min(5000, Math.round(Number(e.pulsoMs) || ELEVADOR_PADRAO.pulsoMs))) });
+        });
+        p.nos.filter(n => n.tipo === "ELEVADOR").forEach(n => { if (!elevs.has(n.elevador)) elevs.set(n.elevador, Object.assign({ id: n.elevador, nome: "Elevador " + n.elevador, dispositivo: "" }, ELEVADOR_PADRAO)); });
+        if (elevs.size) p.elevadores = [...elevs.values()]; else delete p.elevadores;
+        sincronizarElevadores(p);
         if (!GUIAS[p.guiaPadrao]) delete p.guiaPadrao;
         // 0.16.1: até a 0.15 o protótipo se chamava "atta-g-o"; agora ele é o "atta-e-o"
         // e "atta-g-o" é a família de garras. Planta antiga: a estação que era do
@@ -923,8 +1073,9 @@
             if (o.modelo3d && temModelo(o.modelo3d)) o.ajuste3d = o.ajuste3d === "real" ? "real" : "caber";
             else { delete o.modelo3d; delete o.ajuste3d; }
         });
-        const g = p.galpao3d;
-        p.galpao3d = g && temModelo(g.modelo) ? { modelo: g.modelo, x: Number(g.x) || 0, y: Number(g.y) || 0, rotacao: Number(g.rotacao) || 0, escala: Math.max(0.0001, Number(g.escala) || 1) } : null;
+        const galpao = g => g && temModelo(g.modelo) ? { modelo: g.modelo, x: Number(g.x) || 0, y: Number(g.y) || 0, rotacao: Number(g.rotacao) || 0, escala: Math.max(0.0001, Number(g.escala) || 1) } : null;
+        p.galpao3d = galpao(p.galpao3d);
+        (p.ambientes || []).forEach((a, i) => { if (i > 0) a.galpao3d = galpao(a.galpao3d); });
         if (!(entrada && entrada.modelos016)) {
             (p.estacoes || []).forEach(e => { if (Array.isArray(e.modelos)) e.modelos = [...new Set(e.modelos.map(m => m === "atta-g-o" ? "atta-e-o" : m))]; });
             p.modelos016 = true;
@@ -1066,6 +1217,10 @@
         const erros = [];
         const avisos = [];
         const ids = new Set();
+        // 0.29: cada ambiente com o seu tamanho; a geometria só se compara no mesmo ambiente
+        const multi = multiAmbiente(planta);
+        const ambNo = no => multi ? ambienteDe(planta, no) : null;
+        const dimsDe = no => (multi ? dadosAmbiente(planta, ambNo(no)).dimensoes : null) || planta.dimensoes;
 
         planta.nos.forEach(no => {
             if (!no.id || no.id.length > LIMITES.tamanhoId) {
@@ -1076,8 +1231,9 @@
             }
             if (ids.has(no.id)) erros.push({ alvo: no.id, msg: `Ponto "${no.id}" repetido.` });
             ids.add(no.id);
-            if (no.x < 0 || no.y < 0 || no.x > planta.dimensoes.largura || no.y > planta.dimensoes.altura) {
-                avisos.push({ alvo: no.id, msg: `${no.id} está fora da área da planta.` });
+            const dims = dimsDe(no);
+            if (no.x < 0 || no.y < 0 || no.x > dims.largura || no.y > dims.altura) {
+                avisos.push({ alvo: no.id, msg: `${no.id} está fora da área ${multi ? "do ambiente" : "da planta"}.` });
             }
             if (no.tipo === "ESTACAO" && (no.orientacaoChegada === null || no.orientacaoChegada === undefined)) {
                 erros.push({ alvo: no.id, msg: `Acesso ${no.id} sem orientação de chegada.` });
@@ -1090,7 +1246,8 @@
                 if (ligacoes > 1) avisos.push({ alvo: no.id, msg: `Berço ${no.id} no meio do caminho: AGV parado nele atrapalha os outros. Coloque-o num ramal (uma linha só).` });
             }
             if (!no.rfid) {
-                avisos.push({ alvo: no.id, msg: `${no.id} sem tag RFID: a chegada será só por odometria.` });
+                // a parada do elevador fica dentro da cabine: chega por odometria mesmo
+                if (no.tipo !== "ELEVADOR") avisos.push({ alvo: no.id, msg: `${no.id} sem tag RFID: a chegada será só por odometria.` });
             } else if (!rfidValido(no.rfid)) {
                 erros.push({ alvo: no.id, msg: `${no.id}: tag "${no.rfid}" fora do formato. Use os 10 caracteres hexadecimais que o AGV lê (ex.: 0A0000001C).` });
             }
@@ -1138,6 +1295,9 @@
                 return;
             }
             if (s.a === s.b) erros.push({ alvo: s.id, msg: `Segmento ${s.id} liga o ponto a ele mesmo.` });
+            // 0.29: trecho de elevador não tem geometria (as paradas é que se conferem)
+            if (tipoSegmento(s) === "ELEVADOR") return;
+            if (multi && ambNo(a) !== ambNo(b)) { erros.push({ alvo: s.id, msg: `Segmento ${s.id} liga pontos de ambientes diferentes: entre andares, só pelo elevador.` }); return; }
             const par = [s.a, s.b].sort().join("|");
             if (pares.has(par)) {
                 const outro = pares.get(par);
@@ -1206,6 +1366,7 @@
             }
 
             planta.layout.forEach(o => {
+                if (multi && ambienteDe(planta, o) !== ambNo(a)) return;
                 if (o.tipo === "ZONA_PROIBIDA" && o.horario && segmentoCruzaRetangulo(planta, s, o)) {
                     avisos.push({ alvo: s.id, msg: `Segmento ${s.id} passa pela zona proibida ${o.nome || o.id} (${descreverHorario(o.horario)}): nesse horário os Atta desviam ou esperam.` });
                 } else if (o.tipo === "ZONA_PROIBIDA" && segmentoCruzaRetangulo(planta, s, o)) {
@@ -1227,12 +1388,12 @@
             .map(s => {
                 const pts = pontosSegmento(planta, s);
                 const xs = pts.map(p => p.x), ys = pts.map(p => p.y);
-                return { s, pts, x0: Math.min(...xs), x1: Math.max(...xs), y0: Math.min(...ys), y1: Math.max(...ys) };
+                return { s, pts, x0: Math.min(...xs), x1: Math.max(...xs), y0: Math.min(...ys), y1: Math.max(...ys), amb: ambNo(noPorId(planta, s.a)) };
             });
         for (let i = 0; i < linhas.length; i++) {
             for (let j = i + 1; j < linhas.length; j++) {
                 const l1 = linhas[i], l2 = linhas[j], s1 = l1.s, s2 = l2.s;
-                if (l1.x1 < l2.x0 || l2.x1 < l1.x0 || l1.y1 < l2.y0 || l2.y1 < l1.y0) continue;
+                if (l1.amb !== l2.amb || l1.x1 < l2.x0 || l2.x1 < l1.x0 || l1.y1 < l2.y0 || l2.y1 < l1.y0) continue;
                 if (new Set([s1.a, s1.b, s2.a, s2.b]).size < 4) continue;
                 if (polilinhasSeCruzam(l1.pts, l2.pts)) {
                     avisos.push({ alvo: s1.id, msg: `Segmentos ${s1.id} e ${s2.id} se cruzam sem um ponto no cruzamento.` });
@@ -1241,14 +1402,17 @@
         }
 
         // Paredes do desenho importado (0.17): a fita não atravessa
-        const paredes = paredesDoDesenho(planta);
-        if (paredes.length) {
+        (multi ? ambientes(planta).map(a => a.id) : [null]).forEach(amb => {
+            const vista = amb === null ? planta : vistaAmbiente(planta, amb);
+            const paredes = paredesDoDesenho(vista);
+            if (!paredes.length) return;
             linhas.forEach(l => {
+                if (l.amb !== amb) return;
                 const atravessa = paredes.find(([a, b]) => !(Math.max(a.x, b.x) < l.x0 || Math.min(a.x, b.x) > l.x1 || Math.max(a.y, b.y) < l.y0 || Math.min(a.y, b.y) > l.y1) &&
                     l.pts.some((p, i) => i > 0 && segmentosSeCruzam(l.pts[i - 1], p, a, b)));
-                if (atravessa) erros.push({ alvo: l.s.id, msg: `Segmento ${l.s.id} atravessa uma parede do desenho (${planta.desenho.nome}). Se não é parede, marque a camada como "só fundo".` });
+                if (atravessa) erros.push({ alvo: l.s.id, msg: `Segmento ${l.s.id} atravessa uma parede do desenho (${vista.desenho.nome}). Se não é parede, marque a camada como "só fundo".` });
             });
-        }
+        });
 
         // Faixa de pedestre e área livre: o Atta nunca para em cima (0.16).
         // Todo ponto é um lugar onde ele para (chega, confere a tag e segue).
@@ -1256,6 +1420,7 @@
             const regra = TIPOS_LAYOUT[o.tipo]?.regra;
             if (regra !== "FAIXA" && regra !== "LIVRE") return;
             planta.nos.forEach(no => {
+                if (multi && ambNo(no) !== ambienteDe(planta, o)) return;
                 const parada = no.tipo === "ESTACAO" || no.tipo === "ESPERA" || no.tipo === "BERCO";
                 if (regra === "FAIXA" && pontoNoRetangulo(no, o, FAIXA.folgaParada)) {
                     erros.push({ alvo: no.id, msg: `${no.id} está em cima (ou colado) de ${TIPOS_LAYOUT[o.tipo].nome.toLowerCase()} ${o.nome || o.id}: o Atta nunca pode parar ali. Mude o ponto para fora.` });
@@ -1266,6 +1431,22 @@
         });
 
         validarIO(planta, erros, avisos);
+
+        // 0.29: elevadores: uma parada por ambiente, pelo menos duas, e o relé de cada uma
+        (planta.elevadores || []).forEach(e => {
+            const paradas = paradasDoElevador(planta, e.id);
+            if (!paradas.length) return;
+            if (paradas.length < 2) avisos.push({ alvo: paradas[0].id, msg: `${e.nome}: só tem a parada ${paradas[0].id}. Ponha outra parada (ponto Elevador) no ambiente de destino.` });
+            const porAmb = new Map();
+            paradas.forEach(n => {
+                const amb = ambienteDe(planta, n);
+                if (porAmb.has(amb)) erros.push({ alvo: n.id, msg: `${e.nome} tem duas paradas no mesmo ambiente (${porAmb.get(amb)} e ${n.id}).` });
+                porAmb.set(amb, n.id);
+                if (e.dispositivo && !n.rele) erros.push({ alvo: n.id, msg: `Parada ${n.id} do ${e.nome}: escolha o relé do ${e.dispositivo} que chama a cabine para este ambiente.` });
+                if (!planta.segmentos.some(s => tipoSegmento(s) !== "ELEVADOR" && (s.a === n.id || s.b === n.id))) avisos.push({ alvo: n.id, msg: `Parada ${n.id} do ${e.nome} sem fita: ligue-a a um ponto do corredor (o Atta entra e sai da cabine por ela).` });
+            });
+            if (!e.dispositivo && paradas.length >= 2) erros.push({ alvo: paradas[0].id, msg: `${e.nome} sem Eciton I/O: escolha o módulo que chama a cabine e confirma a porta aberta (sem ele, nenhum Atta entra).` });
+        });
 
         // Bifurcação sem tag: o Atta precisa saber onde a fita se divide
         planta.nos.forEach(no => {
@@ -1360,6 +1541,7 @@
     function recusaSegmento(planta, perfil, s) {
         if (!perfil) return null;
         const tipo = tipoSegmento(s);
+        if (tipo === "ELEVADOR") return perfil.comboio > 0 ? "rebocador com carrinhos não entra no elevador" : null;
         if (tipo === "LATERAL") return perfil.lateral ? null : "não anda de lado";
         const guia = guiaSegmento(planta, s);
         if (perfil.guia === "O" && guia !== "OPTICA") return guia === "VIRTUAL" ? "trecho sem fita" : "trecho com fita magnética";
@@ -1447,6 +1629,12 @@
                         }
                     });
                     return;
+                } else if (passo.tipo === "ELEVADOR") {
+                    // 0.29: dentro da cabine o Atta não gira: a frente muda só pela diferença
+                    // entre as portas das duas paradas (ambientes podem estar girados)
+                    const de = noPorId(planta, passo.de), para = noPorId(planta, passo.para);
+                    angulo = atual.ang === null ? null : normalizarAngulo(atual.ang + (para.porta || 0) - (de.porta || 0));
+                    custo = atual.custo + tempoElevador(planta, de, para);
                 } else {
                     const giro = atual.ang === null ? 0 : calcularGiro(atual.ang, passo.angulo);
                     if (!podeGirar(perfil, giro)) return;
@@ -1519,6 +1707,11 @@
         const de = noPorId(planta, passo.de);
         const para = noPorId(planta, passo.para);
         const s = passo.segmento;
+        if (tipoSegmento(s) === "ELEVADOR") {
+            // 0.29: vira uma etapa ELEVADOR (separarElevadores); o Atta não anda neste trecho
+            return { tipo: "ELEVADOR", origem: de.id, destino: para.id, elevador: de.elevador, angulo: passo.orientacao ?? 0, anguloFinal: passo.orientacao ?? 0,
+                comprimento: 0, rfidOrigem: "", rfidDestino: "", segmento: s.id, frente: passo.orientacao ?? 0 };
+        }
         const comprimento = comprimentoSegmento(planta, s);
         const barreira = s.barreira || (para.barreira || 0);
         const trecho = {
@@ -1651,10 +1844,56 @@
         return { sucesso: true, etapa: melhor.etapa, orientacaoFinal: melhor.orientacaoFinal, ponto: melhor.destino.id };
     }
 
+    // 0.29: o trecho ELEVADOR sai do movimento e vira uma etapa própria:
+    // MOVIMENTO até a cabine (a zona da parada só é dada com a cabine ali e a porta
+    // aberta) -> ELEVADOR (pede a zona da parada de destino; o Eciton I/O leva a cabine
+    // e, com a porta aberta lá, dá a zona; o Atta passa a estar na outra parada) ->
+    // MOVIMENTO saindo da cabine no outro ambiente.
+    function separarElevadores(planta, etapas) {
+        if (!etapas.some(e => e.tipo === "MOVIMENTO" && (e.trechos || []).some(t => t.tipo === "ELEVADOR"))) return etapas;
+        const saida = [];
+        etapas.forEach(e => {
+            const trechos = e.trechos || [];
+            if (e.tipo !== "MOVIMENTO" || !trechos.some(t => t.tipo === "ELEVADOR")) { saida.push(e); return; }
+            let pedaco = [], orientacao = e.orientacaoInicial;
+            const fecharMovimento = (ultimo) => {
+                if (!pedaco.length) return;
+                const fim = pedaco[pedaco.length - 1];
+                const final = fim.frente ?? fim.anguloFinal ?? fim.angulo;
+                const m = { indice: e.indice, tipo: "MOVIMENTO", origem: pedaco[0].origem, destino: fim.destino, orientacaoInicial: orientacao,
+                    orientacaoFinal: ultimo ? e.orientacaoFinal : final, orientacaoChegada: ultimo ? e.orientacaoChegada : -1, trechos: pedaco };
+                if (ultimo && e.estacao) m.estacao = e.estacao;
+                saida.push(m);
+                orientacao = final;
+                pedaco = [];
+            };
+            trechos.forEach((t, i) => {
+                if (t.tipo !== "ELEVADOR") { pedaco.push(t); return; }
+                fecharMovimento(false);
+                const de = noPorId(planta, t.origem), para = noPorId(planta, t.destino);
+                const elev = elevadorPorId(planta, t.elevador) || ELEVADOR_PADRAO;
+                saida.push({ indice: e.indice, tipo: "ELEVADOR", origem: t.origem, destino: t.destino, elevador: t.elevador,
+                    orientacaoInicial: orientacao, orientacaoFinal: t.anguloFinal, orientacaoChegada: -1,
+                    // limite para a cabine chegar com a porta aberta (depois disso: erro de missão)
+                    tempo: Math.round(Math.max(60, 4 * tempoElevador(planta, de, para) + 2 * (elev.esperaS || 15))),
+                    ambOrigem: ambienteDe(planta, de), ambDestino: ambienteDe(planta, para), trechos: [] });
+                orientacao = t.anguloFinal;
+                if (i === trechos.length - 1) {
+                    // terminou dentro da cabine (destino = a parada): nada mais a andar
+                    const ultimo = saida[saida.length - 1];
+                    if (e.estacao) ultimo.estacao = e.estacao;
+                }
+            });
+            fecharMovimento(true);
+        });
+        return saida;
+    }
+
     function dividirEtapasLongas(planta, etapas) {
         const limite = LIMITES.trechosPorEtapa;
         if (!etapas.some(e => e.tipo === "MOVIMENTO" && (e.trechos || []).length > limite)) {
-            return etapas.map(e => Object.assign(e, { passo: e.indice }));
+            // 0.29: o elevador parte uma etapa em três; o Atta quer índices 0, 1, 2...
+            return etapas.map((e, i) => Object.assign(e, { passo: e.indice, indice: i }));
         }
         const emZona = new Set();
         zonasDeConflito(planta).forEach(z => z.nos.forEach(n => emZona.add(n)));
@@ -1740,7 +1979,7 @@
         // seguidas, de até LIMITES.trechosPorEtapa trechos, cortadas de
         // preferência num ponto fora das zonas de conflito. "passo" (só o site
         // usa) diz de qual etapa da missão cada uma veio.
-        const divididas = dividirEtapasLongas(planta, etapas);
+        const divididas = dividirEtapasLongas(planta, separarElevadores(planta, etapas));
         if (divididas.length > LIMITES.etapasPorMissao) {
             return { sucesso: false, erro: `A missão ficou com ${divididas.length} etapas no Atta (rotas longas são divididas; máximo ${LIMITES.etapasPorMissao}). Divida a missão em duas.` };
         }
@@ -1783,8 +2022,11 @@
         const antes = new Map();       // no -> pontos de onde se chega nele
         const grau = new Map();        // no -> segmentos ligados
         const liga = (de, para) => { if (!antes.has(para)) antes.set(para, new Set()); antes.get(para).add(de); };
+        // 0.29: a parada do elevador e os trechos que chegam nela são da zona do elevador
+        const parada = id => noPorId(planta, id)?.tipo === "ELEVADOR";
+        const doElevador = s => tipoSegmento(s) === "ELEVADOR" || parada(s.a) || parada(s.b);
         planta.segmentos.forEach(s => {
-            if (!noPorId(planta, s.a) || !noPorId(planta, s.b)) return;
+            if (!noPorId(planta, s.a) || !noPorId(planta, s.b) || tipoSegmento(s) === "ELEVADOR") return;
             grau.set(s.a, (grau.get(s.a) || 0) + 1);
             grau.set(s.b, (grau.get(s.b) || 0) + 1);
             if (s.sentido === "A_PARA_B") liga(s.a, s.b);
@@ -1792,9 +2034,9 @@
             else { liga(s.a, s.b); liga(s.b, s.a); }
         });
         // juncoes: chega gente de dois lugares diferentes
-        antes.forEach((origens, no) => { if (origens.size >= 2) zona(["n:" + no]); });
+        antes.forEach((origens, no) => { if (origens.size >= 2 && !parada(no)) zona(["n:" + no]); });
         planta.segmentos.forEach(s => {
-            if (!noPorId(planta, s.a) || !noPorId(planta, s.b)) return;
+            if (!noPorId(planta, s.a) || !noPorId(planta, s.b) || doElevador(s)) return;
             if (tipoSegmento(s) === "LATERAL") {
                 zona(["s:" + s.id, "n:" + s.a, "n:" + s.b]);
             } else if (s.sentido === "DUPLO") {
@@ -1815,6 +2057,7 @@
         const nosZona = [...marcados].filter(e => e.startsWith("n:")).map(e => noPorId(planta, e.slice(2))).filter(Boolean);
         for (let i = 0; i < nosZona.length; i++) for (let k = i + 1; k < nosZona.length; k++) {
             const a = nosZona[i], b = nosZona[k];
+            if (ambienteDe(planta, a) !== ambienteDe(planta, b)) continue;   // 0.29: andares diferentes nunca se veem
             if (Math.hypot(a.x - b.x, a.y - b.y) < TRAFEGO.distanciaVizinhos) unir("n:" + a.id, "n:" + b.id);
         }
 
@@ -1839,6 +2082,14 @@
             const segs = planta.segmentos.filter(s => temFita(s) && noPorId(planta, s.a) && noPorId(planta, s.b) && segmentoCruzaRetangulo(planta, s, o)).map(s => s.id).sort();
             if (segs.length) lista.push({ id: zonaDoObjetoIo(o), nos: [], segmentos: segs, objeto: o.id, tipo: TIPOS_LAYOUT[o.tipo].regra, dispositivo: o.io.dispositivo });
         });
+        // 0.29: cada parada de elevador é uma zona do Eciton I/O dele: a parada e os trechos
+        // que chegam nela. O módulo só solta com a cabine ali e a porta aberta.
+        planta.nos.filter(n => n.tipo === "ELEVADOR").forEach(n => {
+            const e = elevadorPorId(planta, n.elevador);
+            if (!e) return;
+            const segs = planta.segmentos.filter(s => tipoSegmento(s) !== "ELEVADOR" && (s.a === n.id || s.b === n.id)).map(s => s.id).sort();
+            lista.push({ id: zonaElevador(e.id, ambienteDe(planta, n)), nos: [n.id], segmentos: segs, tipo: "ELEVADOR", elevador: e.id, amb: ambienteDe(planta, n), dispositivo: e.dispositivo || "" });
+        });
         return lista.sort((a, b) => a.id.localeCompare(b.id));
     }
 
@@ -1854,7 +2105,10 @@
         zonas.forEach(z => { z.nos.forEach(n => doNo.set(n, z.id)); z.segmentos.forEach(s => { if (!doSeg.has(s)) doSeg.set(s, []); doSeg.get(s).push(z.id); }); });
         const trechos = [];
         const inicioEtapa = new Set(), fimEtapa = new Set();
+        // 0.29: etapa ELEVADOR: antes do trecho "antes", o Atta já ganhou a zona da parada de destino
+        const elevadores = [];
         pacote.etapas.forEach(e => {
+            if (e.tipo === "ELEVADOR") { delete e.pedir; elevadores.push({ antes: trechos.length, etapa: e, zona: doNo.get(e.destino) || null }); return; }
             if (!(e.trechos || []).length) return;
             inicioEtapa.add(trechos.length);
             e.trechos.forEach(t => trechos.push(t));
@@ -1871,6 +2125,7 @@
         });
         const usadas = new Set(inicio ? [inicio] : []);
         ocupa.forEach(z => z.forEach(id => usadas.add(id)));
+        elevadores.forEach(el => { if (el.zona) usadas.add(el.zona); });
         if (!usadas.size) return { sucesso: true };
         if (usadas.size > TRAFEGO.maxZonasMissao) {
             return { sucesso: false, erro: `A rota passa por ${usadas.size} zonas de conflito (máximo ${TRAFEGO.maxZonasMissao}). Divida a missão.` };
@@ -1910,6 +2165,7 @@
         let pendentes = [];
         let segura = new Set(inicio ? [inicio] : []);
         trechos.forEach((t, j) => {
+            elevadores.forEach(el => { if (el.antes === j && el.zona) segura.add(el.zona); });
             if (inicioEtapa.has(j) && !espera[j]) {
                 const g = grupo(j);
                 const falta = [...g].filter(id => !segura.has(id));
@@ -1959,6 +2215,7 @@
         }
         pacote.zonas = nomes;
         if (inicio) pacote.zonasInicio = bit(inicio);
+        elevadores.forEach(el => { if (el.zona) el.etapa.pedir = bit(el.zona); });
         return { sucesso: true };
     }
 
@@ -1968,6 +2225,7 @@
         copia.etapas.forEach(e => {
             delete e.estacao;
             delete e.passo;
+            delete e.ambOrigem; delete e.ambDestino;   // 0.29: só o site usa
             (e.trechos || []).forEach(t => { delete t.segmento; delete t.frente; delete t.faixaNome; delete t.ramal; delete t.cauda; });
         });
         return copia;
@@ -2025,12 +2283,13 @@
         const L = Math.hypot(b.x - a.x, b.y - a.y);
         if (!(distancia >= LIMITES.lateralMinima) || L < 0.15) return { sucesso: false, erro: "Distância inválida." };
         const nx = -(b.y - a.y) / L * lado, ny = (b.x - a.x) / L * lado;
-        const pontoEm = (x, y) => planta.nos.find(n => Math.hypot(n.x - x, n.y - y) < 0.02);
+        const pontoEm = (x, y) => planta.nos.find(n => (n.amb || "") === (a.amb || "") && Math.hypot(n.x - x, n.y - y) < 0.02);
         const criar = (origem) => {
             const x = arred(origem.x + nx * distancia), y = arred(origem.y + ny * distancia);
             const existente = pontoEm(x, y);
             if (existente) return existente;
             const no = { id: proximoId(planta.nos, "R"), tipo: "REFERENCIA", nome: "", x, y, rfid: "", orientacaoChegada: null, barreira: 0 };
+            if (a.amb) no.amb = a.amb;   // 0.29: no mesmo ambiente
             planta.nos.push(no);
             return no;
         };
@@ -2072,6 +2331,7 @@
         if (!(distancia >= 0.15 && distancia <= L - 0.15)) return { sucesso: false, erro: `Ponto fora do segmento (entre 0,15 e ${arred(L - 0.15, 2)} m).` };
         const f = distancia / L;
         const no = { id: proximoId(planta.nos, "R"), tipo: "REFERENCIA", nome: "", x: arred(a.x + (b.x - a.x) * f), y: arred(a.y + (b.y - a.y) * f), rfid: "", orientacaoChegada: null, barreira: 0 };
+        if (a.amb) no.amb = a.amb;   // 0.29
         planta.nos.push(no);
         const partir = seg => {
             const daA = seg.a === s.a;     // gêmeo pode estar invertido
@@ -2152,7 +2412,7 @@
         const sg = opcoes.lado === "DIR" ? -1 : 1;
         const nx = -uy * sg, ny = ux * sg;
         const em = (ao, lat) => ({ x: arred(a.x + ux * ao + nx * lat), y: arred(a.y + uy * ao + ny * lat) });
-        const novo = (p, tipo = "REFERENCIA") => { const n = { id: proximoId(planta.nos, "R"), tipo, nome: "", x: p.x, y: p.y, rfid: "", orientacaoChegada: null, barreira: 0 }; planta.nos.push(n); return n; };
+        const novo = (p, tipo = "REFERENCIA") => { const n = { id: proximoId(planta.nos, "R"), tipo, nome: "", x: p.x, y: p.y, rfid: "", orientacaoChegada: null, barreira: 0 }; if (a.amb) n.amb = a.amb; planta.nos.push(n); return n; };
         const arco1 = R * Math.sin(th), lat1 = R * (1 - Math.cos(th));
         // pontos na linha principal (divide; o pedaço depois de "de" é dividido em "ate")
         const r1 = dividirSegmento(planta, s.id, de);
@@ -2264,6 +2524,9 @@
         dividirSegmento, criarCurvaConcordancia, criarRamal,
         // 0.17
         normalizarDesenho, paredesDoDesenho,
+        // 0.29
+        AMB_PADRAO, TIPOS_AMBIENTE, ELEVADOR_PADRAO, ambientes, ambientePrincipal, multiAmbiente, ambientePorId, ambienteDe, dadosAmbiente, vistaAmbiente,
+        elevadorPorId, paradasDoElevador, zonaElevador, tempoElevador, sincronizarElevadores, separarElevadores,
         // 0.19
         IO, configIO, validarIO, objetosIo, zonaDoObjetoIo, criarPontosPorta, normalizarHorario, horarioAtivo, descreverHorario,
         definirContextoRota, recusaAgora, TEM_HORARIO

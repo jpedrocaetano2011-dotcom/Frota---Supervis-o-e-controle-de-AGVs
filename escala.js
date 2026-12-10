@@ -90,7 +90,8 @@ const Escala = (function () {
     /* ---------------- passo da escala na importação do DXF ---------------- */
 
     // d = Dxf.paraDesenho(...). Devolve { escala, confirmada } ou null (cancelou).
-    function passoDxf(d) {
+    // 0.28: sugestao = Dxf.sugerirRecorte(d): com várias ilhas, mostra a escolha da área
+    function passoDxf(d, sugestao) {
         return new Promise(resolver => {
             const fatorLido = Number(d.fator) || 1;
             const unidades = (typeof Dxf !== "undefined" ? Object.entries(Dxf.UNIDADES) : []).filter(([k, v]) => v[1] > 0);
@@ -104,6 +105,7 @@ const Escala = (function () {
                     <div class="modal-corpo escala-passo-corpo">
                         <p>Os tempos do Eciton saem dos metros da planta. Confira a unidade: o desenho fica com</p>
                         <div class="escala-passo-tamanho mono" data-tamanho></div>
+                        ${sugestao && sugestao.recortar && typeof AreaDesenho !== "undefined" ? `<div class="escala-passo-area"><span class="editor-subtitulo">Área da planta</span><div data-area></div></div>` : ""}
                         <label class="campo"><span>Unidade do arquivo</span><select data-unidade>${opcoes || `<option value="${fatorLido}">${esc(d.unidade)}</option>`}</select>
                             <small class="suave">${esc(String(d.unidade || "").includes("estimado") ? "O arquivo não diz a unidade: o Eciton estimou pelo tamanho." : `O arquivo diz: ${d.unidade}.`)}</small></label>
                         <label class="config-chave"><input type="checkbox" data-confere><span>Confere com o real (ex.: o comprimento do galpão)<small class="suave" style="display:block">Marca a escala como confirmada por você, com data. Sem isso, o Eciton avisa antes de publicar.</small></span></label>
@@ -112,20 +114,26 @@ const Escala = (function () {
                 </div>`;
             const sel = fundo.querySelector("[data-unidade]"), tam = fundo.querySelector("[data-tamanho]");
             const fator = () => Number(sel.value) / fatorLido;
+            let area = null, medida = { largura: d.largura, altura: d.altura };
             const mostrar = () => {
                 const f = fator();
-                const L = d.largura * f, A = d.altura * f;
+                const L = medida.largura * f, A = medida.altura * f;
                 const fmt = v => v >= 100 ? Math.round(v).toLocaleString("pt-BR") : v.toLocaleString("pt-BR", { maximumFractionDigits: 2 });
                 tam.innerHTML = `${fmt(L)} m × ${fmt(A)} m${L > 2000 || A > 2000 ? ` <span class="texto-alerta">grande demais para um galpão: unidade errada?</span>` : L < 3 && A < 3 ? ` <span class="texto-alerta">pequeno demais: unidade errada?</span>` : ""}`;
             };
             sel.addEventListener("change", mostrar);
+            const caixaArea = fundo.querySelector("[data-area]");
+            if (caixaArea) {
+                const m = fundo.querySelector(".escala-passo"); m.style.maxWidth = "none"; m.style.width = "min(760px, 100%)";
+                area = AreaDesenho.montar(caixaArea, d, sugestao, res => { medida = { largura: res.largura, altura: res.altura }; mostrar(); });
+            }
             mostrar();
             const fim = v => { fundo.remove(); resolver(v); };
             fundo.addEventListener("click", e => {
                 if (e.target === fundo) return;
                 const b = e.target.closest("[data-r]");
                 if (!b) return;
-                fim(b.dataset.r === "1" ? { escala: fator(), confirmada: fundo.querySelector("[data-confere]").checked, unidade: sel.selectedOptions[0]?.textContent || "" } : null);
+                fim(b.dataset.r === "1" ? { escala: fator(), confirmada: fundo.querySelector("[data-confere]").checked, unidade: sel.selectedOptions[0]?.textContent || "", recorte: area ? area.recorte() : null } : null);
             });
             document.body.appendChild(fundo);
             sel.focus();

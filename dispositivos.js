@@ -206,6 +206,22 @@ const Dispositivos = (function () {
                  : { offline: true, texto: off ? "módulo sem sinal" : "sem configuração" };
     }
 
+    // 0.29: a cabine de um elevador, pelo status/io do Eciton I/O dele
+    function dadosElevador(elevadorId) {
+        const p = planta();
+        const e = p && Planta.elevadorPorId ? Planta.elevadorPorId(p, elevadorId) : null;
+        if (!e || !e.dispositivo) return null;
+        const s = (estado[e.dispositivo]?.io?.elevadores || []).find(x => x.id === elevadorId);
+        if (!s) return null;
+        return Object.assign({ offline: !online(e.dispositivo) }, s);
+    }
+    const NOMES_ELEVADOR = { LIVRE: "livre", CHAMANDO: "chamando a cabine", ABERTO: "porta aberta", VIAJANDO: "cabine andando", FALHA: "falha" };
+    function estadoElevador(elevadorId) {
+        const d = dadosElevador(elevadorId);
+        if (!d) return "";
+        return `${d.offline ? "módulo sem sinal · " : ""}${NOMES_ELEVADOR[d.estado] || d.estado}${d.andar ? " · cabine em " + d.andar : ""}${d.alvo ? " → " + d.alvo : ""}${d.dono ? " · com " + d.dono : ""}${d.falha ? " · " + d.falha : ""}`;
+    }
+
     // Resumo para a Mira
     function resumo() {
         return lista().map(d => {
@@ -213,7 +229,8 @@ const Dispositivos = (function () {
             return {
                 id: d.id, nome: d.nome || "", online: online(d.id), virtual: virtual(d.id), alarme: Boolean(e.trafego?.al || e.io?.al),
                 rev: e.io?.rev ?? null, portas: (e.io?.portas || []).map(p => ({ id: p.id, estado: p.estado, falha: p.falha || "", quem: p.quem || "" })),
-                cruzamentos: (e.io?.cruzamentos || []).map(c => ({ id: c.id, agv: c.agv, ocupa: c.ocupa }))
+                cruzamentos: (e.io?.cruzamentos || []).map(c => ({ id: c.id, agv: c.agv, ocupa: c.ocupa })),
+                elevadores: (e.io?.elevadores || []).map(x => ({ id: x.id, estado: x.estado, andar: x.andar || "", alvo: x.alvo || "", dono: x.dono || "", falha: x.falha || "" }))
             };
         });
     }
@@ -255,6 +272,13 @@ const Dispositivos = (function () {
             if (o.io.verde) reles[o.io.verde] = `${nome}: verde`;
             if (o.io.botao) entradas[o.io.botao] = `${nome}: botão`;
         });
+        // 0.29: elevadores (um relé por parada e a entrada "porta aberta")
+        (p.elevadores || []).filter(e => e.dispositivo === id).forEach(e => {
+            if (e.entPorta) entradas[e.entPorta] = `${e.nome}: porta aberta`;
+            Planta.paradasDoElevador(p, e.id).forEach(n => {
+                if (n.rele) reles[n.rele] = `${e.nome}: chamar ${(Planta.ambientePorId(p, Planta.ambienteDe(p, n)) || {}).nome || n.id}`;
+            });
+        });
         return { reles, entradas };
     }
 
@@ -279,6 +303,21 @@ const Dispositivos = (function () {
                     ${virtual(d.id) ? `<button type="button" class="btn btn-mini" data-io="emperrar" data-id="${esc(d.id)}" data-porta="${esc(o.id)}">${IoVirtual.emperrada(d.id, o.id) ? "Desemperrar" : "Emperrar"}</button>` : ""}</td>
             </tr>`;
         }).join("");
+        // 0.29: elevadores comandados por este módulo
+        const elevs = (p.elevadores || []).filter(x => x.dispositivo === d.id).map(x => {
+            const s = (io?.elevadores || []).find(y => y.id === x.id);
+            const cor = !s ? "" : s.estado === "FALHA" ? "vermelho" : s.estado === "ABERTO" ? "verde" : s.estado === "LIVRE" ? "" : "ambar";
+            const cab = virtual(d.id) && IoVirtual.cabine ? IoVirtual.cabine(x.id) : null;
+            const nomePonto = id => { const n = Planta.noPorId(p, id); return n ? ((Planta.ambientePorId(p, Planta.ambienteDe(p, n)) || {}).nome || id) : id; };
+            return `<tr>
+                <td><strong>${esc(x.nome)}</strong> <span class="suave">${esc(x.id)} · ${Planta.paradasDoElevador(p, x.id).length} paradas</span></td>
+                <td>${s ? `<span class="pilula ${cor}">${esc(NOMES_ELEVADOR[s.estado] || s.estado)}</span>${s.falha ? ` <span class="suave">${esc(s.falha)}</span>` : ""}` : `<span class="suave">—</span>`}</td>
+                <td class="suave">${s?.andar ? "cabine: " + esc(nomePonto(s.andar)) : ""}${s?.alvo && s.estado !== "ABERTO" ? " → " + esc(nomePonto(s.alvo)) : ""}${s ? ` · porta ${s.porta ? "aberta" : "fechada"}` : ""}</td>
+                <td class="suave">${s?.dono ? "com " + esc(s.dono) + " · " : ""}${s ? `${Number(s.n) || 0} viagens` : ""}</td>
+                <td class="usuarios-acao suave">${cab ? `simulação: ${esc(nomePonto(cab.ponto))}${cab.fase === "VIAJANDO" ? " (andando)" : ""}` : ""}</td>
+            </tr>`;
+        }).join("");
+        const fwVelho = (() => { const v = String(io?.fw || e.info?.firmware || "").split(".").map(n => parseInt(n, 10)); return elevs && v.length >= 2 && v[0] === 0 && v[1] < 20; })();
         const cruz = objetos.filter(o => Planta.TIPOS_LAYOUT[o.tipo].regra === "FAIXA").map(o => {
             const s = (io?.cruzamentos || []).find(x => x.id === o.id);
             return `<tr>
@@ -308,9 +347,10 @@ const Dispositivos = (function () {
                 </div>
             </div>
             ${!online(d.id) && !virtual(d.id) && (e.trafego?.o || []).length ? `<div class="editor-aviso">O módulo está fora do ar e deixou as zonas <b>${esc(e.trafego.o.join(", "))}</b> ocupadas (última vontade): os Atta esperam antes das portas e cruzamentos dele. Volte a ligar o módulo${pode("administrar") ? ` ou <button type="button" class="btn btn-mini btn-perigo" data-io="liberar" data-id="${esc(d.id)}">Liberar as zonas</button>` : ""}.</div>` : ""}
-            ${objetos.length ? `<div class="tabela-rolagem"><table class="tabela-usuarios">
+            ${fwVelho ? `<div class="editor-aviso">Este módulo tem elevador na planta, mas está com o firmware ${esc(io?.fw || e.info?.firmware)}. O elevador precisa do <b>Eciton I/O 0.20</b> ou mais novo: grave o firmware novo.</div>` : ""}
+            ${objetos.length || elevs ? `<div class="tabela-rolagem"><table class="tabela-usuarios">
                 <thead><tr><th>Ligado a</th><th>Estado</th><th>Sensores</th><th></th><th></th></tr></thead>
-                <tbody>${portas}${cruz}</tbody></table></div>` : `<p class="suave io-vazio">Nada ligado a este módulo. Na Planta, selecione uma porta automática, faixa de pedestre ou cruzamento com empilhadeira e escolha o módulo.</p>`}
+                <tbody>${portas}${cruz}${elevs}</tbody></table></div>` : `<p class="suave io-vazio">Nada ligado a este módulo. Na Planta, selecione uma porta automática, faixa de pedestre ou cruzamento com empilhadeira e escolha o módulo.</p>`}
             <div class="io-pinos">
                 <div><span class="editor-subtitulo">Relés</span><div class="io-chips">${chips("R", 4, io?.reles, uso.reles)}</div></div>
                 <div><span class="editor-subtitulo">Entradas</span><div class="io-chips">${chips("E", 4, io?.entradas, uso.entradas)}</div></div>
@@ -400,6 +440,6 @@ const Dispositivos = (function () {
         if (document.getElementById("dispositivos")?.classList.contains("ativa")) renderizar();
     }, 5000);
 
-    return { processar, estadoObjeto, enviarConfig, aoPublicarPlanta, comando, liberarZonas, abrir, renderizar, resumo,
+    return { processar, estadoObjeto, dadosElevador, estadoElevador, enviarConfig, aoPublicarPlanta, comando, liberarZonas, abrir, renderizar, resumo,
              alarmesAtivos, online, estado, lista, de, agendar, verificarAlarme };
 })();

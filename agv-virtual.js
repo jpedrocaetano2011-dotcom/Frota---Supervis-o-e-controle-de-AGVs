@@ -156,10 +156,10 @@ const AgvVirtual = (function () {
         if (arquivos) inst.exp.vi_arquivos_importar(escreverTexto(inst, inst.ptrPayload, arquivos, inst.tamPayload));
         aplicarGeometria(inst);
         instancias[id] = inst;
-        montarMundo(inst);
-
         const agv = agvs[id];
         const pose = agv?.virtualPose;
+        if (pose?.amb) inst.amb = pose.amb;
+        montarMundo(inst);
         if (pose) inst.exp.vi_teleportar(pose.x, pose.y, pose.orientacao);
 
         // relógio do AGV virtual = hora deste computador (o turno usa)
@@ -186,6 +186,7 @@ const AgvVirtual = (function () {
         if (!inst) return;
         if (agvs[id]) {
             agvs[id].virtualPose = { x: inst.exp.vi_x(), y: inst.exp.vi_y(), orientacao: inst.exp.vi_th() * 180 / Math.PI };
+            if (inst.amb) agvs[id].virtualPose.amb = inst.amb;
             if (marcar) agvs[id].virtualAtivo = false;
             salvarAgvsFrota();
         }
@@ -202,8 +203,21 @@ const AgvVirtual = (function () {
     }
 
     // Linhas, tags e objetos sólidos da planta publicada
-    function montarMundo(inst) {
+    // 0.29: o Atta virtual está num ambiente (andar/área); o mundo dele é só aquele
+    function ambienteVirtual(inst, planta) {
+        if (!Planta.multiAmbiente || !Planta.multiAmbiente(planta)) return null;
+        if (!inst.amb || !Planta.ambientePorId(planta, inst.amb)) inst.amb = Planta.ambientePrincipal(planta);
+        return inst.amb;
+    }
+    function plantaDoAgv(inst) {
         const planta = plantaPublicada();
+        const amb = ambienteVirtual(inst, planta);
+        return amb ? Planta.vistaAmbiente(planta, amb) : planta;
+    }
+
+    function montarMundo(inst) {
+        const plantaToda = plantaPublicada();
+        const planta = plantaDoAgv(inst);
         const e = inst.exp;
         e.vi_mundo_limpar();
         planta.segmentos.forEach(s => {
@@ -228,11 +242,14 @@ const AgvVirtual = (function () {
             e.vi_mundo_tag(no.x, no.y);
         });
         atualizarObstaculos(inst);
-        inst.revisaoMundo = planta.revisao;
+        inst.revisaoMundo = plantaToda.revisao;
+        inst.ambMundo = inst.amb;
     }
 
+    const mesmoAmbiente = (a, b) => !a?.amb || !b?.amb || a.amb === b.amb;
+
     function atualizarObstaculos(inst) {
-        const planta = plantaPublicada();
+        const planta = plantaDoAgv(inst);
         const e = inst.exp;
         e.vi_obstaculos_limpar();
         planta.layout.forEach(o => {
@@ -242,10 +259,10 @@ const AgvVirtual = (function () {
         });
         inst.obstaculos.forEach(o => e.vi_mundo_obstaculo(o.x, o.y, o.largura, o.profundidade, 0));
         // 0.19: folhas das portas automáticas fechadas (Eciton I/O virtual)
-        if (typeof IoVirtual !== "undefined") IoVirtual.obstaculos().forEach(o => e.vi_mundo_obstaculo(o.x, o.y, o.largura, o.profundidade, (o.rotacao || 0) * Math.PI / 180));
+        if (typeof IoVirtual !== "undefined") IoVirtual.obstaculos().forEach(o => { if (!inst.amb || !o.amb || o.amb === inst.amb) e.vi_mundo_obstaculo(o.x, o.y, o.largura, o.profundidade, (o.rotacao || 0) * Math.PI / 180); });
         if (!e.vi_outro_agv) {
             Object.values(instancias).forEach(outro => {
-                if (outro === inst || !outro.exp) return;
+                if (outro === inst || !outro.exp || !mesmoAmbiente(inst, outro)) return;
                 e.vi_mundo_obstaculo(outro.exp.vi_x(), outro.exp.vi_y(), 0.34, 0.28, outro.exp.vi_th());
             });
         }
@@ -257,7 +274,7 @@ const AgvVirtual = (function () {
         if (!e.vi_outro_agv) return;
         e.vi_outros_limpar();
         Object.values(instancias).forEach(outro => {
-            if (outro === inst || !outro.exp) return;
+            if (outro === inst || !outro.exp || !mesmoAmbiente(inst, outro)) return;
             e.vi_outro_agv(outro.exp.vi_x(), outro.exp.vi_y(), 0.34, 0.28, outro.exp.vi_th());
         });
     }
@@ -349,7 +366,7 @@ const AgvVirtual = (function () {
         ids.forEach(id => {
             const inst = instancias[id];
             if (!inst || inst.pausado) return;
-            if (inst.revisaoMundo !== planta.revisao) montarMundo(inst);
+            if (inst.revisaoMundo !== planta.revisao || inst.ambMundo !== inst.amb) montarMundo(inst);
             else if (ids.length > 1 && !inst.exp.vi_outro_agv) atualizarObstaculos(inst);
             if (ids.length > 1) atualizarOutrosAgvs(inst);
 
@@ -564,13 +581,19 @@ const AgvVirtual = (function () {
         renderizarTela();
     }
 
-    function posicionar(id, x, y, orientacao, informar) {
+    function posicionar(id, x, y, orientacao, informar, amb) {
         const inst = instancias[id];
         if (!inst) return;
+        const plantaToda = plantaPublicada();
+        // 0.29: em que andar/área ele foi posto (o do mapa, se não disseram)
+        if (Planta.multiAmbiente && Planta.multiAmbiente(plantaToda)) {
+            inst.amb = amb || (mapa && mapa.ambienteAtual ? mapa.ambienteAtual() : null) || inst.amb;
+            if (inst.ambMundo !== inst.amb) montarMundo(inst);
+        }
         inst.exp.vi_teleportar(x, y, orientacao);
-        if (agvs[id]) agvs[id].virtualPose = { x, y, orientacao };
+        if (agvs[id]) agvs[id].virtualPose = Object.assign({ x, y, orientacao }, inst.amb ? { amb: inst.amb } : {});
         if (informar) {
-            const planta = plantaPublicada();
+            const planta = plantaDoAgv(inst);
             const no = planta.nos.find(n => Math.hypot(n.x - x, n.y - y) < 0.02);
             if (no) {
                 const comando = { comando: "DEFINIR_POSICAO", ponto: no.id, orientacao: Planta.normalizarAngulo(orientacao) };
@@ -614,7 +637,9 @@ const AgvVirtual = (function () {
         if (modoClique === "POSICIONAR") {
             // gruda no ponto mais próximo (até 15 cm)
             let alvo = { x: p.x, y: p.y };
-            const no = planta.nos.map(n => ({ n, d: Math.hypot(n.x - p.x, n.y - p.y) })).sort((a, b) => a.d - b.d)[0];
+            const ambMapa = mapa.ambienteAtual ? mapa.ambienteAtual() : null;
+            const no = planta.nos.filter(n => !ambMapa || !Planta.multiAmbiente(planta) || Planta.ambienteDe(planta, n) === ambMapa)
+                .map(n => ({ n, d: Math.hypot(n.x - p.x, n.y - p.y) })).sort((a, b) => a.d - b.d)[0];
             if (no && no.d < 0.15) alvo = { x: no.n.x, y: no.n.y };
             const orientacao = Number(document.getElementById("virtualOrientacao")?.value) || 0;
             posicionar(selecionado, alvo.x, alvo.y, orientacao, document.getElementById("virtualInformar")?.checked);
@@ -632,7 +657,9 @@ const AgvVirtual = (function () {
         const el = MapaSVG.el;
         const t = tema || MapaSVG.tema();
         if (typeof desenharZonasTrafego === "function") desenharZonasTrafego(m, grupo, { Y, px, tema: t });
+        const ambMapa = m.ambienteAtual ? m.ambienteAtual() : null;
         Object.values(instancias).forEach(inst => {
+            if (inst.amb && ambMapa && inst.amb !== ambMapa) return;
             inst.obstaculos.forEach(o => {
                 el("rect", { x: o.x - o.largura / 2, y: Y(o.y + o.profundidade / 2), width: o.largura, height: o.profundidade, fill: t.redSoft, stroke: t.red, "stroke-width": 2, rx: 0.02, "vector-effect": "non-scaling-stroke", "pointer-events": "none" }, grupo);
                 el("path", { d: `M${o.x - o.largura / 2 + 0.04},${Y(o.y + o.profundidade / 2 - 0.04)}L${o.x + o.largura / 2 - 0.04},${Y(o.y - o.profundidade / 2 + 0.04)}M${o.x + o.largura / 2 - 0.04},${Y(o.y + o.profundidade / 2 - 0.04)}L${o.x - o.largura / 2 + 0.04},${Y(o.y - o.profundidade / 2 + 0.04)}`, stroke: t.red, "stroke-width": 1.5, "vector-effect": "non-scaling-stroke", "pointer-events": "none" }, grupo);
@@ -666,6 +693,12 @@ const AgvVirtual = (function () {
 
     function desenhar() {
         if (!mapa) return;
+        // 0.29: o Atta escolhido trocou de andar (elevador): o mapa vai junto
+        const sel = instancias[selecionado];
+        if (sel?.amb && sel.ambVisto !== sel.amb) {
+            if (sel.ambVisto && mapa.trocarAmbiente) mapa.trocarAmbiente(sel.amb);
+            sel.ambVisto = sel.amb;
+        }
         mapa.agvs = Object.values(instancias).map(inst => {
             const agv = agvs[inst.id];
             const x = inst.exp.vi_x(), y = inst.exp.vi_y();
@@ -677,7 +710,8 @@ const AgvVirtual = (function () {
                 rotulo: inst.id,
                 estado: agv && typeof categoriaEstadoAGV === "function" ? categoriaEstadoAGV(agv).chave : "pronto",
                 carga: typeof garraCarregada === "function" ? garraCarregada(agv) : false,
-                cone: agv?.barreira
+                cone: agv?.barreira,
+                amb: inst.amb || undefined
             };
         });
         mapa.rota = selecionado ? rotaDoAGV(agvs[selecionado]) : null;
@@ -936,7 +970,8 @@ const AgvVirtual = (function () {
             const planta = plantaPublicada();
             const no = Planta.noPorId(planta, $("virtualPonto")?.value);
             if (!no || !selecionado) return;
-            posicionar(selecionado, no.x, no.y, Number($("virtualOrientacao")?.value) || 0, $("virtualInformar")?.checked);
+            posicionar(selecionado, no.x, no.y, Number($("virtualOrientacao")?.value) || 0, $("virtualInformar")?.checked, Planta.ambienteDe(planta, no));
+            if (mapa && mapa.trocarAmbiente && Planta.multiAmbiente(planta)) mapa.trocarAmbiente(Planta.ambienteDe(planta, no));
             desenhar();
         });
         document.querySelectorAll("[data-modo-clique]").forEach(b => b.addEventListener("click", () => {
@@ -1002,6 +1037,16 @@ const AgvVirtual = (function () {
         retidosTrafego: () => [...trafegoRetido],
         atualizarObstaculosTodos: () => Object.values(instancias).forEach(inst => { if (inst.exp) atualizarObstaculos(inst); }),
         velocidade: () => Math.max(1, ...Object.values(instancias).map(inst => Number(inst.mundo?.velocidade) || 1)),
+        // 0.29: onde está cada Atta virtual (o elevador virtual usa) e a troca de andar
+        poseVirtual: id => { const i = instancias[id]; return i?.exp ? { x: i.exp.vi_x(), y: i.exp.vi_y(), th: i.exp.vi_th(), amb: i.amb || null } : null; },
+        trocarAmbiente: (id, amb, x, y, orientacao) => {
+            const i = instancias[id];
+            if (!i) return;
+            i.amb = amb;
+            montarMundo(i);
+            i.exp.vi_teleportar(x, y, orientacao);
+            if (agvs[id]) agvs[id].virtualPose = { x, y, orientacao, amb };
+        },
         _passo: passo
     };
 })();

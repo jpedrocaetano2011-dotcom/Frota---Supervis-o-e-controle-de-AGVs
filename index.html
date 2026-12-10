@@ -799,6 +799,7 @@
                 <button type="button" class="btn editor-ferramenta" data-ferramenta="REFERENCIA" title="Ponto de referência">Referência <kbd>R</kbd></button>
                 <button type="button" class="btn editor-ferramenta" data-ferramenta="ESPERA" title="Ponto de espera">Espera <kbd>W</kbd></button>
                 <button type="button" class="btn editor-ferramenta" data-ferramenta="BERCO" title="Berço (casa e carregador do AGV)">Berço <kbd>B</kbd></button>
+                <button type="button" class="btn editor-ferramenta" data-ferramenta="ELEVADOR" title="Parada de elevador (a cabine neste andar)">Elevador <kbd>Y</kbd></button>
                 <button type="button" class="btn editor-ferramenta" data-ferramenta="SEGMENTO" title="Linha com fita">Linha <kbd>S</kbd></button>
                 <button type="button" class="btn editor-ferramenta" data-ferramenta="LATERAL" title="Troca lateral entre faixas (sem fita)">Lateral <kbd>L</kbd></button>
                 <button type="button" class="btn editor-ferramenta" data-ferramenta="TAG" title="Tag RFID no meio de uma linha">Tag <kbd>T</kbd></button>
@@ -1100,7 +1101,7 @@
 <script>
     // Sem nuvem configurada (config.js) os scripts carregam na hora, como antes.
     // Com nuvem, carregam depois do login e dos dados da empresa.
-    Nuvem.iniciar(["planta.js", "escala.js", "planta-exemplo.js", "importar-dxf.js", "arquivos-3d.js", "mapa-svg.js", "planta-3d.js", "editor-planta.js", "interpretar-planta.js", "corrida-tags.js", "operacao-planta.js",
+    Nuvem.iniciar(["planta.js", "escala.js", "planta-exemplo.js", "importar-dxf.js", "area-desenho.js", "arquivos-3d.js", "mapa-svg.js", "planta-3d.js", "editor-planta.js", "interpretar-planta.js", "corrida-tags.js", "operacao-planta.js",
                    "configuracoes.js", "agv-virtual.js", "script.js", "modulo-carga.js", "monitor-io.js", "calendario.js", "rotina.js", "usuarios.js",
                    "despachante.js", "despacho.js", "postos.js", "programacao.js",
                    "modelos.js", "manutencao.js", "copias.js", "indicadores.js", "mira.js",

@@ -338,5 +338,54 @@
         ];
     }
 
-    return { NOME, NOME_PEQUENA, planta, missoes, postos, programacoes, frotaVirtual, plantaPequena, missoesPequenas, postosPequenos };
+    // 0.29: hotel de dois andares com um elevador (ambientes + Eciton I/O do elevador).
+    // Térreo: recepção, berço e espera no corredor; 1º andar (3,5 m acima): dois quartos.
+    // A cabine fica ao norte do corredor, porta para o sul: o Atta entra virado para 90°.
+    function hotel() {
+        const p = Planta.criarVazia("Hotel de exemplo");
+        p.dimensoes = { largura: 30, altura: 12 };
+        p.grade = 0.5;
+        p.ambientes = [
+            { id: "T", nome: "Térreo", tipo: "andar", cota: 0, x: 0, y: 0 },
+            { id: "A1", nome: "1º andar", tipo: "andar", cota: 3.5, x: 0, y: 0, dimensoes: { largura: 30, altura: 12 }, desenho: null, fundo: null, galpao3d: null }
+        ];
+        p.dispositivos = [{ id: "IO1", nome: "Elevador social" }];
+        p.elevadores = [{ id: "EL1", nome: "Elevador social", dispositivo: "IO1", entPorta: 1, esperaS: 12, viagemS: 6, pulsoMs: 600 }];
+        p.estacoes = [{ id: "REC", nome: "Recepção" }, { id: "Q101", nome: "Quarto 101" }, { id: "Q102", nome: "Quarto 102" }];
+        let tag = 0x90;
+        const rfid = () => "0B" + (tag++).toString(16).toUpperCase().padStart(8, "0");
+        const no = (id, tipo, x, y, extra = {}) => p.nos.push(Object.assign({ id, tipo, nome: "", x, y, rfid: tipo === "ELEVADOR" ? "" : rfid(), orientacaoChegada: null, barreira: 0 }, extra));
+        const seg = (id, a, b) => p.segmentos.push({ id, tipo: "LINHA", a, b, sentido: "DUPLO", velocidadeMaxima: 0, barreira: 0, tags: [] });
+        // Térreo (corredor y = 4)
+        no("R01", "REFERENCIA", 3, 4); no("R02", "REFERENCIA", 10, 4); no("R03", "REFERENCIA", 18, 4); no("R04", "REFERENCIA", 24, 4);
+        no("B01", "BERCO", 3, 1.5, { nome: "Berço", orientacaoChegada: 270, barreira: 300 });
+        no("REC", "ESTACAO", 10, 1.5, { estacao: "REC", orientacaoChegada: 270, barreira: 300 });
+        no("W01", "ESPERA", 18, 1.5, { nome: "Espera" });
+        no("L01", "ELEVADOR", 24, 7.5, { elevador: "EL1", porta: 90, rele: 1, nome: "Elevador (térreo)" });
+        seg("S01", "R01", "R02"); seg("S02", "R02", "R03"); seg("S03", "R03", "R04"); seg("S04", "R04", "L01");
+        seg("S05", "R01", "B01"); seg("S06", "R02", "REC"); seg("S07", "R03", "W01");
+        // 1º andar
+        const a1 = { amb: "A1" };
+        no("R11", "REFERENCIA", 24, 4, a1); no("R12", "REFERENCIA", 18, 4, a1); no("R13", "REFERENCIA", 10, 4, a1); no("R14", "REFERENCIA", 3, 4, a1);
+        no("Q101", "ESTACAO", 18, 7.5, Object.assign({ estacao: "Q101", orientacaoChegada: 90, barreira: 300 }, a1));
+        no("Q102", "ESTACAO", 10, 7.5, Object.assign({ estacao: "Q102", orientacaoChegada: 90, barreira: 300 }, a1));
+        no("W11", "ESPERA", 3, 1.5, Object.assign({ nome: "Espera 1º" }, a1));
+        no("L11", "ELEVADOR", 24, 7.5, Object.assign({ elevador: "EL1", porta: 90, rele: 2, nome: "Elevador (1º)" }, a1));
+        seg("S11", "R11", "R12"); seg("S12", "R12", "R13"); seg("S13", "R13", "R14"); seg("S14", "R11", "L11");
+        seg("S15", "R12", "Q101"); seg("S16", "R13", "Q102"); seg("S17", "R14", "W11");
+        // paredes e portas (objetos) dos dois andares
+        p.layout.push({ id: "L01", tipo: "PAREDE", nome: "", x: 15, y: 9.6, largura: 30, profundidade: 0.2, rotacao: 0 });
+        p.layout.push({ id: "L02", tipo: "BANCADA", nome: "Balcão", x: 10, y: 0.4, largura: 3, profundidade: 0.6, rotacao: 0 });
+        p.layout.push({ id: "L03", tipo: "PAREDE", nome: "", x: 15, y: 9.6, largura: 30, profundidade: 0.2, rotacao: 0, amb: "A1" });
+        p.layout.push({ id: "L04", tipo: "PAREDE", nome: "", x: 14, y: 9, largura: 0.2, profundidade: 4, rotacao: 0, amb: "A1" });
+        return Planta.normalizar(p);
+    }
+    function missoesHotel() {
+        return [
+            { id: "M201", nome: "Recepção → Quarto 101", etapas: [{ tipo: "IR_PARA", destino: "REC" }, { tipo: "IR_PARA", destino: "Q101" }, { tipo: "AGUARDAR", tempo: 3 }, { tipo: "IR_PARA", destino: "REC" }] },
+            { id: "M202", nome: "Recepção → Quarto 102", etapas: [{ tipo: "IR_PARA", destino: "Q102" }, { tipo: "AGUARDAR", tempo: 3 }, { tipo: "IR_PARA", destino: "B01" }] }
+        ];
+    }
+
+    return { NOME, NOME_PEQUENA, planta, missoes, postos, programacoes, frotaVirtual, plantaPequena, missoesPequenas, postosPequenos, hotel, missoesHotel };
 });

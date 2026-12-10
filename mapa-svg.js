@@ -48,7 +48,7 @@
             card: v("--card"), borda: v("--border"), texto: v("--text"), muted: v("--muted"),
             accent: v("--accent"), accentSoft: v("--accent-soft"), green: v("--green"), greenSoft: v("--green-soft"),
             amber: v("--amber"), amberSoft: v("--amber-soft"), amberZona: v("--amber-zone"),
-            red: v("--red"), redSoft: v("--red-soft"), purple: v("--purple"),
+            red: v("--red"), redSoft: v("--red-soft"), purple: v("--purple"), cyan: v("--cyan"),
             css: v
         };
     }
@@ -91,7 +91,23 @@
             ajustado: false
         };
 
-        mapa.Y = y => (mapa.planta ? mapa.planta.dimensoes.altura : 0) - y;
+        // 0.29: ambientes (andares): o mapa mostra um de cada vez (mapa.ambiente)
+        mapa.ambiente = null;
+        mapa.vistaPlanta = () => {
+            const p = mapa.planta;
+            if (!p || !Planta.multiAmbiente || !Planta.multiAmbiente(p)) return p;
+            if (!Planta.ambientePorId(p, mapa.ambiente)) mapa.ambiente = Planta.ambientePrincipal(p);
+            return Planta.vistaAmbiente(p, mapa.ambiente);
+        };
+        mapa.ambienteAtual = () => mapa.planta && Planta.ambientePrincipal ? (Planta.ambientePorId(mapa.planta, mapa.ambiente) ? mapa.ambiente : Planta.ambientePrincipal(mapa.planta)) : null;
+        mapa.trocarAmbiente = id => {
+            if (!mapa.planta || id === mapa.ambienteAtual()) return;
+            mapa.ambiente = id;
+            mapa.ajustar();
+            if (mapa.vista3d && mapa.vista3d.focar) mapa.vista3d.focar(id);
+            if (typeof mapa.aoTrocarAmbiente === "function") { try { mapa.aoTrocarAmbiente(id); } catch (e) { console.error(e); } }
+        };
+        mapa.Y = y => { const v = mapa.vistaPlanta(); return (v ? v.dimensoes.altura : 0) - y; };
 
         mapa.pixelsPorMetro = () => {
             const r = svg.getBoundingClientRect();
@@ -110,7 +126,7 @@
 
         mapa.ajustar = () => {
             if (!mapa.planta) return;
-            const d = mapa.planta.dimensoes;
+            const d = mapa.vistaPlanta().dimensoes;
             const r = svg.getBoundingClientRect();
             const proporcaoTela = r.width > 0 && r.height > 0 ? r.height / r.width : 0.6;
             const margem = Math.max(0.3, Math.min(d.largura, d.altura) * 0.04);
@@ -457,6 +473,10 @@
                 return no.nome ? `${base} · ${no.nome}` : base;
             }
         }
+        if (no.tipo === "ELEVADOR" && typeof Planta !== "undefined" && Planta.elevadorPorId) {
+            const e = Planta.elevadorPorId(planta, no.elevador);
+            return `${curto ? no.id : `${no.id} · ${e ? e.nome : no.elevador}`} ↕`;
+        }
         if (curto) return no.id;
         return no.nome ? `${no.id} · ${no.nome}` : no.id;
     }
@@ -525,7 +545,7 @@
             (mapa.opcoes.dxfCanvas === true || pontosDesenho(p.desenho) > LIMITE_SVG_DXF));
     }
     function desenharCanvasDXF(mapa) {
-        const p = mapa.planta;
+        const p = mapa.vistaPlanta ? mapa.vistaPlanta() : mapa.planta;
         const ativo = usarCanvasDXF(mapa, p);
         if (!ativo) { if (mapa._canvas) mapa._canvas.hidden = true; return; }
         if (!mapa._canvas) {
@@ -590,8 +610,39 @@
         });
     }
 
+    // 0.29: abas dos ambientes (andares) por cima do mapa, quando a planta tem mais de um
+    function desenharAbasAmbientes(mapa) {
+        const pl = mapa.planta;
+        const multi = pl && Planta.multiAmbiente && Planta.multiAmbiente(pl);
+        let barra = mapa._abasAmb;
+        if (!multi) { if (barra) barra.hidden = true; return; }
+        if (!barra) {
+            barra = document.createElement("div");
+            barra.className = "mapa-ambientes";
+            barra.setAttribute("role", "tablist");
+            barra.addEventListener("click", ev => { const b = ev.target.closest("[data-amb]"); if (b) mapa.trocarAmbiente(b.dataset.amb); });
+            barra.addEventListener("pointerdown", ev => ev.stopPropagation());
+            if (getComputedStyle(mapa.container).position === "static") mapa.container.style.position = "relative";
+            mapa.container.appendChild(barra);
+            mapa._abasAmb = barra;
+        }
+        barra.hidden = false;
+        // com o botão do mapa de calor dentro do mapa (editor), as abas ficam ao lado dele
+        const camadas = [...mapa.container.children].find(x => x.classList && x.classList.contains("camadas-ui"));
+        const esquerda = camadas && camadas.offsetWidth ? camadas.offsetLeft + camadas.offsetWidth + 8 : 10;
+        if (barra.style.left !== esquerda + "px") barra.style.left = esquerda + "px";
+        const atual = mapa.ambienteAtual();
+        const principal = Planta.ambientePrincipal(pl);
+        const porAmb = {};
+        (mapa.agvs || []).forEach(a => { if (typeof a.x === "number") { const k = a.amb || principal; porAmb[k] = (porAmb[k] || 0) + 1; } });
+        const chave = Planta.ambientes(pl).map(a => a.id + a.nome + (porAmb[a.id] || 0)).join("|") + "@" + atual;
+        if (barra.dataset.chave === chave) return;
+        barra.dataset.chave = chave;
+        barra.innerHTML = Planta.ambientes(pl).map(a => `<button type="button" role="tab" data-amb="${a.id}" class="${a.id === atual ? "ativo" : ""}" aria-selected="${a.id === atual}">${String(a.nome).replace(/[<>&"]/g, "")}${porAmb[a.id] ? `<span class="mapa-ambientes-n">${porAmb[a.id]}</span>` : ""}</button>`).join("");
+    }
+
     function desenhar(mapa) {
-        const p = mapa.planta;
+        const p = mapa.vistaPlanta ? mapa.vistaPlanta() : mapa.planta;
         const c = mapa.camadas;
         Object.values(c).forEach(limpar);
         const t = tema();
@@ -603,6 +654,9 @@
         const H = p.dimensoes.altura;
         const W = p.dimensoes.largura;
         const Y = y => H - y;
+        desenharAbasAmbientes(mapa);
+        const ambAqui = p && p.ambienteAtual ? p.ambienteAtual : null;
+        const doAmbiente = agv => !ambAqui || (agv.amb || Planta.ambientePrincipal(p)) === ambAqui;
         const ppm = mapa.pixelsPorMetro();
         // 0.26.1: mapa pequeno (celular) — os símbolos, rótulos e o mapa de calor encolhem
         // junto com a planta (até 70%), senão estações, Atta e manchas se encavalam
@@ -856,6 +910,16 @@
                     "stroke-linejoin": "round", "vector-effect": "non-scaling-stroke"
                 }, g);
                 el("path", { d: `M${-r * 0.22},${r}L${-r * 0.22},${r * 0.35}L${r * 0.22},${r * 0.35}L${r * 0.22},${r}`, fill: "none", stroke: cor, "stroke-width": 1.6, "vector-effect": "non-scaling-stroke", "pointer-events": "none" }, g);
+            } else if (no.tipo === "ELEVADOR") {
+                // 0.29: parada de elevador: a cabine (quadrado) com as setas para cima e para baixo
+                const r = px(12), cor = t.cyan || t.accent;
+                el("rect", { x: -r, y: -r, width: r * 2, height: r * 2, rx: px(2.5), fill: t.css("--cyan-soft") || t.card, stroke: contorno || cor,
+                    "stroke-width": selecionado ? 3 : 2.2, "vector-effect": "non-scaling-stroke" }, g);
+                el("path", { d: `M${-r * 0.42},${-r * 0.12}L0,${-r * 0.62}L${r * 0.42},${-r * 0.12}ZM${-r * 0.42},${r * 0.12}L0,${r * 0.62}L${r * 0.42},${r * 0.12}Z`, fill: cor, "pointer-events": "none" }, g);
+                // porta: para onde o Atta fica virado ao entrar (a porta é do lado oposto)
+                const a = (no.porta || 0) * Math.PI / 180;
+                const ex = -Math.cos(a) * r * 1.05, ey = Math.sin(a) * r * 1.05, tx = Math.sin(a) * r * 0.7, ty = Math.cos(a) * r * 0.7;
+                el("line", { x1: ex - tx, y1: ey - ty, x2: ex + tx, y2: ey + ty, stroke: cor, "stroke-width": 3.5, "stroke-linecap": "round", "vector-effect": "non-scaling-stroke", "pointer-events": "none" }, g);
             } else if (no.tipo === "ESPERA") {
                 const r = px(10);
                 el("rect", {
@@ -889,7 +953,7 @@
             Object.entries(mapa.rastros || {}).forEach(([agvId, pontos]) => {
                 if (!pontos || pontos.length < 2) return;
                 const agv = mapa.agvs.find(a => a.id === agvId);
-                if (!agv) return;
+                if (!agv || (ambAqui && (agv.amb || Planta.ambientePrincipal(p)) !== ambAqui)) return;
                 const cor = corEstado(t, agv.estado);
                 el("polyline", {
                     points: pontos.map(q => `${q.x},${Y(q.y)}`).join(" "), fill: "none", stroke: cor,
@@ -902,6 +966,7 @@
         // ---------- AGVs ----------
         mapa.agvs.forEach(agv => {
             if (typeof agv.x !== "number" || typeof agv.y !== "number") return;
+            if (!doAmbiente(agv)) return;
             if (!mapa.opcoes.outros && !agv.destaque && mapa.agvs.length > 1) return;
             desenharAGV(mapa, c, t, agv, Y, px);
         });

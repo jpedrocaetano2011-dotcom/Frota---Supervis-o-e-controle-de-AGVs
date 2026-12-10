@@ -491,7 +491,35 @@
         return saida;
     }
 
+    // 0.28: pedaços de uma polilinha [x, y, ...] dentro do retângulo r (cortados na borda)
+    function cortarPolilinha(p, r) {
+        const { x0, y0, x1, y1 } = r;
+        const pedacos = [];
+        let atual = null;
+        const fechar = () => { if (atual && atual.length >= 4) pedacos.push(atual); atual = null; };
+        for (let i = 2; i < p.length; i += 2) {
+            const ax = p[i - 2], ay = p[i - 1], dx = p[i] - ax, dy = p[i + 1] - ay;
+            // Liang–Barsky
+            let t0 = 0, t1 = 1, fora = false;
+            const pp = [-dx, dx, -dy, dy], qq = [ax - x0, x1 - ax, ay - y0, y1 - ay];
+            for (let k = 0; k < 4 && !fora; k++) {
+                if (pp[k] === 0) { if (qq[k] < 0) fora = true; continue; }
+                const t = qq[k] / pp[k];
+                if (pp[k] < 0) { if (t > t1) fora = true; else if (t > t0) t0 = t; }
+                else { if (t < t0) fora = true; else if (t < t1) t1 = t; }
+            }
+            if (fora) { fechar(); continue; }
+            if (!atual || t0 > 0) { fechar(); atual = [ax + dx * t0, ay + dy * t0]; }
+            atual.push(ax + dx * t1, ay + dy * t1);
+            if (t1 < 1) fechar();
+        }
+        fechar();
+        return pedacos;
+    }
+
     // Em metros, simplificado e com o canto inferior esquerdo em (0, 0)
+    // 0.28: opcoes.recorte = { x0, y0, x1, y1 } em metros (o mesmo sistema de um
+    // paraDesenho sem recorte): só essa área entra, e o orçamento de pontos vai todo para ela.
     function paraDesenho(lido, nomeArquivo = "desenho.dxf", opcoes = {}) {
         const fator = opcoes.fator || lido.fator;
         const L = lido.limites;
@@ -502,8 +530,14 @@
         const ehParede = nome => /parede|wall|alvenaria|muro/i.test(nome);
         // em metros e com o canto em (0, 0): feito uma vez só (não depende da tolerância)
         const prep = [];
-        for (const p of lido.polis) {
-            const m = p.pts.map((v, i) => r3((v - (i % 2 ? L.y0 : L.x0)) * fator));
+        const R = opcoes.recorte ? { x0: Math.max(0, opcoes.recorte.x0), y0: Math.max(0, opcoes.recorte.y0),
+            x1: Math.min((L.x1 - L.x0) * fator, opcoes.recorte.x1), y1: Math.min((L.y1 - L.y0) * fator, opcoes.recorte.y1) } : null;
+        const emMetros = p => p.pts.map((v, i) => (v - (i % 2 ? L.y0 : L.x0)) * fator);
+        const pecas = R
+            ? (function* () { for (const p of lido.polis) for (const q of cortarPolilinha(emMetros(p), R)) yield { camada: p.camada, m: q.map((v, i) => r3(v - (i % 2 ? R.y0 : R.x0))) }; })()
+            : (function* () { for (const p of lido.polis) yield { camada: p.camada, m: emMetros(p).map(r3) }; })();
+        for (const p of pecas) {
+            const m = p.m;
             let comp = 0, x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
             for (let i = 0; i < m.length; i += 2) {
                 if (m[i] < x0) x0 = m[i]; if (m[i] > x1) x1 = m[i];
@@ -548,19 +582,255 @@
             uso: /parede|wall|alvenaria|muro/i.test(c.nome) ? "paredes" : /text|cota|dim|hatch|hach|anota/i.test(c.nome) ? "oculta" : "fundo"
         }));
         // 0.25: objetos (blocos e formas) em metros, no mesmo canto (0, 0) do desenho
-        const objetos = (lido.objetos || []).map(o => ({ f: o.f, b: o.b || "", c: o.c, x: r3((o.x - L.x0) * fator), y: r3((o.y - L.y0) * fator),
+        let objetos = (lido.objetos || []).map(o => ({ f: o.f, b: o.b || "", c: o.c, x: r3((o.x - L.x0) * fator), y: r3((o.y - L.y0) * fator),
             w: r3(o.w * fator), h: r3(o.h * fator), r: Math.round(((o.r % 360) + 360) % 360 * 100) / 100 })).filter(o => o.w > 0.02 || o.h > 0.02);
+        if (R) objetos = objetos.filter(o => o.x >= R.x0 && o.x <= R.x1 && o.y >= R.y0 && o.y <= R.y1).map(o => Object.assign(o, { x: r3(o.x - R.x0), y: r3(o.y - R.y0) }));
+        const largTotal = r3((L.x1 - L.x0) * fator), altTotal = r3((L.y1 - L.y0) * fator);
+        // 0.28: no máximo 6000 objetos (a planta guarda tudo); ficam os blocos e as formas maiores
+        let objetosCortados = 0;
+        if (objetos.length > 6000) {
+            objetos.sort((a, b) => ((b.f === "BLOCO") - (a.f === "BLOCO")) || (b.w * b.h - a.w * a.h));
+            objetosCortados = objetos.length - 6000;
+            objetos = objetos.slice(0, 6000);
+        }
         return {
             nome: String(nomeArquivo).slice(0, 80), unidade: lido.unidade, fator,
             camadas, linhas, objetos,
             x: 0, y: 0, rotacao: 0, escala: 1, opacidade: 0.55,
-            largura: r3((L.x1 - L.x0) * fator), altura: r3((L.y1 - L.y0) * fator),
+            largura: R ? r3(R.x1 - R.x0) : largTotal, altura: R ? r3(R.y1 - R.y0) : altTotal,
+            recorte: R ? { x0: r3(R.x0), y0: r3(R.y0), largura: r3(R.x1 - R.x0), altura: r3(R.y1 - R.y0), original: { largura: largTotal, altura: altTotal } } : null,
             pontos: total, tolerancia: tol,
             avisos: lido.avisos.concat(tol > 0.01 ? [`Desenho muito detalhado: simplificado com tolerância de ${Math.round(tol * 100)} cm.`] : [],
                 descartados ? [`${descartados} detalhes pequenos (menores que ${Math.round(tol * 200)} cm) foram descartados.`] : [],
+                objetosCortados ? [`${objetosCortados} formas pequenas ficaram fora da interpretação 3D (limite de 6000 objetos).`] : [],
                 cortados ? [`O desenho é enorme: ficaram os ${linhas.length} maiores elementos (${cortados} menores foram descartados). As camadas de parede são mantidas primeiro.`] : []),
             camadasVazias: lido.camadas.filter((c, i) => !usadas.has(i)).length
         };
+    }
+
+    /* ---------- ilhas e recorte (0.28) ---------- */
+    // Um DXF de projeto traz, além da planta, cortes, vistas, legenda, carimbo e
+    // detalhes soltos longe dela: a planta vira um retângulo enorme e quase vazio.
+    // ilhas(d) acha os "montes" de desenho (em metros, no sistema do desenho),
+    // do mais cheio para o mais vazio: [{ x0, y0, x1, y1, peso, parte, objetos }].
+    function ilhas(d, opcoes = {}) {
+        const L = Number(d.largura) || 0, A = Number(d.altura) || 0, E = Math.max(L, A, 1);
+        const C = opcoes.celula || Math.max(0.5, Math.min(8, E / 250));
+        const longo = Math.max(60, E * 0.3);           // linha maior que isso (moldura, tabela) não liga ilhas
+        // célula (cx, cy) -> número inteiro positivo (o desenho pode ter coordenada um pouco negativa)
+        const OFF = 50000, M = 200003;
+        const cod = (cx, cy) => (cx + OFF) * M + (cy + OFF);
+        const decod = k => { const a = Math.floor(k / M); return [a - OFF, k - a * M - OFF]; };
+        const celDe = (x, y) => cod(Math.floor(x / C), Math.floor(y / C));
+        const cel = new Map();
+        const marcar = (x, y, peso) => { const k = celDe(x, y); cel.set(k, (cel.get(k) || 0) + peso); };
+        const visivel = l => { const cam = d.camadas && d.camadas[l.c]; return !(cam && (cam.uso === "oculta" || cam.visivel === false)); };
+        (d.linhas || []).forEach(l => {
+            if (!visivel(l)) return;
+            const p = l.p;
+            for (let i = 0; i < p.length; i += 2) {
+                marcar(p[i], p[i + 1], 1);
+                if (i < 2) continue;
+                const x0 = p[i - 2], y0 = p[i - 1], dx = p[i] - x0, dy = p[i + 1] - y0, comp = Math.hypot(dx, dy);
+                if (comp <= C || comp > longo) continue;
+                const n = Math.ceil(comp / C);
+                for (let k = 1; k < n; k++) marcar(x0 + dx * k / n, y0 + dy * k / n, 0.2);
+            }
+        });
+        (d.objetos || []).forEach(o => marcar(o.x, o.y, 3));
+        let total = 0;
+        cel.forEach(v => { total += v; });
+        // células vizinhas = mesma ilha
+        const dono = new Map(), lista = [];
+        cel.forEach((v, k) => {
+            if (dono.has(k)) return;
+            const id = lista.length, ilha = { peso: 0, x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity, objetos: 0 };
+            lista.push(ilha);
+            dono.set(k, id);
+            const fila = [k];
+            while (fila.length) {
+                const q = fila.pop();
+                ilha.peso += cel.get(q);
+                const [cx, cy] = decod(q);
+                for (let ax = -1; ax <= 1; ax++) for (let ay = -1; ay <= 1; ay++) {
+                    const w = cod(cx + ax, cy + ay);
+                    if (cel.has(w) && !dono.has(w)) { dono.set(w, id); fila.push(w); }
+                }
+            }
+        });
+        // caixa exata de cada ilha, pelos pontos
+        const estender = (il, x, y) => { if (x < il.x0) il.x0 = x; if (x > il.x1) il.x1 = x; if (y < il.y0) il.y0 = y; if (y > il.y1) il.y1 = y; };
+        (d.linhas || []).forEach(l => {
+            if (!visivel(l)) return;
+            for (let i = 0; i < l.p.length; i += 2) { const id = dono.get(celDe(l.p[i], l.p[i + 1])); if (id !== undefined) estender(lista[id], l.p[i], l.p[i + 1]); }
+        });
+        (d.objetos || []).forEach(o => { const id = dono.get(celDe(o.x, o.y)); if (id !== undefined) { lista[id].objetos++; estender(lista[id], o.x, o.y); } });
+        // o que está dentro da caixa de uma ilha maior é dela (pilares soltos dentro do galpão, salas)
+        let vivas = lista.filter(i => isFinite(i.x0)).sort((a, b) => (b.x1 - b.x0) * (b.y1 - b.y0) - (a.x1 - a.x0) * (a.y1 - a.y0));
+        for (let mudou = true; mudou;) {
+            mudou = false;
+            for (let i = 0; i < vivas.length && !mudou; i++) {
+                const g = vivas[i];
+                for (let j = i + 1; j < vivas.length; j++) {
+                    const p = vivas[j], cx = (p.x0 + p.x1) / 2, cy = (p.y0 + p.y1) / 2;
+                    if (cx < g.x0 || cx > g.x1 || cy < g.y0 || cy > g.y1) continue;
+                    g.peso += p.peso; g.objetos += p.objetos;
+                    estender(g, p.x0, p.y0); estender(g, p.x1, p.y1);
+                    vivas.splice(j, 1); j--;
+                    mudou = true;
+                }
+            }
+        }
+        const r2 = v => Math.round(v * 100) / 100;
+        return vivas.sort((a, b) => b.peso - a.peso)
+            .map(i => ({ x0: r2(i.x0), y0: r2(i.y0), x1: r2(i.x1), y1: r2(i.y1), peso: Math.round(i.peso), parte: total ? i.peso / total : 0, objetos: i.objetos }));
+    }
+
+    // Sugestão de área: a ilha mais cheia e as que têm pelo menos 35% do peso dela.
+    // Só sugere recortar quando é claro que sobra coisa solta longe: a área cai para
+    // menos da metade, o que sai pesa pouco (até 30%) e o desenho inteiro é bem maior.
+    function sugerirRecorte(d) {
+        const lista = ilhas(d);
+        if (lista.length < 2) return { ilhas: lista, escolhidas: lista.map((_, i) => i), recortar: false };
+        const maior = lista[0].peso;
+        const escolhidas = lista.map((il, i) => (il.peso >= maior * 0.35 ? i : -1)).filter(i => i >= 0);
+        const r = caixaDasIlhas(lista, escolhidas);
+        const area = (r.x1 - r.x0) * (r.y1 - r.y0), toda = Math.max(1e-9, (d.largura || 1) * (d.altura || 1));
+        const fica = escolhidas.reduce((t, i) => t + lista[i].parte, 0);
+        const ladoTodo = Math.max(d.largura || 0, d.altura || 0), ladoFica = Math.max(r.x1 - r.x0, r.y1 - r.y0);
+        return { ilhas: lista, escolhidas, recortar: area / toda < 0.5 && fica >= 0.7 && ladoTodo >= 1.5 * ladoFica, area: r };
+    }
+    function caixaDasIlhas(lista, indices, margem = 2) {
+        let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+        indices.forEach(i => { const il = lista[i]; if (!il) return; x0 = Math.min(x0, il.x0); y0 = Math.min(y0, il.y0); x1 = Math.max(x1, il.x1); y1 = Math.max(y1, il.y1); });
+        if (!isFinite(x0)) return null;
+        return { x0: x0 - margem, y0: y0 - margem, x1: x1 + margem, y1: y1 + margem };
+    }
+
+    // Recorta um desenho já importado (metros, sistema do desenho) e põe o canto do
+    // recorte em (0, 0). Linhas cortadas na borda; objetos ficam se o centro está dentro.
+    // A posição na planta (x, y, rotação, escala) continua apontando o mesmo lugar.
+    function recortar(d, r) {
+        const x0 = Math.max(0, r.x0), y0 = Math.max(0, r.y0), x1 = Math.min(d.largura, r.x1), y1 = Math.min(d.altura, r.y1);
+        if (!(x1 > x0 && y1 > y0)) throw new Error("A área escolhida está fora do desenho.");
+        const R = { x0, y0, x1, y1 };
+        const r3 = v => Math.round(v * 1000) / 1000;
+        const linhas = [];
+        let pontos = 0;
+        (d.linhas || []).forEach(l => cortarPolilinha(l.p, R).forEach(q => {
+            linhas.push({ c: l.c, p: q.map((v, i) => r3(v - (i % 2 ? y0 : x0))) });
+            pontos += q.length / 2;
+        }));
+        const objetos = (d.objetos || []).filter(o => o.x >= x0 && o.x <= x1 && o.y >= y0 && o.y <= y1).map(o => Object.assign({}, o, { x: r3(o.x - x0), y: r3(o.y - y0) }));
+        const usadas = new Map();
+        linhas.forEach(l => usadas.set(l.c, (usadas.get(l.c) || 0) + 1));
+        const pos = paraPlanta(d, x0, y0);
+        const antes = d.recorte || null;
+        return Object.assign({}, d, {
+            linhas, objetos, pontos,
+            camadas: (d.camadas || []).map((c, i) => Object.assign({}, c, { linhas: usadas.get(i) || 0 })),
+            largura: r3(x1 - x0), altura: r3(y1 - y0),
+            x: r3(pos.x), y: r3(pos.y),
+            recorte: { x0: r3(x0 + (antes ? antes.x0 : 0)), y0: r3(y0 + (antes ? antes.y0 : 0)), largura: r3(x1 - x0), altura: r3(y1 - y0),
+                original: antes ? antes.original : { largura: d.largura, altura: d.altura } }
+        });
+    }
+
+    /* ---------- revisão do desenho (0.29) ---------- */
+    // Acha o deslocamento (dx, dy) que leva o desenho NOVO para cima do ANTIGO
+    // (os dois em metros, cada um no seu sistema): antigo = novo + (dx, dy).
+    // Não depende da origem do arquivo: as linhas compridas que não mudaram de
+    // uma revisão para a outra (paredes, pilares, racks) votam no deslocamento.
+    // Devolve { dx, dy, votos, conferidas, confianca } ou null.
+    function registrar(antigo, novo, opcoes = {}) {
+        const minimo = opcoes.minimo || 1.0;          // trechos menores que isso não votam
+        const trechos = (d, max) => {
+            const lista = [];
+            (d.linhas || []).forEach(l => {
+                const c = d.camadas && d.camadas[l.c];
+                if (c && (c.uso === "oculta" || c.visivel === false)) return;
+                for (let i = 2; i < l.p.length; i += 2) {
+                    const ax = l.p[i - 2], ay = l.p[i - 1], bx = l.p[i], by = l.p[i + 1];
+                    const L = Math.hypot(bx - ax, by - ay);
+                    if (L < minimo) continue;
+                    let ang = Math.atan2(by - ay, bx - ax) * 180 / Math.PI;
+                    ang = ((ang % 180) + 180) % 180;
+                    lista.push({ ax, ay, bx, by, L, ang });
+                }
+            });
+            lista.sort((u, v) => v.L - u.L);
+            return max ? lista.slice(0, max) : lista;
+        };
+        const velhos = trechos(antigo, 400), novos = trechos(novo, 0);
+        if (!velhos.length || !novos.length) return null;
+        // índice dos novos por (comprimento em 2 cm, ângulo em 0,5°)
+        const chave = (L, a) => Math.round(L * 50) + ":" + Math.round(a * 2) % 360;
+        const indice = new Map();
+        novos.forEach(t => { const k = chave(t.L, t.ang); if (!indice.has(k)) indice.set(k, []); indice.get(k).push(t); });
+        const votos = new Map();
+        const votar = (dx, dy) => { const k = Math.round(dx * 50) + "," + Math.round(dy * 50); votos.set(k, (votos.get(k) || 0) + 1); };
+        velhos.forEach(v => {
+            const vistos = new Set();
+            for (const dL of [-1, 0, 1]) for (const dA of [-1, 0, 1]) {
+                const lista = indice.get((Math.round(v.L * 50) + dL) + ":" + ((Math.round(v.ang * 2) + dA + 360) % 360));
+                if (!lista) continue;
+                lista.forEach(n => {
+                    if (vistos.has(n)) return;
+                    vistos.add(n);
+                    // mesma direção ou invertida
+                    votar(v.ax - n.ax, v.ay - n.ay);
+                    votar(v.ax - n.bx, v.ay - n.by);
+                });
+            }
+        });
+        let melhor = null, mais = 0;
+        votos.forEach((n, k) => { if (n > mais) { mais = n; melhor = k; } });
+        if (!melhor) return null;
+        // refina: média dos votos das células vizinhas da vencedora
+        const [kx, ky] = melhor.split(",").map(Number);
+        let sx = 0, sy = 0, sn = 0;
+        for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) { const n = votos.get((kx + i) + "," + (ky + j)) || 0; sx += (kx + i) * n; sy += (ky + j) * n; sn += n; }
+        return { dx: Math.round(sx / sn / 50 * 1000) / 1000, dy: Math.round(sy / sn / 50 * 1000) / 1000, votos: mais, conferidas: velhos.length, confianca: Math.min(1, mais / velhos.length) };
+    }
+
+    // O que mudou entre dois desenhos já no mesmo sistema (o novo deslocado por dx, dy):
+    // trechos (em 5 cm) que só existem num deles. Devolve { novos, removidos, iguais }
+    // com os trechos [x0, y0, x1, y1] no sistema do ANTIGO (no máximo "limite" de cada).
+    function diferencas(antigo, novo, dx = 0, dy = 0, limite = 20000, borda = null) {
+        const k5 = v => Math.round(v * 20);
+        const chave = (ax, ay, bx, by) => { const a = k5(ax) + "," + k5(ay), b = k5(bx) + "," + k5(by); return a < b ? a + "|" + b : b + "|" + a; };
+        const juntar = (d, ox, oy) => {
+            const m = new Map();
+            (d.linhas || []).forEach(l => {
+                const c = d.camadas && d.camadas[l.c];
+                if (c && (c.uso === "oculta" || c.visivel === false)) return;
+                for (let i = 2; i < l.p.length; i += 2) {
+                    const t = [l.p[i - 2] + ox, l.p[i - 1] + oy, l.p[i] + ox, l.p[i + 1] + oy];
+                    if (Math.hypot(t[2] - t[0], t[3] - t[1]) < 0.05) continue;
+                    m.set(chave(...t), t);
+                }
+            });
+            return m;
+        };
+        const velho = juntar(antigo, 0, 0), recente = juntar(novo, dx, dy);
+        // tolera o arredondamento da simplificação: uma ponta a 5 cm conta como igual
+        const perto = (mapa, t) => {
+            for (const ex of [-1, 0, 1]) for (const ey of [-1, 0, 1]) for (const fx of [-1, 0, 1]) for (const fy of [-1, 0, 1]) {
+                const a = (k5(t[0]) + ex) + "," + (k5(t[1]) + ey), b = (k5(t[2]) + fx) + "," + (k5(t[3]) + fy);
+                if (mapa.has(a < b ? a + "|" + b : b + "|" + a)) return true;
+            }
+            return false;
+        };
+        const novos = [], removidos = [];
+        let iguais = 0;
+        // na borda do recorte as linhas são cortadas de jeitos diferentes: não conta
+        if (borda) {
+            const naBorda = (x, y) => Math.abs(x - borda.x0) < 0.06 || Math.abs(x - borda.x1) < 0.06 || Math.abs(y - borda.y0) < 0.06 || Math.abs(y - borda.y1) < 0.06;
+            [velho, recente].forEach(m => m.forEach((t, k) => { if (naBorda(t[0], t[1]) || naBorda(t[2], t[3])) m.delete(k); }));
+        }
+        recente.forEach(t => { if (perto(velho, t)) iguais++; else if (novos.length < limite) novos.push(t); });
+        velho.forEach(t => { if (!perto(recente, t) && removidos.length < limite) removidos.push(t); });
+        return { novos, removidos, iguais };
     }
 
     /* ---------- posição do desenho na planta ---------- */
@@ -616,7 +886,7 @@
         return lista;
     }
 
-    const Dxf = { ler, lerArquivo, paraDesenho, simplificarPts, paraPlanta, daPlanta, alinharDoisPontos, verticeMaisPerto, paredesNaPlanta, UNIDADES, LIMITE_PONTOS, LIMITE_ENTIDADES, LIMITE_BYTES };
+    const Dxf = { ler, lerArquivo, paraDesenho, simplificarPts, ilhas, sugerirRecorte, caixaDasIlhas, recortar, registrar, diferencas, paraPlanta, daPlanta, alinharDoisPontos, verticeMaisPerto, paredesNaPlanta, UNIDADES, LIMITE_PONTOS, LIMITE_ENTIDADES, LIMITE_BYTES };
     if (typeof module !== "undefined" && module.exports) module.exports = Dxf;
     else raiz.Dxf = Dxf;
 })(typeof window !== "undefined" ? window : globalThis);

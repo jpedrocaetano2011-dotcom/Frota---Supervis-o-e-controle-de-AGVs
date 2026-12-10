@@ -18,7 +18,10 @@
 const InterpretarPlanta = (function () {
     "use strict";
     const esc = t => String(t ?? "").replace(/[&<>"']/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
+    // 0.28: o que é desenho de apoio (marcação, legenda, cota, mobília pequena) não vira objeto
+    const IGNORAVEIS = /defpoints|demarc|legenda|\bcota|dimens|texto|\btext|hach|tracejad|localiza|\binfo\b|carimbo|selo|moldura|cadeira|chair|cal[cç]ada|tapete|vegeta|arvore|árvore|planta.?baixa|viewport|^am_|_clayer|visible|hidden|aresta/i;
     const REGRAS = [
+        [/operador|operator|funcion[aá]rio/i, "PESSOA"],
         [/pilar|column|coluna|\bcol\b|pillar/i, "PILAR"], [/cnc|usinag|machining/i, "CNC"], [/torno|lathe/i, "TORNO"], [/prensa|press\b/i, "PRENSA"],
         [/injet|injection/i, "INJETORA"], [/robo|robot/i, "CELULA_ROBO"], [/solda|weld/i, "SOLDA"], [/esteira|conveyor|transportador/i, "ESTEIRA"],
         [/porta.?palete|pallet.?rack|\brack/i, "PORTA_PALETE"], [/flow/i, "FLOW_RACK"], [/prat|estante|shelf/i, "PRATELEIRA"], [/palete|pallet/i, "PALETE"],
@@ -28,15 +31,44 @@ const InterpretarPlanta = (function () {
         [/maq|m[áa]quina|machine|equip/i, "MAQUINA"], [/parede|wall|alvenaria|muro/i, "PAREDE"]
     ];
     const IGNORAR = "IGNORAR", AUTO = "AUTO";
+    const MALHA_MIN = 6;      // a partir daqui, "pilar pela forma" exige estar numa malha
 
     function porNome(texto) {
         const r = REGRAS.find(([re]) => re.test(String(texto || "")));
         return r ? r[1] : null;
     }
+    const ehApoio = texto => IGNORAVEIS.test(String(texto || ""));
+
+    // 0.28: pilar de verdade está numa malha de vãos grandes: tem outro igual na mesma
+    // coluna (mesmo x) a 3 m ou mais, e outro na mesma fila (mesmo y) a 3 m ou mais.
+    // Válvulas, vasos e peças de bancada se alinham também, mas bem juntinhas.
+    function alinhados(itens, tol = 0.1, vao = 3) {
+        const ok = new Set();
+        if (itens.length < 4) return ok;
+        const marca = (eixo, outro) => {
+            const ord = itens.map((o, i) => i).sort((a, b) => itens[a][eixo] - itens[b][eixo]);
+            const sim = new Uint8Array(itens.length);
+            let ini = 0;
+            for (let k = 1; k <= ord.length; k++) {
+                if (k < ord.length && itens[ord[k]][eixo] - itens[ord[k - 1]][eixo] <= tol) continue;
+                // ord[ini..k-1] é uma "coluna": vale para quem tem outro dela a >= vao de distância
+                if (k - ini >= 2) {
+                    let menor = Infinity, maior = -Infinity;
+                    for (let j = ini; j < k; j++) { const v = itens[ord[j]][outro]; if (v < menor) menor = v; if (v > maior) maior = v; }
+                    for (let j = ini; j < k; j++) { const v = itens[ord[j]][outro]; if (Math.max(v - menor, maior - v) >= vao) sim[ord[j]] = 1; }
+                }
+                ini = k;
+            }
+            return sim;
+        };
+        const sx = marca("x", "y"), sy = marca("y", "x");
+        itens.forEach((o, i) => { if (sx[i] && sy[i]) ok.add(o); });
+        return ok;
+    }
     // sem nome que ajude: pela forma (m)
     function porForma(o) {
         const L = Math.max(o.w, o.h), l = Math.min(o.w, o.h);
-        if (o.f === "CIRC") return o.w <= 1.2 ? "PILAR" : IGNORAR;
+        if (o.f === "CIRC") return o.w >= 0.25 && o.w <= 1.2 ? "PILAR" : IGNORAR;   // e só se alinhado (porFormaItem)
         if (L < 0.2) return IGNORAR;
         if (L <= 1.0 && l >= 0.15 && L / l < 1.6) return "PILAR";
         if (l < 0.3 && L >= 2) return "PAREDE";
@@ -80,13 +112,25 @@ const InterpretarPlanta = (function () {
             const mid = a => a[Math.floor(a.length / 2)];
             g.tamanho = { w: mid(ws), h: mid(hs) };
             const nome = g.forma === "BLOCO" ? (porNome(g.rotulo) || porNome(g.camada)) : porNome(g.camada);
-            g.origem = perfil[g.chave] ? "perfil" : nome ? "nome" : "forma";
-            g.sugestao = perfil[g.chave] || nome || (g.forma === "BLOCO" ? porForma({ f: "RET", w: g.tamanho.w, h: g.tamanho.h }) : AUTO);
+            const apoio = !nome && (g.forma === "BLOCO" ? ehApoio(g.rotulo) && ehApoio(g.camada) || ehApoio(g.rotulo) : ehApoio(g.camada));
+            g.origem = perfil[g.chave] ? "perfil" : nome ? "nome" : apoio ? "apoio" : "forma";
+            g.alinhados = alinhados(g.itens);
+            let sug = perfil[g.chave] || nome || (apoio ? IGNORAR : g.forma === "BLOCO" ? porForma({ f: "RET", w: g.tamanho.w, h: g.tamanho.h }) : AUTO);
+            // pela forma, "pilar" só se o grupo forma uma malha (senão é válvula, vaso, mesa redonda...)
+            if (g.origem === "forma" && sug === "PILAR" && g.itens.length >= MALHA_MIN && g.alinhados.size < g.itens.length * 0.5) sug = IGNORAR;
+            if (g.origem === "forma" && sug === AUTO && !g.itens.some(o => porFormaItem(o, g) !== IGNORAR)) sug = IGNORAR;
+            g.sugestao = sug;
             return g;
         }).sort((a, b) => b.itens.length - a.itens.length);
     }
 
     // objetos do layout para a planta, com as escolhas { chave: tipo }
+    function porFormaItem(o, g) {
+        const t = porForma(o);
+        // grupo grande: só os alinhados numa malha; poucos (1 a 5): vale a forma
+        return t === "PILAR" && g && g.alinhados && g.itens.length >= MALHA_MIN && !g.alinhados.has(o) ? IGNORAR : t;
+    }
+
     function gerar(planta, lista, escolhas) {
         const d = planta.desenho;
         const novos = [];
@@ -96,7 +140,7 @@ const InterpretarPlanta = (function () {
             const escolha = escolhas[g.chave] || g.sugestao;
             if (escolha === IGNORAR) return;
             g.itens.forEach(o => {
-                const tipo = escolha === AUTO ? porForma(o) : escolha;
+                const tipo = escolha === AUTO ? porFormaItem(o, g) : escolha;
                 if (tipo === IGNORAR || !Planta.TIPOS_LAYOUT[tipo]) return;
                 const c = Dxf.paraPlanta(d, o.x, o.y);
                 const e = d.escala || 1;
@@ -120,7 +164,7 @@ const InterpretarPlanta = (function () {
         fundo.className = "modal-overlay ativo";
         const opcoes = (g, atual) => [[IGNORAR, "— ignorar —"]].concat(g.forma === "BLOCO" ? [] : [[AUTO, "pela forma (cada um)"]]).concat(tipos)
             .map(([v, t]) => `<option value="${v}" ${v === atual ? "selected" : ""}>${esc(t)}</option>`).join("");
-        const origens = { perfil: "do perfil do cliente", nome: "pelo nome", forma: "pela forma" };
+        const origens = { perfil: "do perfil do cliente", nome: "pelo nome", forma: "pela forma", apoio: "desenho de apoio (marcação, legenda, mobília)" };
         fundo.innerHTML = `
             <div class="modal interp-modal" role="dialog" aria-modal="true" aria-labelledby="interpTitulo">
                 <div class="modal-cabecalho"><div><h2 id="interpTitulo">Interpretar a planta em 3D</h2>

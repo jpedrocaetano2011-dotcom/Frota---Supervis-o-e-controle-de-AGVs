@@ -488,6 +488,88 @@ const Planta3D = (function () {
 
     /* ---------------- a vista ---------------- */
 
+    // 0.28: junta as malhas paradas de um grupo numa malha por material.
+    // Uma planta de DXF tem milhares de objetos e cada um vira dezenas de caixas;
+    // desenhar cada caixa separada (uma chamada à placa de vídeo cada, e de novo
+    // para a sombra) era o que travava a vista. Fundidas, são poucas dezenas.
+    // comDono = true: guarda que faixa de triângulos é de qual objeto (para o clique).
+    function fundirMalhas(grupo, comDono) {
+        grupo.updateMatrixWorld(true);
+        // 0.29: as malhas ficam no próprio grupo (que pode estar deslocado: andar de cima)
+        const inversa = grupo.matrixWorld.clone().invert();
+        const baldes = new Map(), sair = [];
+        grupo.traverse(m => {
+            if (!m.isMesh || m.userData.glb || m.userData.naoFundir || m.userData.fundida) return;
+            const mt = m.material, g = m.geometry;
+            if (!mt || Array.isArray(mt) || mt.map || !g || !g.attributes.position || g.morphAttributes?.position) return;
+            let dono = null;
+            if (comDono) { let o = m; while (o && o !== grupo && !o.userData?.tipo) o = o.parent; dono = o && o !== grupo ? o.userData : null; }
+            const chave = mt.uuid + (m.castShadow ? "s" : "-") + (m.receiveShadow ? "r" : "-") + (m.matrixWorld.determinant() < 0 ? "e" : "");
+            if (!baldes.has(chave)) baldes.set(chave, { mt, sombra: m.castShadow, recebe: m.receiveShadow, itens: [], nv: 0, ni: 0 });
+            const b = baldes.get(chave);
+            const nv = g.attributes.position.count, ni = g.index ? g.index.count : nv;
+            b.itens.push({ g, mw: inversa.clone().multiply(m.matrixWorld), dono, nv, ni });
+            b.nv += nv; b.ni += ni;
+            sair.push(m);
+        });
+        if (!sair.length) return 0;
+        sair.forEach(m => m.parent && m.parent.remove(m));
+        // objetos que ficaram vazios saem da cena (o clique agora vem pela malha fundida)
+        for (let i = grupo.children.length - 1; i >= 0; i--) {
+            const c = grupo.children[i];
+            let tem = false;
+            c.traverse(o => { if (o !== c && (o.isMesh || o.isLine || o.isPoints || o.isSprite)) tem = true; });
+            if (!tem && !c.isMesh) grupo.remove(c);
+        }
+        const v = new THREE.Vector3(), nm = new THREE.Matrix3();
+        let malhas = 0;
+        baldes.forEach(b => {
+            const pos = new Float32Array(b.nv * 3), nor = new Float32Array(b.nv * 3);
+            const idx = b.nv > 65535 ? new Uint32Array(b.ni) : new Uint16Array(b.ni);
+            const faixas = comDono ? [] : null;
+            let ov = 0, oi = 0;
+            const vistos = new Set();
+            b.itens.forEach(it => {
+                const P = it.g.attributes.position, N = it.g.attributes.normal;
+                nm.getNormalMatrix(it.mw);
+                for (let i = 0; i < it.nv; i++) {
+                    v.fromBufferAttribute(P, i).applyMatrix4(it.mw);
+                    pos[(ov + i) * 3] = v.x; pos[(ov + i) * 3 + 1] = v.y; pos[(ov + i) * 3 + 2] = v.z;
+                    if (N) {
+                        v.fromBufferAttribute(N, i).applyMatrix3(nm).normalize();
+                        nor[(ov + i) * 3] = v.x; nor[(ov + i) * 3 + 1] = v.y; nor[(ov + i) * 3 + 2] = v.z;
+                    }
+                }
+                if (it.g.index) { const I = it.g.index.array; for (let k = 0; k < it.ni; k++) idx[oi + k] = I[k] + ov; }
+                else for (let k = 0; k < it.ni; k++) idx[oi + k] = ov + k;
+                if (faixas && (!faixas.length || faixas[faixas.length - 1] !== it.dono)) faixas.push(oi / 3, it.dono);
+                ov += it.nv; oi += it.ni;
+                if (!vistos.has(it.g)) { vistos.add(it.g); it.g.dispose(); }
+            });
+            const geo = new THREE.BufferGeometry();
+            geo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+            geo.setAttribute("normal", new THREE.BufferAttribute(nor, 3));
+            geo.setIndex(new THREE.BufferAttribute(idx, 1));
+            geo.computeBoundingBox(); geo.computeBoundingSphere();
+            const malha = new THREE.Mesh(geo, b.mt);
+            malha.castShadow = b.sombra; malha.receiveShadow = b.recebe;
+            malha.matrixAutoUpdate = false;
+            malha.userData = { fundida: true, faixas };
+            grupo.add(malha);
+            malhas++;
+        });
+        return malhas;
+    }
+    // triângulo -> objeto do layout (faixas = [triânguloInicial, dono, ...] em ordem)
+    function donoDaFace(faixas, face) {
+        let a = 0, b = faixas.length / 2 - 1, r = null;
+        while (a <= b) {
+            const m = (a + b) >> 1;
+            if (faixas[m * 2] <= face) { r = faixas[m * 2 + 1]; a = m + 1; } else b = m - 1;
+        }
+        return r;
+    }
+
     function criarVista(container, opcoes = {}) {
         const mat = materiais();
         const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false, preserveDrawingBuffer: Boolean(opcoes.capturar) });
@@ -519,14 +601,18 @@ const Planta3D = (function () {
         cena.add(sol);
         cena.add(sol.target);
 
-        const grupos = { piso: new THREE.Group(), desenho: new THREE.Group(), galpao: new THREE.Group(), fitas: new THREE.Group(), objetos: new THREE.Group(), nos: new THREE.Group(), agvs: new THREE.Group() };
+        const grupos = { piso: new THREE.Group(), desenho: new THREE.Group(), galpao: new THREE.Group(), fitas: new THREE.Group(), objetos: new THREE.Group(), nos: new THREE.Group(), elevadores: new THREE.Group(), agvs: new THREE.Group() };
         Object.values(grupos).forEach(gr => cena.add(gr));
 
         const estado = {
             planta: null, revisao: null, chave: "", largura: 20, altura: 12,
             alvo: new THREE.Vector3(10, 0, -6), azimute: -Math.PI / 4 * 1.0 + Math.PI, elevacao: 0.62, distancia: 30,
             seguir: null, girar: false, ativo: true, ultimo: performance.now(), agvs: new Map(), dados: [], vista: "iso", geracao: 0, glb: { pedidos: 0, prontos: 0, erros: [] },
-            clicar: typeof opcoes.aoClicar === "function" ? opcoes.aoClicar : null, escuro: escuro()
+            clicar: typeof opcoes.aoClicar === "function" ? opcoes.aoClicar : null, escuro: escuro(),
+            // 0.29: estado da cabine de cada elevador (do Eciton I/O): (id) => { estado, andar, alvo, dono } | null
+            estadoElevador: typeof opcoes.estadoElevador === "function" ? opcoes.estadoElevador
+                : (id => (typeof Dispositivos !== "undefined" && Dispositivos.dadosElevador ? Dispositivos.dadosElevador(id) : null)),
+            foco: opcoes.ambiente || null
         };
 
         // mapa (x, y) -> mundo (x, 0, -y)
@@ -547,20 +633,16 @@ const Planta3D = (function () {
             hemi.intensity = estado.escuro ? 0.8 : 1.1;
         }
 
-        function construirPlanta(p) {
-            ["piso", "desenho", "galpao", "fitas", "objetos", "nos"].forEach(k => limpar(grupos[k]));
-            const geracao = ++estado.geracao;
-            estado.glb = { pedidos: 0, prontos: 0, erros: [] };
+        // 0.29: um ambiente (andar ou área) nos grupos G (deslocados para a cota e a posição dele)
+        function construirAmbiente(p, G, geracao) {
             const W = p.dimensoes.largura, H = p.dimensoes.altura;
-            estado.largura = W; estado.altura = H;
-            aplicarTema();
             const corPiso = estado.escuro ? COR.pisoEscuro : COR.piso;
             const piso = new THREE.Mesh(new THREE.PlaneGeometry(W, H), mat(corPiso, { roughness: 0.92 }));
             piso.rotation.x = -Math.PI / 2; piso.position.set(W / 2, 0, -H / 2); piso.receiveShadow = true;
-            grupos.piso.add(piso);
+            G.piso.add(piso);
             // contorno do galpão: mureta
             [[W / 2, 0, W, 0.2], [W / 2, H, W, 0.2], [0, H / 2, 0.2, H], [W, H / 2, 0.2, H]].forEach(([x, y, w, d]) => {
-                const m = caixa(mat, grupos.piso, w, 0.35, d, 0, 0, 0, estado.escuro ? 0x4A535D : 0xA9B0B8);
+                const m = caixa(mat, G.piso, w, 0.35, d, 0, 0, 0, estado.escuro ? 0x4A535D : 0xA9B0B8);
                 m.position.x = x; m.position.z = -y;
             });
             // grade leve no piso (a cada 5 m)
@@ -569,7 +651,7 @@ const Planta3D = (function () {
             for (let y = 0; y <= H; y += 5) linhas.push(0, 0.002, -y, W, 0.002, -y);
             const gl = new THREE.BufferGeometry();
             gl.setAttribute("position", new THREE.Float32BufferAttribute(linhas, 3));
-            grupos.piso.add(new THREE.LineSegments(gl, new THREE.LineBasicMaterial({ color: estado.escuro ? 0x39424C : 0xB3BAC1, transparent: true, opacity: 0.6 })));
+            G.piso.add(new THREE.LineSegments(gl, new THREE.LineBasicMaterial({ color: estado.escuro ? 0x39424C : 0xB3BAC1, transparent: true, opacity: 0.6 })));
 
             // objetos
             const tipos = Planta.TIPOS_LAYOUT;
@@ -612,12 +694,12 @@ const Planta3D = (function () {
                 } else {
                     const f = FABRICA[o.tipo] || FABRICA.MAQUINA;
                     f(mat, g, o, h);
-                    if (o.modelo3d) trocarPorGlb(g, o, geracao);
+                    if (o.modelo3d) { g.traverse(m => { m.userData.naoFundir = true; }); trocarPorGlb(g, o, geracao); }
                 }
-                grupos.objetos.add(g);
+                G.objetos.add(g);
             });
-            construirDesenho(p);
-            if (p.galpao3d) colocarGalpao(p.galpao3d, geracao);
+            construirDesenho(p, G);
+            if (p.galpao3d) colocarGalpao(p.galpao3d, geracao, G.galpao);
 
             // fitas no chão
             (p.segmentos || []).forEach(s => {
@@ -642,14 +724,14 @@ const Planta3D = (function () {
                         m.rotation.z = Math.atan2(y1 - y0, x1 - x0);
                         m.position.copy(mundo((x0 + x1) / 2, (y0 + y1) / 2, 0.006));
                         m.receiveShadow = true;
-                        grupos.fitas.add(m);
+                        G.fitas.add(m);
                     }
                 }
                 (s.tags || []).forEach(t => {
                     const q = Planta.pontoNoSegmento(p, s, s.a, t.distancia);
                     const m = new THREE.Mesh(new THREE.PlaneGeometry(0.09, 0.09), mat(COR.tag));
                     m.rotation.x = -Math.PI / 2; m.position.copy(mundo(q.x, q.y, 0.008));
-                    grupos.fitas.add(m);
+                    G.fitas.add(m);
                 });
             });
             // pontos: estação (moldura verde), espera (losango âmbar), berço (roxo), tag
@@ -657,7 +739,7 @@ const Planta3D = (function () {
                 if (no.rfid) {
                     const m = new THREE.Mesh(new THREE.PlaneGeometry(0.1, 0.1), mat(COR.tag));
                     m.rotation.x = -Math.PI / 2; m.position.copy(mundo(no.x, no.y, 0.009));
-                    grupos.nos.add(m);
+                    G.nos.add(m);
                 }
                 const cor = no.tipo === "ESTACAO" ? 0x2EAF5B : no.tipo === "ESPERA" ? 0xF2B705 : no.tipo === "BERCO" ? 0x9B5CFF : null;
                 if (!cor) return;
@@ -666,19 +748,62 @@ const Planta3D = (function () {
                 anel.rotation.x = -Math.PI / 2;
                 if (no.tipo === "ESPERA") anel.rotation.z = Math.PI / 4;
                 anel.position.copy(mundo(no.x, no.y, 0.01));
-                grupos.nos.add(anel);
+                G.nos.add(anel);
             });
+        }
+
+        // A cena inteira: um ambiente (como sempre) ou vários, empilhados pela cota
+        function construirPlanta(p) {
+            ["piso", "desenho", "galpao", "fitas", "objetos", "nos", "elevadores"].forEach(k => limpar(grupos[k]));
+            const geracao = ++estado.geracao;
+            estado.glb = { pedidos: 0, prontos: 0, erros: [] };
+            aplicarTema();
+            estado.ambs = new Map();
+            estado.malhas = 0;
+            const multi = Planta.multiAmbiente && Planta.multiAmbiente(p);
+            let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity, topo = 0;
+            (multi ? Planta.ambientes(p) : [null]).forEach(a => {
+                const vista = a ? Planta.vistaAmbiente(p, a.id) : p;
+                const ox = a ? (a.x || 0) : 0, oy = a ? (a.y || 0) : 0, cota = a && a.tipo === "andar" ? (a.cota || 0) : 0;
+                let G = grupos;
+                if (a) {
+                    G = {};
+                    ["piso", "desenho", "galpao", "fitas", "objetos", "nos"].forEach(k => { const g = new THREE.Group(); g.position.set(ox, cota, -oy); g.userData.amb = a.id; grupos[k].add(g); G[k] = g; });
+                }
+                construirAmbiente(vista, G, geracao);
+                const W = vista.dimensoes.largura, H = vista.dimensoes.altura;
+                x0 = Math.min(x0, ox); y0 = Math.min(y0, oy); x1 = Math.max(x1, ox + W); y1 = Math.max(y1, oy + H); topo = Math.max(topo, cota);
+                estado.ambs.set(a ? a.id : "", { G, ox, oy, cota, W, H, tipo: a ? a.tipo : "andar", nome: a ? a.nome : "" });
+                if (a) estado.malhas += fundirMalhas(G.objetos, true) + fundirMalhas(G.fitas, false) + fundirMalhas(G.nos, false) + fundirMalhas(G.piso, false);
+            });
+            if (multi) construirElevadores(p);
+            const W = x1 - x0, H = y1 - y0;
+            estado.largura = W; estado.altura = H; estado.origem = { x: x0, y: y0 }; estado.topo = topo;
             // sol e sombras cobrindo a planta
-            const raio = Math.hypot(W, H) / 2 + 5;
-            sol.position.set(W * 0.3, raio * 1.2, -H * 0.2 + raio * 0.6);
-            sol.target.position.set(W / 2, 0, -H / 2);
+            const raio = Math.hypot(W, H) / 2 + 5 + topo;
+            sol.position.set(x0 + W * 0.3, raio * 1.2 + topo, -(y0 + H * 0.2) + raio * 0.6);
+            sol.target.position.set(x0 + W / 2, 0, -(y0 + H / 2));
             Object.assign(sol.shadow.camera, { left: -raio, right: raio, top: raio, bottom: -raio, near: 1, far: raio * 4 });
             sol.shadow.camera.updateProjectionMatrix();
+            // 0.28: tudo o que não se mexe vira poucas malhas (objetos, fitas e pontos)
+            estado.nObjetos = (p.layout || []).length;
+            if (!multi) {
+                estado.nFitas = grupos.fitas.children.length;
+                estado.malhas = fundirMalhas(grupos.objetos, true) + fundirMalhas(grupos.fitas, false) + fundirMalhas(grupos.nos, false) + fundirMalhas(grupos.piso, false);
+            } else estado.nFitas = p.segmentos.length;
+            aplicarFoco();
+            // câmera, névoa e zoom do tamanho da planta (uma planta de 300 m sumia na névoa)
+            const tamanho = Math.max(W, H, topo * 2);
+            camera.far = Math.max(800, tamanho * 6);
+            camera.updateProjectionMatrix();
+            estado.zoomMax = Math.max(300, tamanho * 3);
+            if (cena.fog) { cena.fog.near = Math.max(120, tamanho * 1.6); cena.fog.far = Math.max(400, tamanho * 5); }
+            estado.sujo = true;
             if (!estado.planta) enquadrar();
         }
 
         // Desenho do CAD (0.17): as linhas no chão; camadas de parede viram paredes de 2,5 m
-        function construirDesenho(p) {
+        function construirDesenho(p, G = grupos) {
             const d = p.desenho;
             if (!d || !Array.isArray(d.linhas)) return;
             const a = (d.rotacao || 0) * Math.PI / 180, e = d.escala || 1, c = Math.cos(a), s = Math.sin(a);
@@ -700,7 +825,7 @@ const Planta3D = (function () {
             if (linhas.length) {
                 const g = new THREE.BufferGeometry();
                 g.setAttribute("position", new THREE.Float32BufferAttribute(linhas, 3));
-                grupos.desenho.add(new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color: estado.escuro ? 0x8A96A3 : 0x55606B, transparent: true, opacity: Math.max(0.25, Math.min(1, d.opacidade ?? 0.6)) })));
+                G.desenho.add(new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color: estado.escuro ? 0x8A96A3 : 0x55606B, transparent: true, opacity: Math.max(0.25, Math.min(1, d.opacidade ?? 0.6)) })));
             }
             if (paredes.length) {
                 const g = new THREE.BufferGeometry();
@@ -708,7 +833,7 @@ const Planta3D = (function () {
                 g.computeVertexNormals();
                 const m = new THREE.Mesh(g, mat(estado.escuro ? 0x56606B : COR.parede, { side: THREE.DoubleSide, roughness: 0.85 }));
                 m.castShadow = true; m.receiveShadow = true;
-                grupos.desenho.add(m);
+                G.desenho.add(m);
             }
             estado.paredesDesenho = nParedes;
         }
@@ -730,6 +855,7 @@ const Planta3D = (function () {
                 limpar(g);
                 g.add(pivo);
                 estado.glb.prontos++;
+                estado.sujo = true;
             }).catch(erro => {
                 if (geracao !== estado.geracao) return;
                 estado.glb.erros.push(`${o.nome || o.id}: ${erro.message}`);
@@ -737,7 +863,7 @@ const Planta3D = (function () {
             });
         }
         // Galpão: a origem do GLB vai em (x, y) da planta, girado e em escala
-        function colocarGalpao(gp, geracao) {
+        function colocarGalpao(gp, geracao, destino = grupos.galpao) {
             estado.glb.pedidos++;
             modeloGlb(gp.modelo).then(modelo => {
                 if (geracao !== estado.geracao) return;
@@ -747,8 +873,9 @@ const Planta3D = (function () {
                 pivo.rotation.y = (gp.rotacao || 0) * Math.PI / 180;
                 pivo.scale.setScalar(gp.escala || 1);
                 pivo.add(copia);
-                grupos.galpao.add(pivo);
+                destino.add(pivo);
                 estado.glb.prontos++;
+                estado.sujo = true;
             }).catch(erro => {
                 if (geracao !== estado.geracao) return;
                 estado.glb.erros.push(`galpão: ${erro.message}`);
@@ -763,9 +890,115 @@ const Planta3D = (function () {
             return Math.max(8, Math.hypot(estado.largura, estado.altura) / 2 / Math.tan(Math.min(vfov, hfov) / 2) * 0.92);
         }
         function enquadrar() {
-            estado.alvo.set(estado.largura / 2, 0, -estado.altura / 2);
+            const o = estado.origem || { x: 0, y: 0 };
+            const foco = estado.foco && estado.ambs && estado.ambs.get(estado.foco);
+            estado.alvo.set(o.x + estado.largura / 2, foco ? foco.cota : 0, -(o.y + estado.altura / 2));
             estado.distancia = distanciaParaCaber();
             estado.mexeu = false;
+        }
+
+        /* ---------- ambientes e elevadores (0.29) ---------- */
+        // posição no mundo de (x, y) de um ambiente (o deslocamento e a cota dele)
+        function noAmbiente(ambId, x, y, h = 0) {
+            const a = estado.ambs && (estado.ambs.get(ambId || "") || estado.ambs.get(Planta.ambientePrincipal(estado.planta || {})));
+            if (!a || !estado.ambs || estado.ambs.size < 2) return mundo(x, y, h);
+            return new THREE.Vector3(a.ox + x, a.cota + h, -(a.oy + y));
+        }
+        // Foco: o ambiente escolhido nas abas. Andares acima dele somem (vê-se o andar de cima).
+        function aplicarFoco() {
+            if (!estado.ambs || estado.ambs.size < 2) return;
+            const foco = estado.ambs.get(estado.foco) || null;
+            estado.ambs.forEach((a, id) => {
+                const acima = foco && a.tipo === "andar" && foco.tipo === "andar" && a.cota > foco.cota + 0.01;
+                Object.values(a.G).forEach(g => { g.visible = !acima; });
+            });
+            estado.agvs.forEach(item => { const a = estado.ambs.get(item.amb || ""); item.partes.grupo.visible = !(foco && a && a.tipo === "andar" && a.cota > foco.cota + 0.01 && !item.subindo); });
+            estado.sujo = true;
+        }
+        function focar(id) {
+            estado.foco = id || null;
+            aplicarFoco();
+            if (!estado.mexeu) enquadrar();
+            else {
+                const a = estado.ambs && estado.ambs.get(id);
+                if (a) estado.voo = { de: estado.alvo.clone(), para: new THREE.Vector3(estado.alvo.x, a.cota, estado.alvo.z), d0: estado.distancia, d1: estado.distancia, t: 0 };
+            }
+        }
+        // Elevadores: a caixa (poço) entre as paradas e a cabine, que anda com o estado do Eciton I/O
+        function construirElevadores(p) {
+            estado.elevadores = new Map();
+            (p.elevadores || []).forEach(e => {
+                const paradas = Planta.paradasDoElevador(p, e.id);
+                if (paradas.length < 1) return;
+                const pos = paradas.map(n => ({ n, v: noAmbiente(Planta.ambienteDe(p, n), n.x, n.y, 0) }));
+                const g = new THREE.Group();
+                const lado = 1.7, altCabine = 2.3;
+                // poço: do piso da parada mais baixa até o teto da mais alta
+                const baixo = Math.min(...pos.map(q => q.v.y)), alto = Math.max(...pos.map(q => q.v.y)) + altCabine + 0.3;
+                const base = pos[0].v;
+                const poco = new THREE.Mesh(new THREE.BoxGeometry(lado + 0.2, alto - baixo, lado + 0.2),
+                    new THREE.MeshStandardMaterial({ color: 0x7FB3C8, transparent: true, opacity: 0.12, depthWrite: false, roughness: 0.3, metalness: 0.1 }));
+                poco.position.set(base.x, baixo + (alto - baixo) / 2, base.z);
+                poco.userData.naoFundir = true;
+                g.add(poco);
+                const arestas = new THREE.LineSegments(new THREE.EdgesGeometry(poco.geometry), new THREE.LineBasicMaterial({ color: 0x0B7285, transparent: true, opacity: 0.55 }));
+                arestas.position.copy(poco.position);
+                g.add(arestas);
+                // cabine
+                const cabine = new THREE.Group();
+                const piso = new THREE.Mesh(new THREE.BoxGeometry(lado, 0.06, lado), mat(0x5B6770));
+                piso.position.y = 0.03; cabine.add(piso);
+                const teto = new THREE.Mesh(new THREE.BoxGeometry(lado, 0.08, lado), mat(0x8C969E));
+                teto.position.y = altCabine; cabine.add(teto);
+                const vidro = new THREE.MeshStandardMaterial({ color: 0x9CCFE0, transparent: true, opacity: 0.28, depthWrite: false, roughness: 0.15 });
+                [[0, -lado / 2], [-lado / 2, 0], [lado / 2, 0]].forEach(([x, z], i) => {
+                    const w = new THREE.Mesh(new THREE.BoxGeometry(i ? 0.04 : lado, altCabine, i ? lado : 0.04), vidro);
+                    w.position.set(x, altCabine / 2, z); cabine.add(w);
+                });
+                // a porta fica do lado oposto ao "porta" (para onde o Atta olha ao entrar)
+                cabine.rotation.y = ((paradas[0].porta || 0) - 90) * Math.PI / 180;
+                cabine.position.copy(base);
+                g.add(cabine);
+                grupos.elevadores.add(g);
+                estado.elevadores.set(e.id, { e, paradas, pos, cabine, y: base.y, de: null, ate: null, t: 0 });
+            });
+        }
+        // Onde a cabine está agora (do status do Eciton I/O, quando houver)
+        function animarElevadores(dt) {
+            if (!estado.elevadores || !estado.elevadores.size) return false;
+            let mexeu = false;
+            estado.elevadores.forEach((el, id) => {
+                const info = typeof estado.estadoElevador === "function" ? estado.estadoElevador(id) : null;
+                const idx = ponto => el.pos.findIndex(q => q.n.id === ponto);
+                // elevador virtual (simulação): a cabine fica exatamente onde a simulação diz
+                const virt = typeof IoVirtual !== "undefined" && IoVirtual.cabine ? IoVirtual.cabine(id) : null;
+                if (virt && idx(virt.de) >= 0 && idx(virt.para) >= 0) {
+                    const a = el.pos[idx(virt.de)].v, b = el.pos[idx(virt.para)].v;
+                    const y = a.y + (b.y - a.y) * virt.fracao;
+                    if (Math.abs(el.cabine.position.y - y) > 1e-4) { el.cabine.position.y = y; mexeu = true; }
+                    el.cabine.position.x = b.x; el.cabine.position.z = b.z;
+                    el.dono = info && info.dono || null;
+                    el.viajando = virt.fase === "VIAJANDO";
+                    return;
+                }
+                let alvo = el.pos[Math.max(0, idx(info && info.andar))] || el.pos[0];
+                if (info && info.estado === "VIAJANDO" && idx(info.alvo) >= 0) {
+                    // sobe/desce no tempo de viagem do elevador; chega quando o I/O diz que abriu
+                    const destino = el.pos[idx(info.alvo)];
+                    const vel = Math.abs(destino.v.y - alvo.v.y) / Math.max(1, (el.e.viagemS || 5) * Math.max(1, Math.abs(idx(info.alvo) - idx(info.andar))));
+                    const falta = destino.v.y - el.cabine.position.y;
+                    const passo = Math.sign(falta) * Math.min(Math.abs(falta), vel * dt * 1.6);
+                    if (Math.abs(falta) > 1e-3) { el.cabine.position.y += passo; mexeu = true; }
+                    el.cabine.position.x = destino.v.x; el.cabine.position.z = destino.v.z;
+                } else {
+                    const falta = alvo.v.y - el.cabine.position.y;
+                    if (Math.abs(falta) > 1e-3) { el.cabine.position.y += Math.sign(falta) * Math.min(Math.abs(falta), dt * 1.5); mexeu = true; }
+                    el.cabine.position.x = alvo.v.x; el.cabine.position.z = alvo.v.z;
+                }
+                el.dono = info && info.dono || null;
+                el.viajando = Boolean(info && info.estado === "VIAJANDO") || mexeu;
+            });
+            return mexeu;
         }
 
         /* ---------- AGVs ---------- */
@@ -841,7 +1074,8 @@ const Planta3D = (function () {
                 if (!a || !Number.isFinite(a.x) || !Number.isFinite(a.y)) return;
                 const k = 1 - Math.exp(-dt * 8);
                 // pulo grande (posição informada, outro ponto): vai direto
-                if (!Number.isFinite(item.x) || Math.hypot(a.x - item.x, a.y - item.y) > 8) { item.x = a.x; item.y = a.y; item.trilha.length = 0; }
+                const trocouAmbiente = (a.amb || "") !== (item.amb || "");
+                if (!Number.isFinite(item.x) || trocouAmbiente || Math.hypot(a.x - item.x, a.y - item.y) > 8) { item.x = a.x; item.y = a.y; item.trilha.length = 0; item.amb = a.amb || ""; if (trocouAmbiente) aplicarFoco(); }
                 item.x += (a.x - item.x) * k;
                 item.y += (a.y - item.y) * k;
                 const alvo = (a.orientacao || 0) * Math.PI / 180;
@@ -851,7 +1085,11 @@ const Planta3D = (function () {
                 item.th += d * k;
                 registrarTrilha(item);
                 const p = item.partes;
-                p.grupo.position.copy(mundo(item.x, item.y));
+                // 0.29: dentro da cabine que está andando, o Atta vai junto com ela
+                const cabine = estado.elevadores ? [...estado.elevadores.values()].find(el => el.dono === a.id && el.viajando) : null;
+                item.subindo = Boolean(cabine);
+                if (cabine) p.grupo.position.copy(cabine.cabine.position);
+                else p.grupo.position.copy(noAmbiente(item.amb, item.x, item.y));
                 p.grupo.rotation.y = item.th;
                 // carga e elevação
                 const carregado = Boolean(a.carga);
@@ -870,7 +1108,7 @@ const Planta3D = (function () {
                         c.visible = carregado;
                         if (!carregado) return;
                         const q = poseAtras(item, p.medidas[0] / 2 + 0.35 + 0.8 + i * 1.9);
-                        c.position.copy(mundo(q.x, q.y));
+                        c.position.copy(noAmbiente(item.amb, q.x, q.y));
                         c.rotation.y = q.th;
                     });
                 }
@@ -895,7 +1133,8 @@ const Planta3D = (function () {
             const r = canvas.getBoundingClientRect();
             estado.agvs.forEach(item => {
                 const a = item.dados;
-                const p = mundo(item.x, item.y, item.partes.topoY + 0.8).project(camera);
+                if (!item.partes.grupo.visible) { item.etiqueta.hidden = true; return; }
+                const p = item.partes.grupo.position.clone().add(new THREE.Vector3(0, item.partes.topoY + 0.8, 0)).project(camera);
                 const fora = p.z > 1 || p.x < -1.1 || p.x > 1.1 || p.y < -1.1 || p.y > 1.1;
                 item.etiqueta.hidden = fora;
                 if (fora) return;
@@ -912,7 +1151,7 @@ const Planta3D = (function () {
             if (!estado.mexeu && !estado.seguir && estado.vista === "iso") estado.distancia = distanciaParaCaber();
             if (estado.seguir && estado.agvs.has(estado.seguir)) {
                 const it = estado.agvs.get(estado.seguir);
-                const alvo = mundo(it.x, it.y);
+                const alvo = it.partes.grupo.position.clone();
                 if (estado.saltar) { estado.alvo.copy(alvo); estado.saltar = false; }
                 else estado.alvo.lerp(alvo, 0.12);
             }
@@ -943,6 +1182,7 @@ const Planta3D = (function () {
             arraste = { modo: ev.button === 2 || ev.shiftKey ? "mover" : "girar", x: ev.clientX, y: ev.clientY };
             estado.girar = false;
             estado.mexeu = true;
+            estado.voo = null;
         }
         function aoMover(ev) {
             if (!toques.has(ev.pointerId)) return;
@@ -951,7 +1191,7 @@ const Planta3D = (function () {
             if (toques.size === 2) {
                 const [p1, p2] = [...toques.values()];
                 const dist = Math.hypot(p1.x - p2.x, p1.y - p2.y);
-                if (arraste.pinca) estado.distancia = Math.max(3, Math.min(300, estado.distancia * arraste.pinca / dist));
+                if (arraste.pinca) estado.distancia = Math.max(3, Math.min(estado.zoomMax || 300, estado.distancia * arraste.pinca / dist));
                 arraste.pinca = dist;
                 moverAlvo((ev.clientX - antes.x) / 2, (ev.clientY - antes.y) / 2);
                 return;
@@ -978,7 +1218,8 @@ const Planta3D = (function () {
         function aoRolar(ev) {
             ev.preventDefault();
             estado.mexeu = true;
-            estado.distancia = Math.max(3, Math.min(300, estado.distancia * Math.exp(ev.deltaY * 0.0012)));
+            estado.voo = null;
+            estado.distancia = Math.max(3, Math.min(estado.zoomMax || 300, estado.distancia * Math.exp(ev.deltaY * 0.0012)));
         }
         // o 2D (por baixo) também escuta o mouse no container: aqui o evento para no 3D
         const so = f => ev => { ev.stopPropagation(); f(ev); };
@@ -988,6 +1229,15 @@ const Planta3D = (function () {
         canvas.addEventListener("pointercancel", so(aoSoltar));
         canvas.addEventListener("wheel", so(aoRolar), { passive: false });
         canvas.addEventListener("contextmenu", ev => ev.preventDefault());
+        // 0.28: duplo clique = aproxima e centraliza naquele ponto do chão (planta grande)
+        canvas.addEventListener("dblclick", so(ev => {
+            const r = canvas.getBoundingClientRect();
+            raio.setFromCamera(new THREE.Vector2((ev.clientX - r.left) / r.width * 2 - 1, -((ev.clientY - r.top) / r.height) * 2 + 1), camera);
+            const ponto = new THREE.Vector3();
+            if (!raio.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 1, 0), 0), ponto)) return;
+            estado.seguir = null; estado.mexeu = true;
+            estado.voo = { de: estado.alvo.clone(), para: ponto, d0: estado.distancia, d1: Math.max(8, estado.distancia * 0.45), t: 0 };
+        }));
 
         const raio = new THREE.Raycaster();
         function alvoEm(clientX, clientY) {
@@ -995,6 +1245,7 @@ const Planta3D = (function () {
             raio.setFromCamera(new THREE.Vector2((clientX - r.left) / r.width * 2 - 1, -((clientY - r.top) / r.height) * 2 + 1), camera);
             const achados = raio.intersectObjects([grupos.agvs, grupos.objetos], true);
             for (const h of achados) {
+                if (h.object.userData.faixas) { const d = donoDaFace(h.object.userData.faixas, h.faceIndex); if (d) return d; continue; }
                 let o = h.object;
                 while (o && !o.userData?.tipo) o = o.parent;
                 if (o) return o.userData;
@@ -1006,7 +1257,7 @@ const Planta3D = (function () {
             const it = estado.agvs.get(id);
             if (!it) return null;
             const r = canvas.getBoundingClientRect();
-            const q = mundo(it.x, it.y, it.partes.topoY * 0.6).project(camera);
+            const q = it.partes.grupo.position.clone().add(new THREE.Vector3(0, it.partes.topoY * 0.6, 0)).project(camera);
             return { x: r.left + (q.x + 1) / 2 * r.width, y: r.top + (1 - q.y) / 2 * r.height };
         }
         function escolher(ev) {
@@ -1045,19 +1296,47 @@ const Planta3D = (function () {
                 renderer.setSize(w, h, false);
                 camera.aspect = w / h;
                 camera.updateProjectionMatrix();
+                return true;
             }
+            return false;
         }
+        // 0.28: sem Atta na tela e com a câmera parada, não redesenha (a placa de vídeo descansa)
+        const ultimaCamera = new THREE.Vector3(Infinity, 0, 0), ultimoAlvo = new THREE.Vector3();
         let quadro = null;
         function laco(agora) {
             quadro = estado.ativo ? requestAnimationFrame(laco) : null;
             if (!container.isConnected || container.offsetParent === null) return;
             const dt = Math.max(0, Math.min(0.1, (agora - estado.ultimo) / 1000));
             estado.ultimo = agora;
-            redimensionar();
+            const mudouTamanho = redimensionar();
             if (estado.girar) estado.azimute += dt * 0.12;
+            if (estado.voo) {
+                const v = estado.voo;
+                v.t = Math.min(1, v.t + dt * 2.2);
+                const k = 1 - Math.pow(1 - v.t, 3);
+                estado.alvo.lerpVectors(v.de, v.para, k);
+                estado.distancia = v.d0 + (v.d1 - v.d0) * k;
+                if (v.t >= 1) estado.voo = null;
+            }
+            const cabinesMexeram = animarElevadores(dt);
             animarAgvs(dt, agora);
             posicionarCamera();
+            const precisa = cabinesMexeram || estado.sujo || mudouTamanho || estado.agvs.size > 0 || !camera.position.equals(ultimaCamera) || !estado.alvo.equals(ultimoAlvo);
+            if (!precisa) return;
+            estado.sujo = false;
+            ultimaCamera.copy(camera.position); ultimoAlvo.copy(estado.alvo);
+            // 0.28: computador fraco (mais de 45 ms por quadro, por uns 3 s seguidos): tira a sombra e a resolução extra
+            if (dt > 0 && document.visibilityState === "visible") {
+                estado.lentos = dt > 0.045 ? (estado.lentos || 0) + 1 : 0;
+                if (estado.lentos > 70 && estado.qualidade !== "leve") {
+                    estado.qualidade = "leve";
+                    sol.castShadow = false;
+                    renderer.setPixelRatio(1);
+                    console.info("Vista 3D: modo leve (sem sombras) para ficar fluida neste computador.");
+                }
+            }
             renderer.render(cena, camera);
+            estado.quadros = (estado.quadros || 0) + 1;
             atualizarEtiquetas();
         }
         quadro = requestAnimationFrame(laco);
@@ -1066,18 +1345,22 @@ const Planta3D = (function () {
         function assinatura(p) {
             let soma = 0;
             (p.layout || []).forEach(o => { soma += o.x * 3.1 + o.y * 7.3 + o.largura * 11 + o.profundidade * 13 + (o.rotacao || 0) + (o.altura || 0) * 17 + o.tipo.length; });
-            (p.nos || []).forEach(n => { soma += n.x * 5.7 + n.y * 2.9 + n.tipo.length; });
+            (p.nos || []).forEach(n => { soma += n.x * 5.7 + n.y * 2.9 + n.tipo.length + (n.amb ? n.amb.length * 37 + n.amb.charCodeAt(0) : 0) + (n.porta || 0) * 0.13; });
             (p.segmentos || []).forEach(s => { soma += (s.raio || 0) * 19 + s.tipo.length + (s.guia || "").length * 23; });
             (p.layout || []).forEach(o => { if (o.modelo3d) soma += parseInt(o.modelo3d.slice(0, 6), 16) / 1e5 + (o.ajuste3d === "real" ? 29 : 31); });
             const d = p.desenho, gp = p.galpao3d;
             const extra = (d ? `${d.linhas.length},${d.x},${d.y},${d.rotacao},${d.escala},${d.opacidade},${d.camadas.map(c => c.uso[0] + (c.visivel === false ? 0 : 1)).join("")}` : "-")
                 + "|" + (gp ? `${gp.modelo},${gp.x},${gp.y},${gp.rotacao},${gp.escala}` : "-");
-            return `${extra}|${p.revisao}|${p.dimensoes.largura}x${p.dimensoes.altura}|${(p.layout || []).length}|${(p.segmentos || []).length}|${(p.nos || []).length}|${soma.toFixed(3)}|${escuro()}`;
+            // 0.29: ambientes e elevadores
+            const ambs = (p.ambientes || []).map(a => { const dd = a.desenho; return `${a.id},${a.tipo},${a.cota},${a.x},${a.y},${a.dimensoes ? a.dimensoes.largura + "x" + a.dimensoes.altura : ""},${dd ? dd.linhas.length + "/" + dd.x + "/" + dd.y + "/" + dd.rotacao + "/" + dd.escala : "-"}`; }).join(";")
+                + "|" + (p.elevadores || []).map(e => e.id + e.viagemS).join(",") + "|" + (p.layout || []).map(o => o.amb || "").join("").length;
+            return `${ambs}|${extra}|${p.revisao}|${p.dimensoes.largura}x${p.dimensoes.altura}|${(p.layout || []).length}|${(p.segmentos || []).length}|${(p.nos || []).length}|${soma.toFixed(3)}|${escuro()}`;
         }
 
         function atualizar(mapa) {
             const p = mapa.planta;
             if (!p) return;
+            if (estado.foco === null && typeof mapa.ambienteAtual === "function") estado.foco = mapa.ambienteAtual();
             const chave = assinatura(p);
             if (chave !== estado.chave) {
                 estado.chave = chave;
@@ -1096,11 +1379,14 @@ const Planta3D = (function () {
         }
 
         return {
-            atualizar, vista, seguir, destruir, alvoEm, naTela,
+            atualizar, vista, seguir, destruir, alvoEm, naTela, focar,
+            elevadores: () => estado.elevadores ? [...estado.elevadores.entries()].map(([id, el]) => ({ id, y: Number(el.cabine.position.y.toFixed(2)), dono: el.dono, viajando: el.viajando })) : [],
+            ambientes: () => estado.ambs ? [...estado.ambs.entries()].map(([id, a]) => ({ id, cota: a.cota, visivel: a.G.piso.visible !== false })) : [],
+            desempenho: () => { renderer.info.autoReset = false; renderer.info.reset(); renderer.render(cena, camera); renderer.info.autoReset = true; return { chamadas: renderer.info.render.calls, triangulos: renderer.info.render.triangles, geometrias: renderer.info.memory.geometries, texturas: renderer.info.memory.textures }; },
             girar: v => { estado.girar = v === undefined ? !estado.girar : Boolean(v); return estado.girar; },
             depurar: () => ({ dado: estado.seguir && estado.agvs.get(estado.seguir)?.dados ? [estado.agvs.get(estado.seguir).dados.x, estado.agvs.get(estado.seguir).dados.y] : null, alvo: estado.alvo.toArray().map(v => +v.toFixed(2)), cam: camera.position.toArray().map(v => +v.toFixed(2)), dist: estado.distancia, el: estado.elevacao,
                 t1: estado.seguir && estado.agvs.get(estado.seguir) ? [estado.agvs.get(estado.seguir).x, estado.agvs.get(estado.seguir).y] : null, aspect: camera.aspect, w: canvas.width, h: canvas.height }),
-            estado: () => ({ agvs: estado.agvs.size, objetos: grupos.objetos.children.length, fitas: grupos.fitas.children.length, seguir: estado.seguir, girar: estado.girar, vista: estado.vista,
+            estado: () => ({ agvs: estado.agvs.size, objetos: estado.nObjetos ?? grupos.objetos.children.length, malhas: estado.malhas || 0, quadros: estado.quadros || 0, qualidade: estado.qualidade || "alta", fitas: estado.nFitas ?? grupos.fitas.children.length, seguir: estado.seguir, girar: estado.girar, vista: estado.vista,
                 desenho: grupos.desenho.children.length, paredesDesenho: estado.paredesDesenho || 0, galpao: grupos.galpao.children.length,
                 glb: Object.assign({}, estado.glb, { comModelo: grupos.objetos.children.filter(g => g.children.some(c => c.userData.glbObjeto)).length }) }),
             canvas

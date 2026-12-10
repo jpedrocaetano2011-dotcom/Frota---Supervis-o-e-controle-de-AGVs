@@ -8,6 +8,11 @@
    sensores "aberta" e "fechada" seguem a folha, e a folha fechada é
    um obstáculo para o sensor de distância dos Atta virtuais. Dá para
    emperrar a porta, apertar o botão do cruzamento e disparar o alarme.
+
+   0.29: elevador virtual. Cada pulso no relé de uma parada chama a
+   cabine para aquele andar: fecha a porta (1 s), viaja (viagemS por
+   andar), abre a porta (1 s) e liga a entrada "porta aberta". Os Atta
+   virtuais que estavam na cabine chegam junto, no andar de destino.
 */
 
 const IoVirtual = (function () {
@@ -15,6 +20,7 @@ const IoVirtual = (function () {
 
     const CHAVE = "ioVirtualAtivos";
     const PORTA_S = 2.5;
+    const PORTA_CABINE_MS = 1000;
     let modulo = null, carregando = null, laco = null, ultimo = 0;
     const inst = {};
 
@@ -69,6 +75,91 @@ const IoVirtual = (function () {
         });
         const d = (p.dispositivos || []).find(x => x.id === i.id);
         i.alarmeCfg = d?.alarme || null;
+        montarElevadores(i, p);
+    }
+
+    /* ---------------- elevador virtual (0.29) ---------------- */
+
+    function montarElevadores(i, p) {
+        const antes = i.elevadores || {};
+        i.elevadores = {};
+        const cfg = Planta.configIO ? Planta.configIO(p, i.id) : null;
+        (cfg?.elevadores || []).forEach(c => {
+            const el = Planta.elevadorPorId(p, c.id) || {};
+            const paradas = c.paradas.map(pa => {
+                const no = Planta.noPorId(p, pa.ponto);
+                return { zona: pa.zona, rele: pa.rele, ponto: pa.ponto, no, amb: no ? Planta.ambienteDe(p, no) : null };
+            }).filter(pa => pa.no);
+            if (!paradas.length) return;
+            const velho = antes[c.id];
+            i.elevadores[c.id] = Object.assign({ andar: 0, porta: 0, fase: "PARADO", alvo: 0, de: 0, restanteMs: 0, totalMs: 0, reles: {} }, velho || {}, {
+                id: c.id, nome: el.nome || c.id, entPorta: c.porta, viagemMs: Math.max(500, (Number(el.viagemS) || 5) * 1000), paradas
+            });
+            const e = i.elevadores[c.id];
+            if (e.andar >= paradas.length) e.andar = 0;
+        });
+    }
+
+    function chamarCabine(e, k) {
+        if (k === e.andar && e.fase !== "VIAJANDO" && e.fase !== "FECHANDO") { e.fase = e.porta >= 1 ? "PARADO" : "ABRINDO"; return; }
+        if (e.fase === "VIAJANDO") return;   // já viajando: termina a viagem antes
+        e.alvo = k;
+        e.fase = "FECHANDO";
+    }
+
+    // Os Atta virtuais dentro da cabine (perto da parada de onde ela saiu) chegam com ela
+    function levarAttas(e, de, para) {
+        if (typeof AgvVirtual === "undefined" || !AgvVirtual.poseVirtual) return;
+        const a = e.paradas[de], b = e.paradas[para];
+        const giro = ((Number(b.no.porta) || 0) - (Number(a.no.porta) || 0)) * Math.PI / 180;
+        Object.keys(AgvVirtual.instancias).forEach(id => {
+            const pose = AgvVirtual.poseVirtual(id);
+            if (!pose || (pose.amb && a.amb && pose.amb !== a.amb)) return;
+            const dx = pose.x - a.no.x, dy = pose.y - a.no.y;
+            if (Math.hypot(dx, dy) > 0.6) return;
+            const x = b.no.x + dx * Math.cos(giro) - dy * Math.sin(giro);
+            const y = b.no.y + dx * Math.sin(giro) + dy * Math.cos(giro);
+            AgvVirtual.trocarAmbiente(id, b.amb, x, y, (pose.th + giro) * 180 / Math.PI);
+        });
+    }
+
+    function passoElevador(i, e, ms) {
+        e.paradas.forEach((pa, k) => {
+            const ligado = pa.rele && i.exp.vi_rele(pa.rele) === 1;
+            if (ligado && !e.reles[pa.rele]) chamarCabine(e, k);
+            e.reles[pa.rele] = ligado;
+        });
+        switch (e.fase) {
+            case "FECHANDO":
+                e.porta = Math.max(0, e.porta - ms / PORTA_CABINE_MS);
+                if (e.porta <= 0) {
+                    e.de = e.andar;
+                    e.totalMs = e.restanteMs = e.viagemMs * Math.max(1, Math.abs(e.alvo - e.andar));
+                    e.fase = "VIAJANDO";
+                }
+                break;
+            case "VIAJANDO":
+                e.restanteMs -= ms;
+                if (e.restanteMs <= 0) {
+                    levarAttas(e, e.de, e.alvo);
+                    e.andar = e.alvo;
+                    e.fase = "ABRINDO";
+                }
+                break;
+            case "ABRINDO":
+                e.porta = Math.min(1, e.porta + ms / PORTA_CABINE_MS);
+                if (e.porta >= 1) e.fase = "PARADO";
+                break;
+        }
+    }
+
+    // Onde está a cabine: andar (fração durante a viagem) e porta 0..1
+    function cabine(e) {
+        const viajando = e.fase === "VIAJANDO";
+        const fracao = viajando ? Math.max(0, Math.min(1, 1 - e.restanteMs / e.totalMs)) : 0;
+        const pos = viajando ? e.de + (e.alvo - e.de) * fracao : e.andar;
+        return { id: e.id, nome: e.nome, andar: e.andar, posicao: pos, porta: e.porta, fase: e.fase, ponto: e.paradas[e.andar]?.ponto, alvo: e.paradas[e.alvo]?.ponto,
+            de: e.paradas[viajando ? e.de : e.andar]?.ponto, para: e.paradas[viajando ? e.alvo : e.andar]?.ponto, fracao };
     }
 
     function aplicarEntradas(i) {
@@ -79,6 +170,7 @@ const IoVirtual = (function () {
             if (pt.objeto.io.fechada && pt.pos <= 0.02) ativas.add(pt.objeto.io.fechada);
         });
         Object.values(i.cruz).forEach(c => { if (c.objeto.io.botao && c.ateMs > t) ativas.add(c.objeto.io.botao); });
+        Object.values(i.elevadores || {}).forEach(e => { if (e.entPorta && e.porta >= 0.98) ativas.add(e.entPorta); });
         if (i.alarmeCfg) { const contato = i.alarmeCfg.nf ? !i.emAlarme : i.emAlarme; if (contato) ativas.add(i.alarmeCfg.entrada); }
         for (let n = 1; n <= 4; n++) i.exp.vi_entrada(n, ativas.has(n) ? 1 : 0);
     }
@@ -163,8 +255,14 @@ const IoVirtual = (function () {
                 if (!pt.emperrada) pt.pos = Math.max(0, Math.min(1, pt.pos + (abrir ? 1 : -1) * ms / (PORTA_S * 1000)));
                 if ((pt.pos < 0.95) !== antes) mudouObstaculo = true;
             });
-            aplicarEntradas(i);
-            i.exp.vi_passo(ms);
+            // fatias de até 50 ms: o pulso do relé do elevador (~0,6 s) não escapa
+            for (let resto = ms; resto > 0;) {
+                const f = Math.min(50, resto);
+                Object.values(i.elevadores || {}).forEach(e => passoElevador(i, e, f));
+                aplicarEntradas(i);
+                i.exp.vi_passo(f);
+                resto -= f;
+            }
             const fila = i.fila;
             i.fila = [];
             fila.forEach(([t, v, r]) => entregar(t, v, r));
@@ -203,7 +301,7 @@ const IoVirtual = (function () {
     function obstaculos() {
         const lista = [];
         Object.values(inst).forEach(i => Object.values(i.portas).forEach(pt => {
-            if (pt.pos < 0.95) { const o = pt.objeto; lista.push({ x: o.x, y: o.y, largura: o.largura, profundidade: Math.min(o.profundidade, 0.2), rotacao: o.rotacao || 0 }); }
+            if (pt.pos < 0.95) { const o = pt.objeto; lista.push({ x: o.x, y: o.y, largura: o.largura, profundidade: Math.min(o.profundidade, 0.2), rotacao: o.rotacao || 0, amb: o.amb || null }); }
         }));
         return lista;
     }
@@ -237,6 +335,8 @@ const IoVirtual = (function () {
         alarme: (id, sim) => { const i = inst[id]; if (i) i.emAlarme = Boolean(sim); },
         emAlarme: id => Boolean(inst[id]?.emAlarme),
         portaPosicao: (id, porta) => inst[id]?.portas[porta]?.pos ?? null,
+        // 0.29: cabine do elevador virtual (o 3D e os testes usam)
+        cabine: elevId => { for (const i of Object.values(inst)) { const e = i.elevadores?.[elevId]; if (e) return cabine(e); } return null; },
         instancias: inst
     };
 })();

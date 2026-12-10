@@ -1,4 +1,4 @@
-ECITON 0.27 — VERSÃO ONLINE (Vercel + Supabase + EMQX na nuvem)
+ECITON 0.29 — VERSÃO ONLINE (Vercel + Supabase + EMQX na nuvem)
 =================================================================
 
 O site inteiro (abra o index.html). O broker é o EMQX na nuvem e o login e os
@@ -6,6 +6,18 @@ dados são do Supabase: o modo de produção normal.
 
 O QUE HÁ DE NOVO
 ----------------
+- 0.29 (planta): "Atualizar (nova revisão)" troca o DXF pelo novo sem
+  perder pontos, fitas, tags e objetos (encaixa sozinho e mostra o que
+  entrou e saiu); andares e áreas em abas, cada um com o seu desenho,
+  pontos e tags, empilhados no 3D; elevador comandado pelo Eciton I/O, com
+  o Atta subindo e descendo (firmware do Atta 0.26.0 e do I/O 0.20.0, só
+  para quem usa elevador). Exemplo: Planta › "Exemplo com andares
+  (hotel)". Veja LEIAME-0.29.md. O banco não muda.
+- 0.28 (planta): o 3D não trava mais com planta grande (as peças paradas
+  viram poucas malhas: ~16.000 pedidos à placa de vídeo por quadro caíram
+  para ~40); DXF de projeto com cortes, legenda e detalhes longe: o import
+  mostra a área da planta e recorta (e "Recortar área" no painel); interpretar
+  em 3D sem pilar falso. Veja LEIAME-0.28.md. O banco e o firmware não mudam.
 - 0.27 (com o firmware 0.25): alarme com a causa, o lugar e a PORTA do
   controlador; monitor de I/O no Diagnóstico; módulos de carga E/G/R/T com os
   mesmos comandos; INVERTER_M5 com teste de sentido; escala da planta

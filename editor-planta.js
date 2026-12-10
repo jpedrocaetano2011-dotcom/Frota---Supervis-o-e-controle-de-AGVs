@@ -20,6 +20,8 @@
         REFERENCIA: { tecla: "r", dica: "Clique para criar um ponto de referência (cruzamento, curva, entrada de estação). Sobre uma linha, divide a linha." },
         ESPERA:     { tecla: "w", dica: "Clique para criar um ponto de espera (estacionamento do AGV)." },
         BERCO:      { tecla: "b", dica: "Clique para criar um berço: a casa (e o carregador) de um ou mais AGVs. Coloque num ramal, fora do caminho. Os AGVs de cada berço são escolhidos em Frota › Rotina." },
+        // 0.29: a cabine do elevador neste andar (o mesmo elevador em cada andar)
+        ELEVADOR:   { tecla: "y", dica: "Clique dentro da cabine do elevador para criar a parada deste andar e ligue-a ao corredor com uma Linha. Em cada andar, uma parada do mesmo elevador." },
         SEGMENTO:   { tecla: "s", dica: "Clique no ponto inicial e depois nos próximos para desenhar a linha. Clicar no vazio cria um ponto. Esc termina." },
         LATERAL:    { tecla: "l", dica: "Troca lateral: clique num ponto de uma faixa e depois no ponto em frente, na faixa paralela. O AGV anda de lado entre eles, sem fita." },
         TAG:        { tecla: "t", dica: "Clique sobre uma linha para colocar uma tag RFID intermediária." },
@@ -53,6 +55,8 @@
         snap: { objetos: true }, // 0.25: pegar pontos e cantos do DXF (F3)
         comprimento: "",         // 0.25: comprimento digitado enquanto desenha a linha
         validacao: { erros: [], avisos: [] },
+        ambiente: null,          // 0.29: ambiente (andar) aberto no editor
+        revisao: null,           // 0.29: diferenças da última revisão do desenho { amb, novos, removidos }
         usarGrade: true,
         iniciado: false,
         timerSalvar: null,
@@ -155,14 +159,22 @@
         const imagem = estado.rascunho.fundo?.imagem;
         // 0.17: as linhas do DXF também (são as mesmas em todas as versões do desfazer)
         const linhasDesenho = estado.rascunho.desenho?.linhas;
+        // 0.29: e as dos outros ambientes
+        const outros = (estado.rascunho.ambientes || []).slice(1).map(a => ({ id: a.id, imagem: a.fundo?.imagem, linhas: a.desenho?.linhas }));
         const copia = JSON.parse(JSON.stringify(estado.rascunho, (k, v) => (k === "imagem" || (k === "linhas" && Array.isArray(v)) ? undefined : v)));
-        return { planta: copia, imagem, linhasDesenho };
+        return { planta: copia, imagem, linhasDesenho, outros };
     }
 
     function restaurar(foto) {
         const planta = Planta.clonar(foto.planta);
         if (planta.fundo && foto.imagem) planta.fundo.imagem = foto.imagem;
         if (planta.desenho && foto.linhasDesenho) planta.desenho.linhas = foto.linhasDesenho;
+        (foto.outros || []).forEach(o => {
+            const a = (planta.ambientes || []).find(x => x.id === o.id);
+            if (!a) return;
+            if (a.fundo && o.imagem) a.fundo.imagem = o.imagem;
+            if (a.desenho && o.linhas) a.desenho.linhas = o.linhas;
+        });
         estado.rascunho = Planta.normalizar(planta);
     }
 
@@ -195,6 +207,12 @@
        ======================================================== */
 
     const p = () => estado.rascunho;
+    // 0.29: ambientes (andares/áreas). A() = onde ficam o desenho, o fundo, o tamanho e o galpão 3D
+    // do ambiente aberto (o principal é a própria planta); amb() = o id dele.
+    const amb = () => { const pl = p(); return pl && Planta.ambientePorId(pl, estado.ambiente) ? estado.ambiente : Planta.ambientePrincipal(pl || {}); };
+    const A = () => Planta.dadosAmbiente(p(), amb());
+    const doAmbiente = el => Planta.ambienteDe(p(), el) === amb();
+    const marcarAmbiente = el => { if (amb() !== Planta.ambientePrincipal(p())) el.amb = amb(); else delete el.amb; return el; };
 
     function arredondarGrade(valor) {
         if (!estado.usarGrade) return Planta.arred(valor, 3);
@@ -229,7 +247,20 @@
             }
             no.estacao = estacaoId;
         }
+        if (tipo === "ELEVADOR") {
+            // 0.29: parada de elevador: o elevador do outro andar (ou um novo), virado para cima
+            const pl = p();
+            const existente = (pl.elevadores || []).find(e => !Planta.paradasDoElevador(pl, e.id).some(n => Planta.ambienteDe(pl, n) === amb()));
+            const id = existente ? existente.id : Planta.proximoId(pl.elevadores || [], "EL").replace(/^EL0/, "EL");
+            if (!existente) { pl.elevadores = (pl.elevadores || []).concat([Object.assign({ id, nome: "Elevador " + id.replace(/^EL/, ""), dispositivo: "" }, Planta.ELEVADOR_PADRAO)]); }
+            const outra = Planta.paradasDoElevador(pl, id)[0];
+            no.elevador = id;
+            no.porta = outra ? outra.porta : 90;
+            no.rele = 0;
+        }
+        marcarAmbiente(no);
         p().nos.push(no);
+        if (tipo === "ELEVADOR") Planta.sincronizarElevadores(p());
         return no;
     }
 
@@ -368,25 +399,27 @@
     function escalarTudo(fator, origem) {
         const e = (v, o) => Planta.arred(o + (v - o) * fator, 3);
         const planta = p();
-        planta.nos.forEach(n => { n.x = e(n.x, origem.x); n.y = e(n.y, origem.y); });
-        planta.layout.forEach(o => {
+        // 0.29: só o ambiente aberto (cada andar tem a sua escala)
+        const nos = planta.nos.filter(doAmbiente), ids = new Set(nos.map(n => n.id));
+        nos.forEach(n => { n.x = e(n.x, origem.x); n.y = e(n.y, origem.y); });
+        planta.layout.filter(doAmbiente).forEach(o => {
             o.x = e(o.x, origem.x); o.y = e(o.y, origem.y);
             o.largura = Planta.arred(o.largura * fator); o.profundidade = Planta.arred(o.profundidade * fator);
         });
-        planta.segmentos.forEach(s => s.tags.forEach(t => { t.distancia = Planta.arred(t.distancia * fator); }));
-        if (planta.fundo) {
-            planta.fundo.x = e(planta.fundo.x, origem.x);
-            planta.fundo.y = e(planta.fundo.y, origem.y);
-            planta.fundo.largura = Planta.arred(planta.fundo.largura * fator);
-            planta.fundo.altura = Planta.arred(planta.fundo.altura * fator);
+        planta.segmentos.filter(s => ids.has(s.a)).forEach(s => s.tags.forEach(t => { t.distancia = Planta.arred(t.distancia * fator); }));
+        if (A().fundo) {
+            A().fundo.x = e(A().fundo.x, origem.x);
+            A().fundo.y = e(A().fundo.y, origem.y);
+            A().fundo.largura = Planta.arred(A().fundo.largura * fator);
+            A().fundo.altura = Planta.arred(A().fundo.altura * fator);
         }
-        if (planta.desenho) {   // 0.25: o DXF escala junto (antes ficava para trás)
-            planta.desenho.x = e(planta.desenho.x, origem.x);
-            planta.desenho.y = e(planta.desenho.y, origem.y);
-            planta.desenho.escala = Math.max(1e-4, Math.round(planta.desenho.escala * fator * 100000) / 100000);
+        if (A().desenho) {   // 0.25: o DXF escala junto (antes ficava para trás)
+            A().desenho.x = e(A().desenho.x, origem.x);
+            A().desenho.y = e(A().desenho.y, origem.y);
+            A().desenho.escala = Math.max(1e-4, Math.round(A().desenho.escala * fator * 100000) / 100000);
         }
-        planta.dimensoes.largura = Math.max(1, Planta.arred(planta.dimensoes.largura * fator, 2));
-        planta.dimensoes.altura = Math.max(1, Planta.arred(planta.dimensoes.altura * fator, 2));
+        A().dimensoes.largura = Math.max(1, Planta.arred(A().dimensoes.largura * fator, 2));
+        A().dimensoes.altura = Math.max(1, Planta.arred(A().dimensoes.altura * fator, 2));
     }
 
 
@@ -476,7 +509,7 @@
             : FERRAMENTAS[nome]?.dica || "";
         const container = document.getElementById("editorMapa");
         if (container) container.dataset.ferramenta = nome;
-        if (nome === "ESCALA" && !p().fundo) {
+        if (nome === "ESCALA" && !A().fundo) {
             if (dica) dica.textContent = "Clique em dois pontos de distância conhecida. (Sem imagem de fundo, a escala corrige os pontos e objetos desenhados.)";
         }
         desenharMapa();
@@ -661,7 +694,7 @@
     }
     // O galpão em 3D (GLB, 0.17) no painel da planta
     function blocoGalpao3d(planta) {
-        const g = planta.galpao3d;
+        const g = A().galpao3d;
         const ref = g ? (planta.modelos3d || []).find(m => m.id === g.modelo) : null;
         return `<div class="editor-bloco" data-config>
             <span class="editor-subtitulo">Galpão em 3D (GLB)</span>
@@ -675,7 +708,8 @@
     }
     // Tira da lista os modelos que nenhum objeto (nem o galpão) usa mais
     function limparModelos3d(planta) {
-        const usados = new Set(planta.layout.map(o => o.modelo3d).filter(Boolean).concat(planta.galpao3d ? [planta.galpao3d.modelo] : []));
+        const usados = new Set(planta.layout.map(o => o.modelo3d).filter(Boolean).concat(planta.galpao3d ? [planta.galpao3d.modelo] : [])
+            .concat((planta.ambientes || []).slice(1).map(a => a.galpao3d && a.galpao3d.modelo).filter(Boolean)));
         planta.modelos3d = (planta.modelos3d || []).filter(m => usados.has(m.id));
     }
     async function importarGlb(arquivo) {
@@ -693,7 +727,7 @@
                 if (!o) return;
                 o.modelo3d = ref.id; o.ajuste3d = o.ajuste3d || "caber";
             } else {
-                planta.galpao3d = Object.assign({ x: 0, y: 0, rotacao: 0, escala: 1 }, planta.galpao3d || {}, { modelo: ref.id });
+                A().galpao3d = Object.assign({ x: 0, y: 0, rotacao: 0, escala: 1 }, A().galpao3d || {}, { modelo: ref.id });
             }
             limparModelos3d(planta);
             alterado();
@@ -703,9 +737,102 @@
         }
     }
 
+    // A planta antiga não tem a lista: cria com o principal (o "Térreo")
+    function garantirAmbientes(planta) {
+        if (!Array.isArray(planta.ambientes) || !planta.ambientes.length) planta.ambientes = [Object.assign({}, Planta.AMB_PADRAO)];
+        return planta.ambientes;
+    }
+    function novoElevador(planta) {
+        const ids = new Set((planta.elevadores || []).map(e => e.id));
+        let n = 1;
+        while (ids.has("EL" + n)) n++;
+        const e = Object.assign({ id: "EL" + n, nome: "Elevador " + n, dispositivo: "" }, Planta.ELEVADOR_PADRAO);
+        planta.elevadores = (planta.elevadores || []).concat([e]);
+        return e;
+    }
+    function criarAmbiente(tipo) {
+        const planta = p();
+        const lista = garantirAmbientes(planta);
+        const ids = new Set(lista.map(a => a.id));
+        let n = lista.length, id;
+        do { id = (tipo === "area" ? "B" : "A") + n++; } while (ids.has(id));
+        const andares = lista.filter(a => a.tipo === "andar");
+        const cota = tipo === "andar" ? Planta.arred(Math.max(...andares.map(a => a.cota || 0), 0) + 3.5, 2) : 0;
+        const base = A();
+        const x = tipo === "area" ? Planta.arred(Math.max(...lista.map(a => (a.x || 0) + (Planta.dadosAmbiente(planta, a.id).dimensoes?.largura || 20))) + 5, 2) : 0;
+        const nome = tipo === "area" ? `Área ${lista.filter(a => a.tipo === "area").length + 2}` : (andares.length === 1 ? "1º andar" : `${andares.length}º andar`);
+        lista.push({ id, nome, tipo, cota, x, y: 0, dimensoes: { largura: base.dimensoes.largura, altura: base.dimensoes.altura }, desenho: null, fundo: null, galpao3d: null });
+        return id;
+    }
+    function abrirAmbiente(id) {
+        estado.ambiente = id;
+        estado.selecao = null;
+        estado.inicioSegmento = null;
+        if (estado.mapa) { estado.mapa.ambiente = id; estado.mapa.ajustar(); if (estado.mapa.vista3d && estado.mapa.vista3d.focar) estado.mapa.vista3d.focar(id); }
+        renderizarPropriedades();
+        desenharMapa();
+    }
+
+    // 0.29: ambientes (andares ou áreas ao lado), cada um com desenho, pontos e tags
+    function blocoAmbientes(planta) {
+        const lista = Planta.ambientes(planta), atual = Planta.ambientePorId(planta, amb()) || lista[0];
+        const principal = lista[0].id === atual.id;
+        const conta = a => planta.nos.filter(n => Planta.ambienteDe(planta, n) === a.id).length;
+        return `<div class="editor-bloco">
+            <span class="editor-subtitulo">Ambientes (andares)</span>
+            <div class="editor-ambientes">${lista.map(a => `<button type="button" class="editor-ambiente-chip ${a.id === atual.id ? "ativo" : ""}" data-acao="abrirAmbiente" data-valor="${esc(a.id)}" title="${conta(a)} pontos">${esc(a.nome)}</button>`).join("")}
+                <button type="button" class="btn btn-mini" data-acao="novoAmbiente" data-valor="andar" title="Outro andar (mezanino, 1º andar...) com o seu desenho, pontos e tags">+ Andar</button>
+                <button type="button" class="btn btn-mini" data-acao="novoAmbiente" data-valor="area" title="Outro prédio ou área ao lado (ligada por um corredor ou elevador)">+ Área</button></div>
+            ${lista.length > 1 || atual.nome !== Planta.AMB_PADRAO.nome ? `
+                <div class="editor-linha">
+                    ${campo("Nome do ambiente", "ambNome", atual.nome, 'maxlength="40"')}
+                    ${campoSelect("Tipo", "ambTipo", atual.tipo, Object.entries(Planta.TIPOS_AMBIENTE))}
+                </div>
+                <div class="editor-linha">
+                    ${atual.tipo === "andar" ? campoNumero("Altura do piso", "ambCota", atual.cota, 0.1, "m") : ""}
+                    ${campoNumero("Posição X (3D)", "ambX", atual.x, 0.5, "m")}
+                    ${campoNumero("Posição Y (3D)", "ambY", atual.y, 0.5, "m")}
+                </div>
+                <p class="editor-texto suave">Entre andares, o Atta só passa pelo elevador: ponha um ponto <strong>Elevador</strong> na cabine de cada andar (o mesmo elevador) e ligue-o ao corredor.</p>
+                ${principal ? "" : `<div class="editor-acoes"><button class="btn btn-mini btn-perigo" data-acao="removerAmbiente">Remover este ambiente</button></div>`}` : `<p class="editor-texto suave">Um prédio com mezanino ou vários andares? Crie um ambiente para cada um: cada um tem o seu desenho, pontos e tags, e o Atta passa de um para o outro pelo elevador.</p>`}
+        </div>`;
+    }
+
+    // 0.29: parada de elevador (a cabine neste ambiente)
+    function blocoElevador(planta, no) {
+        const e = Planta.elevadorPorId(planta, no.elevador) || {};
+        const paradas = Planta.paradasDoElevador(planta, no.elevador);
+        const outras = paradas.filter(n => n !== no).map(n => `${esc(n.id)} (${esc(Planta.ambientePorId(planta, Planta.ambienteDe(planta, n))?.nome || "")})`);
+        const disp = planta.dispositivos || [];
+        const elevadores = (planta.elevadores || []).map(x => [x.id, `${x.nome} (${x.id})`]).concat([["__novo", "+ Novo elevador"]]);
+        const estado3d = typeof Dispositivos !== "undefined" && Dispositivos.estadoElevador ? Dispositivos.estadoElevador(e.id) : null;
+        return `<div class="editor-bloco destaque">
+            <span class="editor-subtitulo">Elevador</span>
+            <div class="editor-linha">
+                ${campoSelect("Elevador", "elevId", no.elevador, elevadores)}
+                ${campo("Nome", "elevNome", e.nome || "", 'maxlength="40"')}
+            </div>
+            <p class="editor-texto">${outras.length ? `Vai para: ${outras.join(", ")}` : `<span class="texto-alerta">Só esta parada.</span> Abra o outro andar e ponha lá um ponto Elevador deste mesmo elevador.`}</p>
+            <div class="editor-campo"><span>Porta: o Atta entra virado para</span>
+                <div class="editor-orientacao compacto">${[[90, "↑"], [0, "→"], [270, "↓"], [180, "←"]].map(([a, sm]) => `<button class="btn ${no.porta === a ? "ativo" : ""}" data-acao="portaElevador" data-valor="${a}">${sm} ${a}°</button>`).join("")}</div>
+                <small class="suave">Dentro da cabine ele não gira para entrar; para sair pela mesma porta, gira no meio da cabine.</small></div>
+            <div class="editor-linha">
+                ${campoSelect("Eciton I/O", "elevDispositivo", e.dispositivo || "", [["", "— escolha —"]].concat(disp.map(d => [d.id, d.nome ? `${d.id} · ${d.nome}` : d.id])))}
+                ${campoSelect("Relé desta parada", "noRele", String(no.rele || 0), [["0", "—"]].concat([1, 2, 3, 4].map(r => [String(r), "Relé " + r])))}
+            </div>
+            <div class="editor-linha">
+                ${campoSelect("Entrada “porta aberta”", "elevEntPorta", String(e.entPorta || 1), [1, 2, 3, 4].map(r => [String(r), "Entrada " + r]))}
+                ${campoNumero("Espera da cabine", "elevEspera", e.esperaS || 15, 1, "s", 'min="1"')}
+                ${campoNumero("Viagem por andar", "elevViagem", e.viagemS || 5, 1, "s", 'min="1"')}
+            </div>
+            <p class="editor-texto suave">O relé de cada parada é o contato seco da interface do elevador que chama/manda a cabine para aquele andar (pulso). A entrada “porta aberta” confirma que a cabine chegou: só aí o Atta entra ou sai.${disp.length ? "" : " Crie o Eciton I/O em Dispositivos (no painel da planta)."}</p>
+            ${estado3d ? `<p class="editor-texto mono">${esc(estado3d)}</p>` : ""}
+        </div>`;
+    }
+
     // Desenho do CAD (DXF, 0.17) no painel da planta
     function blocoDesenho(planta) {
-        const d = planta.desenho;
+        const d = A().desenho;
         if (!d) return `<div class="editor-bloco">
                 <span class="editor-subtitulo">Desenho do CAD (DXF)</span>
                 <p class="editor-texto suave">O layout do AutoCAD por baixo da planta, em escala. Camadas de parede viram sólidas (a fita não atravessa) e paredes no 3D. DWG: no AutoCAD, Salvar como › DXF.</p>
@@ -738,10 +865,14 @@
                 <div class="editor-acoes">
                     <button class="btn btn-mini" data-acao="${alinhando ? "cancelarAlinhar" : "alinharDesenho"}">${alinhando ? "Cancelar alinhamento" : "Alinhar por 2 pontos"}</button>
                     <button class="btn btn-mini" data-acao="areaDoDesenho">Área = desenho</button>
+                    <button class="btn btn-mini" data-acao="recortarDesenho" title="Tira do desenho os cortes, a legenda e os detalhes soltos longe da planta">Recortar área</button>
+                    <button class="btn btn-mini btn-primario" data-acao="revisarDxf" title="O layout mudou no CAD: troca o desenho pela revisão nova sem perder pontos, linhas, tags e objetos">Atualizar (nova revisão)</button>
                     ${(d.objetos || []).length ? `<button class="btn btn-mini btn-primario" data-acao="interpretarDxf" title="Blocos e formas do DXF viram objetos 3D (e obstáculos)">Interpretar em 3D</button>` : ""}
                     <button class="btn btn-mini btn-perigo" data-acao="removerDesenho">Remover</button>
                 </div>
                 ${(d.avisos || []).length ? `<p class="editor-texto suave">${(d.avisos || []).map(esc).join(" ")}</p>` : ""}
+                ${estado.revisao && estado.revisao.amb === amb() ? `<div class="editor-aviso"><strong>Revisão de ${esc(estado.revisao.quando)}:</strong> <span style="color:var(--green)">+${estado.revisao.novos.length} trechos novos</span> (verde no mapa) e <span style="color:var(--red)">−${estado.revisao.removidos.length} que saíram</span> (vermelho tracejado). Confira as fitas perto das mudanças.
+                    <div class="editor-acoes"><button class="btn btn-mini" data-acao="ocultarRevisao">Ocultar diferenças</button></div></div>` : ""}
             </div>`;
     }
 
@@ -807,12 +938,13 @@
 
         if (!sel) {
             titulo.textContent = "Planta";
-            const f = planta.fundo;
+            const f = A().fundo;
             painel.innerHTML = `
+                ${Planta.multiAmbiente(planta) ? blocoAmbientes(planta) : ""}
                 ${campo("Nome", "plantaNome", planta.nome)}
                 <div class="editor-linha">
-                    ${campoNumero("Largura", "plantaLargura", planta.dimensoes.largura, 0.5, "m", 'min="1"')}
-                    ${campoNumero("Altura", "plantaAltura", planta.dimensoes.altura, 0.5, "m", 'min="1"')}
+                    ${campoNumero("Largura", "plantaLargura", A().dimensoes.largura, 0.5, "m", 'min="1"')}
+                    ${campoNumero("Altura", "plantaAltura", A().dimensoes.altura, 0.5, "m", 'min="1"')}
                 </div>
                 ${campoNumero("Passo da grade", "plantaGrade", planta.grade, 0.05, "m", 'min="0.05"')}
                 <div class="editor-bloco">
@@ -835,6 +967,7 @@
                 ${typeof Escala !== "undefined" ? Escala.htmlBloco(planta) : ""}
                 ${blocoDesenho(planta)}
                 ${blocoGalpao3d(planta)}
+                ${Planta.multiAmbiente(planta) ? "" : blocoAmbientes(planta)}
                 ${blocoDispositivos(planta)}
                 <div class="editor-bloco">
                     <span class="editor-subtitulo">Resumo</span>
@@ -845,6 +978,7 @@
                 <div class="editor-acoes">
                     <button class="btn btn-mini" data-acao="descartarRascunho" ${semPublicar() ? "" : "disabled"}>Descartar alterações</button>
                     ${typeof PlantaExemplo !== "undefined" ? `<button class="btn btn-mini" data-acao="plantaExemplo">Carregar planta de exemplo</button>` : ""}
+                    ${typeof PlantaExemplo !== "undefined" && PlantaExemplo.hotel ? `<button class="btn btn-mini" data-acao="plantaHotel" title="Térreo e 1º andar com elevador: abas, Eciton I/O e AGV virtual subindo e descendo">Exemplo com andares (hotel)</button>` : ""}
                     <button class="btn btn-mini btn-perigo" data-acao="plantaVazia">Nova planta vazia</button>
                 </div>`;
             return;
@@ -854,7 +988,7 @@
             const no = Planta.noPorId(planta, sel.id);
             const estacao = no.tipo === "ESTACAO" ? Planta.estacaoPorId(planta, no.estacao) : null;
             const acessos = estacao ? Planta.acessosDaEstacao(planta, estacao.id) : [];
-            titulo.textContent = no.tipo === "ESTACAO" ? (acessos.length > 1 ? `Acesso da estação ${estacao.id}` : "Estação") : no.tipo === "ESPERA" ? "Ponto de espera" : no.tipo === "BERCO" ? "Berço" : "Referência";
+            titulo.textContent = no.tipo === "ESTACAO" ? (acessos.length > 1 ? `Acesso da estação ${estacao.id}` : "Estação") : no.tipo === "ESPERA" ? "Ponto de espera" : no.tipo === "BERCO" ? "Berço" : no.tipo === "ELEVADOR" ? "Parada de elevador" : "Referência";
             const donos = no.tipo === "BERCO" && estado.ganchos.agvsDoBerco ? estado.ganchos.agvsDoBerco(no.id) : [];
             const ligados = planta.segmentos.filter(s => s.a === no.id || s.b === no.id).length;
             const rfids = estado.ganchos.ultimosRfids ? estado.ganchos.ultimosRfids() : [];
@@ -864,8 +998,9 @@
             painel.innerHTML = `
                 <div class="editor-linha">
                     ${campo("Identificador", unico ? "estacaoENo" : "noId", no.id, `maxlength="${Planta.LIMITES.tamanhoId}"`)}
-                    ${campoSelect("Tipo", "noTipo", no.tipo, [["ESTACAO", "Estação"], ["REFERENCIA", "Referência"], ["ESPERA", "Espera"], ["BERCO", "Berço"]])}
+                    ${campoSelect("Tipo", "noTipo", no.tipo, [["ESTACAO", "Estação"], ["REFERENCIA", "Referência"], ["ESPERA", "Espera"], ["BERCO", "Berço"], ["ELEVADOR", "Elevador"]])}
                 </div>
+                ${no.tipo === "ELEVADOR" ? blocoElevador(planta, no) : ""}
                 ${no.tipo === "ESTACAO" && estacao ? blocoEstacao(planta, no, estacao, acessos, maquinas, unico) : ""}
                 ${no.tipo !== "ESTACAO" ? campo("Nome", "noNome", no.nome, 'placeholder="Ex.: Cruzamento 3"') : ""}
                 ${no.tipo === "ESTACAO" ? `<span class="editor-subtitulo editor-secao-titulo">Este ponto${acessos.length > 1 ? ` (acesso ${esc(no.id)})` : ""}</span>` : ""}
@@ -1092,21 +1227,21 @@
 
         switch (nome) {
             case "plantaNome": planta.nome = valor; break;
-            case "plantaLargura": if (num >= 1) planta.dimensoes.largura = num; break;
-            case "plantaAltura": if (num >= 1) planta.dimensoes.altura = num; break;
+            case "plantaLargura": if (num >= 1) A().dimensoes.largura = num; break;
+            case "plantaAltura": if (num >= 1) A().dimensoes.altura = num; break;
             case "plantaGrade": if (num >= 0.05) planta.grade = num; break;
-            case "fundoOpacidade": planta.fundo.opacidade = num; break;
-            case "desenhoOpacidade": planta.desenho.opacidade = num; break;
-            case "galpaoX": planta.galpao3d.x = num || 0; break;
-            case "galpaoY": planta.galpao3d.y = num || 0; break;
-            case "galpaoRotacao": planta.galpao3d.rotacao = ((num || 0) % 360 + 360) % 360; break;
-            case "galpaoEscala": if (num > 0) planta.galpao3d.escala = num; break;
-            case "desenhoX": planta.desenho.x = num || 0; break;
-            case "desenhoY": planta.desenho.y = num || 0; break;
-            case "desenhoRotacao": planta.desenho.rotacao = ((num || 0) % 360 + 360) % 360; break;
-            case "desenhoEscala": if (num > 0) { planta.desenho.escala = num; if (typeof Escala !== "undefined") Escala.invalidar(planta); } break;
-            case "camadaVisivel": planta.desenho.camadas[Number(alvo.dataset.indice)].visivel = alvo.checked; break;
-            case "camadaUso": planta.desenho.camadas[Number(alvo.dataset.indice)].uso = valor; break;
+            case "fundoOpacidade": A().fundo.opacidade = num; break;
+            case "desenhoOpacidade": A().desenho.opacidade = num; break;
+            case "galpaoX": A().galpao3d.x = num || 0; break;
+            case "galpaoY": A().galpao3d.y = num || 0; break;
+            case "galpaoRotacao": A().galpao3d.rotacao = ((num || 0) % 360 + 360) % 360; break;
+            case "galpaoEscala": if (num > 0) A().galpao3d.escala = num; break;
+            case "desenhoX": A().desenho.x = num || 0; break;
+            case "desenhoY": A().desenho.y = num || 0; break;
+            case "desenhoRotacao": A().desenho.rotacao = ((num || 0) % 360 + 360) % 360; break;
+            case "desenhoEscala": if (num > 0) { A().desenho.escala = num; if (typeof Escala !== "undefined") Escala.invalidar(planta); } break;
+            case "camadaVisivel": A().desenho.camadas[Number(alvo.dataset.indice)].visivel = alvo.checked; break;
+            case "camadaUso": A().desenho.camadas[Number(alvo.dataset.indice)].uso = valor; break;
             case "dispNome": { const d = (planta.dispositivos || []).find(x => x.id === alvo.dataset.id); if (d) d.nome = valor.trim().slice(0, 40); break; }
             case "dispAlarme": {
                 const d = (planta.dispositivos || []).find(x => x.id === alvo.dataset.id);
@@ -1114,12 +1249,18 @@
                 break;
             }
             case "dispAlarmeNf": { const d = (planta.dispositivos || []).find(x => x.id === alvo.dataset.id); if (d && d.alarme) d.alarme.nf = valor === "nf"; break; }
-            case "fundoX": planta.fundo.x = num; break;
-            case "fundoY": planta.fundo.y = num; break;
+            // 0.29: o ambiente aberto
+            case "ambNome": { const a = Planta.ambientePorId(planta, amb()); if (a && valor.trim()) { garantirAmbientes(planta); Planta.ambientePorId(planta, amb()).nome = valor.trim().slice(0, 40); } break; }
+            case "ambTipo": garantirAmbientes(planta); Planta.ambientePorId(planta, amb()).tipo = valor === "area" ? "area" : "andar"; break;
+            case "ambCota": garantirAmbientes(planta); Planta.ambientePorId(planta, amb()).cota = Planta.arred(num || 0, 2); break;
+            case "ambX": garantirAmbientes(planta); Planta.ambientePorId(planta, amb()).x = Planta.arred(num || 0, 2); break;
+            case "ambY": garantirAmbientes(planta); Planta.ambientePorId(planta, amb()).y = Planta.arred(num || 0, 2); break;
+            case "fundoX": A().fundo.x = num; break;
+            case "fundoY": A().fundo.y = num; break;
             case "fundoLargura":
                 if (num > 0) {
-                    planta.fundo.altura = Planta.arred(planta.fundo.altura * num / planta.fundo.largura);
-                    planta.fundo.largura = num;
+                    A().fundo.altura = Planta.arred(A().fundo.altura * num / A().fundo.largura);
+                    A().fundo.largura = num;
                 }
                 break;
         }
@@ -1137,7 +1278,25 @@
                         delete no.estacao;
                         limparEstacoesVazias();
                     }
+                    if (valor === "ELEVADOR") {
+                        // 0.29: vira parada do elevador que ainda não tem parada neste ambiente
+                        const livre = (planta.elevadores || []).find(e => !Planta.paradasDoElevador(planta, e.id).some(n => n !== no && Planta.ambienteDe(planta, n) === amb()));
+                        no.elevador = livre ? livre.id : novoElevador(planta).id;
+                        no.porta = Planta.paradasDoElevador(planta, no.elevador).find(n => n !== no)?.porta ?? 90;
+                        no.rele = 0;
+                    } else { delete no.elevador; delete no.porta; delete no.rele; }
+                    Planta.sincronizarElevadores(planta);
                     break;
+                case "elevId":
+                    no.elevador = valor === "__novo" ? novoElevador(planta).id : valor;
+                    Planta.sincronizarElevadores(planta);
+                    break;
+                case "elevNome": { const e = Planta.elevadorPorId(planta, no.elevador); if (e && valor.trim()) e.nome = valor.trim().slice(0, 40); break; }
+                case "elevDispositivo": { const e = Planta.elevadorPorId(planta, no.elevador); if (e) e.dispositivo = valor; break; }
+                case "elevEntPorta": { const e = Planta.elevadorPorId(planta, no.elevador); if (e) e.entPorta = Math.max(1, Math.min(4, num || 1)); break; }
+                case "elevEspera": { const e = Planta.elevadorPorId(planta, no.elevador); if (e && num >= 1) e.esperaS = Math.min(600, num); break; }
+                case "elevViagem": { const e = Planta.elevadorPorId(planta, no.elevador); if (e && num >= 1) e.viagemS = Math.min(120, num); break; }
+                case "noRele": no.rele = Math.max(0, Math.min(4, Math.round(num) || 0)); break;
                 case "estacaoId": if (!renomearEstacao(no.estacao, valor)) { estado.desfazer.pop(); renderizarPropriedades(); return; } break;
                 case "estacaoENo": {
                     const antigo = no.id;
@@ -1275,6 +1434,29 @@
         const sel = estado.selecao;
 
         switch (acao) {
+            // 0.29: ambientes e elevador
+            case "abrirAmbiente": abrirAmbiente(botao.dataset.valor); return;
+            case "novoAmbiente": { registrarDesfazer(); const id = criarAmbiente(botao.dataset.valor); alterado(); abrirAmbiente(id); ui.aviso("Ambiente criado. Importe o desenho dele (DXF ou imagem) e desenhe as linhas; entre andares, use pontos Elevador.", "info"); return; }
+            case "removerAmbiente": {
+                const a = Planta.ambientePorId(planta, amb());
+                if (!a || a.id === Planta.ambientePrincipal(planta)) return;
+                const n = planta.nos.filter(doAmbiente).length, o = planta.layout.filter(doAmbiente).length;
+                ui.confirmar({ titulo: `Remover ${a.nome}?`, texto: n || o ? `Saem junto ${n} pontos (com as linhas e tags) e ${o} objetos deste ambiente.` : "O ambiente está vazio.", confirmar: "Remover", perigo: true }).then(ok => {
+                    if (!ok) return;
+                    registrarDesfazer();
+                    const ids = new Set(planta.nos.filter(doAmbiente).map(x => x.id));
+                    planta.nos = planta.nos.filter(x => !ids.has(x.id));
+                    planta.segmentos = planta.segmentos.filter(x => !ids.has(x.a) && !ids.has(x.b));
+                    planta.layout = planta.layout.filter(x => !doAmbiente(x));
+                    planta.ambientes = planta.ambientes.filter(x => x.id !== a.id);
+                    limparEstacoesVazias();
+                    Planta.sincronizarElevadores(planta);
+                    alterado();
+                    abrirAmbiente(Planta.ambientePrincipal(planta));
+                });
+                return;
+            }
+            case "portaElevador": { const no = Planta.noPorId(planta, sel.id); registrarDesfazer(); no.porta = Number(botao.dataset.valor); alterado(); return; }
             case "excluir": excluirSelecao(); return;
             case "selecionarNo": estado.selecao = { tipo: "no", id: botao.dataset.id }; desenharMapa(); renderizarPropriedades(); return;
             case "selecionarSegmento": evento.preventDefault(); estado.selecao = { tipo: "segmento", id: botao.dataset.id }; desenharMapa(); renderizarPropriedades(); return;
@@ -1427,18 +1609,21 @@
                 registrarDesfazer(); delete o.modelo3d; delete o.ajuste3d; limparModelos3d(p()); alterado();
                 return;
             }
-            case "removerGlbGalpao": registrarDesfazer(); p().galpao3d = null; limparModelos3d(p()); alterado(); return;
+            case "removerGlbGalpao": registrarDesfazer(); A().galpao3d = null; limparModelos3d(p()); alterado(); return;
             case "alinharDesenho": estado.alinhar = { pontos: [], escala: false }; estado.selecao = null; selecionarFerramenta("ALINHAR"); return;
             case "cancelarAlinhar": estado.alinhar = null; selecionarFerramenta("SELECIONAR"); return;
+            case "recortarDesenho": recortarDesenho(); return;
+            case "revisarDxf": estado.dxfRevisao = true; document.getElementById("editorArquivoDxf")?.click(); return;
+            case "ocultarRevisao": estado.revisao = null; desenharMapa(); renderizarPropriedades(); return;
             case "areaDoDesenho": {
-                const d = p().desenho;
+                const d = A().desenho;
                 if (!d) return;
                 registrarDesfazer();
                 const cantos = [[0, 0], [d.largura, 0], [0, d.altura], [d.largura, d.altura]].map(([x, y]) => Dxf.paraPlanta(d, x, y));
                 const minX = Math.min(...cantos.map(c => c.x)), minY = Math.min(...cantos.map(c => c.y));
                 if (minX < 0 || minY < 0) { d.x -= Math.min(0, minX); d.y -= Math.min(0, minY); }
-                p().dimensoes.largura = Planta.arred(Math.max(...cantos.map(c => c.x)) - Math.min(0, minX), 2);
-                p().dimensoes.altura = Planta.arred(Math.max(...cantos.map(c => c.y)) - Math.min(0, minY), 2);
+                A().dimensoes.largura = Planta.arred(Math.max(...cantos.map(c => c.x)) - Math.min(0, minX), 2);
+                A().dimensoes.altura = Planta.arred(Math.max(...cantos.map(c => c.y)) - Math.min(0, minY), 2);
                 estado.mapa.ajustar();
                 alterado();
                 return;
@@ -1447,7 +1632,7 @@
                 ui.confirmar({ titulo: "Remover o desenho do CAD?", texto: "Os pontos, linhas e objetos continuam onde estão.", confirmar: "Remover", perigo: true }).then(ok => {
                     if (!ok) return;
                     registrarDesfazer();
-                    p().desenho = null;
+                    A().desenho = null;
                     alterado();
                 });
                 return;
@@ -1511,8 +1696,8 @@
             }
             case "areaDaImagem":
                 registrarDesfazer();
-                planta.dimensoes.largura = Planta.arred(planta.fundo.x + planta.fundo.largura, 2);
-                planta.dimensoes.altura = Planta.arred(planta.fundo.y + planta.fundo.altura, 2);
+                A().dimensoes.largura = Planta.arred(A().fundo.x + A().fundo.largura, 2);
+                A().dimensoes.altura = Planta.arred(A().fundo.y + A().fundo.altura, 2);
                 estado.mapa.ajustar();
                 alterado();
                 return;
@@ -1520,7 +1705,7 @@
                 ui.confirmar({ titulo: "Remover a imagem de fundo?", texto: "Os pontos, linhas e objetos continuam onde estão.", confirmar: "Remover", perigo: true }).then(ok => {
                     if (!ok) return;
                     registrarDesfazer();
-                    p().fundo = null;
+                    A().fundo = null;
                     alterado();
                 });
                 return;
@@ -1554,6 +1739,19 @@
                     estado.mapa.ajustar();
                     alterado();
                     if (estado.ganchos.aoCarregarExemplo) estado.ganchos.aoCarregarExemplo();
+                });
+                return;
+            case "plantaHotel":
+                ui.confirmar({ titulo: "Carregar o hotel de exemplo?", texto: "O rascunho atual é trocado por um hotel de dois andares (Térreo e 1º andar) com um elevador comandado pelo Eciton I/O IO1. Publique e ligue o IO1 virtual em Dispositivos para ver o Atta virtual subir e descer (missões M201 e M202).", confirmar: "Carregar hotel" }).then(ok => {
+                    if (!ok) return;
+                    registrarDesfazer();
+                    estado.rascunho = PlantaExemplo.hotel();
+                    estado.rascunho.revisao = estado.publicada.revisao;
+                    estado.selecao = null;
+                    estado.ambiente = null;
+                    if (estado.mapa) { estado.mapa.ambiente = null; estado.mapa.ajustar(); }
+                    alterado();
+                    if (estado.ganchos.aoCarregarHotel) estado.ganchos.aoCarregarHotel();
                 });
                 return;
             case "usarRfid": {
@@ -1762,23 +1960,32 @@
                 if (p) p.textContent = `Lendo o DXF (${mbs.toFixed(0)} MB)… ${Math.round(f * 100)}%`;
             });
             if (aviso) aviso.remove();
-            const d = Dxf.paraDesenho(lido, arquivo.name);
+            let d = Dxf.paraDesenho(lido, arquivo.name);
+            // 0.28: o DXF tem cortes, legenda e detalhes longe da planta? sugere a área
+            const sugestao = Dxf.sugerirRecorte ? Dxf.sugerirRecorte(d) : null;
             // 0.25: passo da escala (unidade e tamanho total em metros)
-            const passo = typeof Escala !== "undefined" ? await Escala.passoDxf(d) : { escala: 1, confirmada: false };
+            const passo = typeof Escala !== "undefined" ? await Escala.passoDxf(d, sugestao) : { escala: 1, confirmada: false };
             if (!passo) { ui.aviso("Importação cancelada.", "info"); return; }
+            // recorta ANTES de simplificar: o orçamento de pontos vai todo para a planta (mais detalhe)
+            if (passo.recorte) d = Dxf.paraDesenho(lido, arquivo.name, { recorte: passo.recorte });
             registrarDesfazer();
             const planta = p();
-            planta.desenho = Planta.normalizarDesenho(d);
-            planta.desenho.avisos = d.avisos;
-            planta.desenho.escala = Math.max(1e-4, passo.escala || 1);
+            A().desenho = Planta.normalizarDesenho(d);
+            A().desenho.avisos = d.avisos.concat(d.recorte ? [`Recortado: ${Planta.arred(d.largura, 1)} × ${Planta.arred(d.altura, 1)} de ${Planta.arred(d.recorte.original.largura, 1)} × ${Planta.arred(d.recorte.original.altura, 1)} (o resto do arquivo ficou de fora).`] : []);
+            A().desenho.escala = Math.max(1e-4, passo.escala || 1);
             if (typeof Escala !== "undefined") {
                 Escala.invalidar(planta);
                 if (passo.confirmada) Escala.confirmar(planta, "dxf", `${passo.unidade}: ${Planta.arred(d.largura * passo.escala, 1)} × ${Planta.arred(d.altura * passo.escala, 1)} m`);
             }
-            // planta vazia: do tamanho do desenho
-            if (!planta.nos.length && !planta.layout.length) {
-                planta.dimensoes.largura = Math.max(1, Planta.arred(d.largura * planta.desenho.escala, 2));
-                planta.dimensoes.altura = Math.max(1, Planta.arred(d.altura * planta.desenho.escala, 2));
+            // 0.28: planta só com objetos gerados do DXF anterior: eles eram daquele desenho e saem
+            // (interprete de novo); a planta fica do tamanho do desenho novo
+            let geradosAntes = 0;
+            const nosAqui = planta.nos.filter(doAmbiente), objsAqui = planta.layout.filter(doAmbiente);
+            if (!nosAqui.length && objsAqui.length && objsAqui.every(o => o.origemDxf)) { geradosAntes = objsAqui.length; planta.layout = planta.layout.filter(o => !doAmbiente(o)); }
+            // ambiente vazio: do tamanho do desenho
+            if (!nosAqui.length && !planta.layout.some(doAmbiente)) {
+                A().dimensoes.largura = Math.max(1, Planta.arred(d.largura * A().desenho.escala, 2));
+                A().dimensoes.altura = Math.max(1, Planta.arred(d.altura * A().desenho.escala, 2));
             }
             estado.mapa.ajustar();
             alterado();
@@ -1794,20 +2001,182 @@
                 el.querySelector("p")?.after(b);
             }, 400);
             ui.aviso(`Desenho importado: ${d.linhas.length} linhas em ${d.camadas.filter(c => c.linhas).length} camadas, ${Planta.arred(d.largura, 1)} × ${Planta.arred(d.altura, 1)} m (${d.unidade}).` +
+                (geradosAntes ? ` Os ${geradosAntes} objetos gerados do desenho anterior saíram: use Interpretar em 3D de novo.` : "") +
                 (paredes.length ? ` Camadas como parede: ${paredes.join(", ")}.` : " Marque as camadas de parede no painel da planta.") + (d.avisos.length ? " " + d.avisos.join(" ") : ""), "sucesso");
         } catch (e) {
             ui.aviso("Não foi possível ler o DXF: " + e.message, "erro");
         }
     }
 
+    // 0.29: nova revisão do DXF sem perder o trabalho. A revisão entra no MESMO lugar
+    // (as linhas que não mudaram votam no deslocamento: não depende da origem do
+    // arquivo), na mesma área recortada, com o mesmo uso de cada camada. Mostra o
+    // que entrou e o que saiu; os objetos gerados do DXF que continuam no lugar ficam
+    // (com as suas correções), os novos são gerados e os que sumiram saem.
+    async function atualizarDesenho(arquivo) {
+        const d0 = A().desenho;
+        if (!d0) return importarDxf(arquivo);
+        if (arquivo.size > Dxf.LIMITE_BYTES) { ui.aviso(`DXF maior que ${Math.round(Dxf.LIMITE_BYTES / 1048576)} MB.`, "erro"); return; }
+        if (/\.dwg$/i.test(arquivo.name)) { ui.aviso("DWG não dá para ler no navegador. No AutoCAD: Salvar como › DXF.", "erro"); return; }
+        let lido, cheio, reg;
+        try {
+            const mbs = arquivo.size / 1048576;
+            const aviso = mbs >= 8 ? ui.aviso(`Lendo a revisão (${mbs.toFixed(0)} MB)…`, "info") : null;
+            lido = await Dxf.lerArquivo(arquivo, { fator: d0.fator }, f => { const q = aviso && aviso.querySelector("p"); if (q) q.textContent = `Lendo a revisão (${mbs.toFixed(0)} MB)… ${Math.round(f * 100)}%`; });
+            if (aviso) aviso.remove();
+            cheio = Dxf.paraDesenho(lido, arquivo.name, { fator: d0.fator });
+            reg = Dxf.registrar(d0, cheio);
+        } catch (e) { ui.aviso("Não foi possível ler o DXF: " + e.message, "erro"); return; }
+        if (!reg || reg.confianca < 0.15) {
+            const ok = await ui.confirmar({ titulo: "Não achei onde a revisão encaixa", texto: "Quase nenhuma linha comprida do desenho atual aparece na revisão (é outro arquivo, outra escala ou o desenho girou). Importar como desenho novo? Depois use “Alinhar por 2 pontos”.", confirmar: "Importar como novo" });
+            if (ok) importarDxf(arquivo);
+            return;
+        }
+        // monta a revisão na área r (sistema do arquivo novo) e confere com a atual
+        const montar = r => {
+            const novo = r ? Dxf.paraDesenho(lido, arquivo.name, { fator: d0.fator, recorte: r }) : cheio;
+            // canto (0, 0) do novo, no sistema do desenho atual
+            const base = { x: (novo.recorte ? novo.recorte.x0 : 0) + reg.dx, y: (novo.recorte ? novo.recorte.y0 : 0) + reg.dy };
+            const borda = d0.recorte ? { x0: 0, y0: 0, x1: d0.largura, y1: d0.altura } : null;
+            const dif = Dxf.diferencas(d0, novo, base.x, base.y, 20000, borda);
+            return { novo, base, dif };
+        };
+        const areaAtual = d0.recorte ? { x0: -reg.dx, y0: -reg.dy, x1: d0.largura - reg.dx, y1: d0.altura - reg.dy } : null;
+        let r = montar(areaAtual);
+        // objetos gerados do DXF: os que continuam (mesmo bloco/forma no mesmo lugar) ficam
+        const planta = p();
+        const gerados = planta.layout.filter(o => o.origemDxf && doAmbiente(o));
+        const casar = (rev) => {
+            const pos = Dxf.paraPlanta(d0, rev.base.x, rev.base.y);
+            const dPos = Object.assign({}, rev.novo, { x: pos.x, y: pos.y, rotacao: d0.rotacao || 0, escala: d0.escala || 1 });
+            const chaveDe = o => o.f === "BLOCO" ? "b:" + o.b : `c:${o.c}|${o.f}`;
+            const grade = new Map(), k = (x, y) => Math.round(x * 4) + "," + Math.round(y * 4);
+            (rev.novo.objetos || []).forEach(o => { const w = Dxf.paraPlanta(dPos, o.x, o.y); const item = { o, w, chave: chaveDe(o), usado: false }; const kk = k(w.x, w.y); if (!grade.has(kk)) grade.set(kk, []); grade.get(kk).push(item); });
+            const acha = g => {
+                const [gx, gy] = [Math.round(g.x * 4), Math.round(g.y * 4)];
+                for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) for (const it of grade.get((gx + i) + "," + (gy + j)) || []) if (!it.usado && it.chave === g.origemDxf && Math.hypot(it.w.x - g.x, it.w.y - g.y) < 0.25) { it.usado = true; return it; }
+                return null;
+            };
+            const ficam = [], sumiram = [];
+            gerados.forEach(g => (acha(g) ? ficam : sumiram).push(g));
+            const sobra = [...grade.values()].flat().filter(it => !it.usado).map(it => it.o);
+            return { dPos, ficam, sumiram, sobra };
+        };
+        let c = casar(r);
+        const fmt = n => n.toLocaleString("pt-BR");
+        const escolha = await new Promise(resolver => {
+            const fundo = document.createElement("div");
+            fundo.className = "modal-overlay ativo";
+            fundo.innerHTML = `<div class="modal" role="dialog" aria-modal="true" aria-labelledby="revTitulo" style="width:min(620px,100%)">
+                <div class="modal-cabecalho"><div><h2 id="revTitulo">Atualizar o desenho</h2><span class="suave">${esc(d0.nome)} → ${esc(arquivo.name)}</span></div></div>
+                <div class="modal-corpo">
+                    <p class="editor-texto">A revisão encaixou no desenho atual (${Math.round(reg.confianca * 100)}% das linhas compridas conferem). Pontos, linhas, tags, estações e os seus objetos não mudam.</p>
+                    <div class="revisao-resumo">
+                        <div class="mais"><b>+${fmt(r.dif.novos.length)}</b><span class="suave">trechos novos</span></div>
+                        <div class="menos"><b>−${fmt(r.dif.removidos.length)}</b><span class="suave">trechos que saíram</span></div>
+                        <div><b>${fmt(r.dif.iguais)}</b><span class="suave">iguais</span></div>
+                    </div>
+                    ${gerados.length ? `<div class="editor-bloco"><span class="editor-subtitulo">Objetos gerados do DXF</span>
+                        <p class="editor-texto">${fmt(c.ficam.length)} continuam no lugar (com as suas correções).</p>
+                        <label class="config-chave"><input type="checkbox" data-r-gerar checked><span>Gerar os novos do desenho (${fmt(c.sobra.length)} blocos e formas, com as escolhas de antes)</span></label>
+                        <label class="config-chave"><input type="checkbox" data-r-tirar ${c.sumiram.length ? "checked" : "disabled"}><span>Tirar os ${fmt(c.sumiram.length)} que sumiram do desenho</span></label></div>` : ""}
+                    ${d0.recorte ? `<label class="config-chave"><input type="checkbox" data-r-area><span>A obra cresceu: escolher a área de novo</span></label>` : ""}
+                </div>
+                <div class="modal-acoes"><button type="button" class="btn" data-r="0">Cancelar</button><button type="button" class="btn btn-primario" data-r="1">Atualizar</button></div></div>`;
+            document.body.appendChild(fundo);
+            fundo.addEventListener("click", e => {
+                const b = e.target.closest("[data-r]");
+                if (!b) return;
+                const v = b.dataset.r === "1" ? { gerar: Boolean(fundo.querySelector("[data-r-gerar]")?.checked), tirar: Boolean(fundo.querySelector("[data-r-tirar]")?.checked), area: Boolean(fundo.querySelector("[data-r-area]")?.checked) } : null;
+                fundo.remove();
+                resolver(v);
+            });
+        });
+        if (!escolha) return;
+        if (escolha.area && typeof AreaDesenho !== "undefined") {
+            const area = await AreaDesenho.escolher(cheio);
+            if (area) { r = montar(area); c = casar(r); }
+        }
+        registrarDesfazer();
+        // camadas: o uso e a visibilidade de antes, pelo nome
+        const usoAntes = new Map((d0.camadas || []).map(cm => [cm.nome, cm]));
+        const novo = Planta.normalizarDesenho(Object.assign({}, r.novo, {
+            x: c.dPos.x, y: c.dPos.y, rotacao: d0.rotacao || 0, escala: d0.escala || 1, opacidade: d0.opacidade,
+            camadas: r.novo.camadas.map(cm => usoAntes.has(cm.nome) ? Object.assign({}, cm, { uso: usoAntes.get(cm.nome).uso, visivel: usoAntes.get(cm.nome).visivel }) : cm)
+        }));
+        novo.avisos = (r.novo.avisos || []).concat([`Revisão de ${new Date().toLocaleDateString("pt-BR")}: +${r.dif.novos.length} / −${r.dif.removidos.length} trechos.`]);
+        A().desenho = novo;
+        let gerou = 0, tirou = 0;
+        if (escolha.tirar && c.sumiram.length) { const fora = new Set(c.sumiram); planta.layout = planta.layout.filter(o => !fora.has(o)); tirou = c.sumiram.length; }
+        if (escolha.gerar && c.sobra.length && typeof InterpretarPlanta !== "undefined") {
+            const tmp = Object.assign({}, Planta.vistaAmbiente(planta, amb()), { desenho: Object.assign({}, novo, { objetos: c.sobra }), layout: [] });
+            const lista = InterpretarPlanta.grupos(tmp);
+            InterpretarPlanta.gerar(tmp, lista, {}).forEach(o => { o.id = Planta.proximoId(planta.layout, "L"); marcarAmbiente(o); planta.layout.push(o); gerou++; });
+        }
+        // o desenho cresceu para fora da área do ambiente: a área cresce junto (só para cima/direita)
+        const cantos = [[0, 0], [novo.largura, 0], [0, novo.altura], [novo.largura, novo.altura]].map(([x, y]) => Dxf.paraPlanta(novo, x, y));
+        const maxX = Math.max(...cantos.map(q => q.x)), maxY = Math.max(...cantos.map(q => q.y)), minX = Math.min(...cantos.map(q => q.x)), minY = Math.min(...cantos.map(q => q.y));
+        if (maxX > A().dimensoes.largura) A().dimensoes.largura = Planta.arred(maxX, 2);
+        if (maxY > A().dimensoes.altura) A().dimensoes.altura = Planta.arred(maxY, 2);
+        // diferenças no mapa (no sistema da planta)
+        const naPlanta = t => { const a = Dxf.paraPlanta(d0, t[0], t[1]), b = Dxf.paraPlanta(d0, t[2], t[3]); return [a.x, a.y, b.x, b.y]; };
+        estado.revisao = { amb: amb(), quando: new Date().toLocaleDateString("pt-BR"), novos: r.dif.novos.map(naPlanta), removidos: r.dif.removidos.map(naPlanta) };
+        estado.mapa && estado.mapa.desenhar();
+        alterado();
+        ui.aviso(`Desenho atualizado: +${r.dif.novos.length} / −${r.dif.removidos.length} trechos.` + (gerou ? ` ${gerou} objetos novos.` : "") + (tirou ? ` ${tirou} objetos que sumiram saíram.` : "")
+            + (minX < -0.5 || minY < -0.5 ? " Parte do desenho ficou antes do canto (0, 0): use “Área = desenho”." : "") + " Confira os erros de validação perto das mudanças.", "sucesso");
+    }
+
+    // 0.28: move a planta inteira (pontos, objetos, fundo, desenho, galpão 3D)
+    function deslocarTudo(dx, dy) {
+        const planta = p();
+        const m = (o) => { if (o) { o.x = Planta.arred(o.x + dx, 3); o.y = Planta.arred(o.y + dy, 3); } };
+        planta.nos.filter(doAmbiente).forEach(m);
+        planta.layout.filter(doAmbiente).forEach(m);
+        m(A().fundo); m(A().desenho); m(A().galpao3d);
+    }
+
+    // 0.28: recorta um desenho já importado na área escolhida e ajusta a planta a ela
+    async function recortarDesenho() {
+        const d0 = A().desenho;
+        if (!d0 || typeof AreaDesenho === "undefined") return;
+        const r = await AreaDesenho.escolher(d0);
+        if (!r) return;
+        let novo;
+        try { novo = Dxf.recortar(d0, r); } catch (e) { ui.aviso(e.message, "erro"); return; }
+        registrarDesfazer();
+        const planta = p();
+        // a área recortada, na planta
+        const cantos = [[0, 0], [novo.largura, 0], [0, novo.altura], [novo.largura, novo.altura]].map(([x, y]) => Dxf.paraPlanta(novo, x, y));
+        const minX = Math.min(...cantos.map(c => c.x)), minY = Math.min(...cantos.map(c => c.y));
+        const maxX = Math.max(...cantos.map(c => c.x)), maxY = Math.max(...cantos.map(c => c.y));
+        // objetos gerados do DXF que ficaram fora da área saem; os seus ficam
+        const dentro = o => o.x >= minX - 0.01 && o.x <= maxX + 0.01 && o.y >= minY - 0.01 && o.y <= maxY + 0.01;
+        const antes = planta.layout.length;
+        planta.layout = planta.layout.filter(o => !o.origemDxf || !doAmbiente(o) || dentro(o));
+        const tirados = antes - planta.layout.length;
+        const foraNos = planta.nos.filter(n => doAmbiente(n) && !dentro(n)).length;
+        A().desenho = Object.assign(Planta.normalizarDesenho(novo), { avisos: (d0.avisos || []).filter(a => !/^Recortado:/.test(a)).concat([`Recortado: ${Planta.arred(novo.largura, 1)} × ${Planta.arred(novo.altura, 1)} de ${Planta.arred(novo.recorte.original.largura, 1)} × ${Planta.arred(novo.recorte.original.altura, 1)}.`]) });
+        deslocarTudo(-minX, -minY);
+        A().dimensoes.largura = Math.max(1, Planta.arred(maxX - minX, 2));
+        A().dimensoes.altura = Math.max(1, Planta.arred(maxY - minY, 2));
+        estado.selecao = null;
+        estado.mapa.ajustar();
+        alterado();
+        ui.aviso(`Planta recortada: ${Planta.arred(A().dimensoes.largura, 1)} × ${Planta.arred(A().dimensoes.altura, 1)} m.` + (tirados ? ` ${tirados} objetos gerados do DXF fora da área saíram.` : "")
+            + (foraNos ? ` Atenção: ${foraNos} pontos ficaram fora da área.` : ""), foraNos ? "aviso" : "sucesso");
+    }
+
     // 0.25: blocos e formas do DXF viram objetos do layout (3D e obstáculo)
     function interpretarDesenho() {
-        if (typeof InterpretarPlanta === "undefined" || !p().desenho) return;
-        InterpretarPlanta.abrir(p(), (novos, escolhas) => {
+        if (typeof InterpretarPlanta === "undefined" || !A().desenho) return;
+        // 0.29: o desenho do ambiente aberto; os objetos ficam nele
+        InterpretarPlanta.abrir(Planta.vistaAmbiente(p(), amb()), (novos, escolhas) => {
             registrarDesfazer();
             const planta = p();
-            const antes = planta.layout.filter(o => o.origemDxf).length;
-            planta.layout = planta.layout.filter(o => !o.origemDxf).concat(novos);
+            const antes = planta.layout.filter(o => o.origemDxf && doAmbiente(o)).length;
+            planta.layout = planta.layout.filter(o => !(o.origemDxf && doAmbiente(o)));
+            novos.forEach(o => { o.id = Planta.proximoId(planta.layout, "L"); marcarAmbiente(o); planta.layout.push(o); });
             if (escolhas) InterpretarPlanta.guardarPerfil(planta, escolhas);
             alterado();
             ui.aviso(`${novos.length} objetos criados a partir do desenho${antes ? ` (os ${antes} gerados antes foram trocados)` : ""}. Abra o 3D para ver.`, "sucesso");
@@ -1831,10 +2200,10 @@
                 const dados = canvas.toDataURL("image/jpeg", 0.78);
                 registrarDesfazer();
                 const planta = p();
-                const largura = planta.dimensoes.largura;
+                const largura = A().dimensoes.largura;
                 const altura = Planta.arred(largura * canvas.height / canvas.width);
-                planta.fundo = { imagem: dados, x: 0, y: 0, largura, altura, opacidade: 0.55 };
-                if (!planta.nos.length && !planta.layout.length) planta.dimensoes.altura = Math.max(1, Planta.arred(altura, 2));
+                A().fundo = { imagem: dados, x: 0, y: 0, largura, altura, opacidade: 0.55 };
+                if (!planta.nos.some(doAmbiente) && !planta.layout.some(doAmbiente)) A().dimensoes.altura = Math.max(1, Planta.arred(altura, 2));
                 estado.mapa.ajustar();
                 alterado();
                 selecionarFerramenta("ESCALA");
@@ -1874,9 +2243,9 @@
         let melhor = null, dist = raio;
         planta.nos.forEach(n => { const d = Math.hypot(n.x - m.x, n.y - m.y); if (d < dist) { dist = d; melhor = { x: n.x, y: n.y, de: "ponto " + n.id }; } });
         if (melhor) return melhor;
-        if (planta.desenho && typeof Dxf !== "undefined") {
-            const v = Dxf.verticeMaisPerto(planta.desenho, m.x, m.y, raio);
-            if (v) { const w = Dxf.paraPlanta(planta.desenho, v.x, v.y); return { x: Planta.arred(w.x, 3), y: Planta.arred(w.y, 3), de: "canto do DXF" }; }
+        if (A().desenho && typeof Dxf !== "undefined") {
+            const v = Dxf.verticeMaisPerto(A().desenho, m.x, m.y, raio);
+            if (v) { const w = Dxf.paraPlanta(A().desenho, v.x, v.y); return { x: Planta.arred(w.x, 3), y: Planta.arred(w.y, 3), de: "canto do DXF" }; }
         }
         return null;
     }
@@ -1907,7 +2276,7 @@
             return;
         }
 
-        if (ferramenta === "ESTACAO" || ferramenta === "REFERENCIA" || ferramenta === "ESPERA" || ferramenta === "BERCO") {
+        if (ferramenta === "ESTACAO" || ferramenta === "REFERENCIA" || ferramenta === "ESPERA" || ferramenta === "BERCO" || ferramenta === "ELEVADOR") {
             const acessoDe = ferramenta === "ESTACAO" ? estado.novoAcessoDe : null;
             if (alvo?.tipo === "no") {
                 const existente = Planta.noPorId(planta, alvo.id);
@@ -2032,7 +2401,7 @@
         }
 
         if (ferramenta === "ALINHAR") {
-            const d = p().desenho;
+            const d = A().desenho;
             if (!d) return;
             const a = estado.alinhar || (estado.alinhar = { pontos: [], escala: false });
             const pegar = a.pontos.length % 2 === 0;
@@ -2048,8 +2417,8 @@
                 const [a1, b1, a2, b2] = a.pontos;
                 try {
                     registrarDesfazer();
-                    Object.assign(p().desenho, Dxf.alinharDoisPontos(p().desenho, a1, b1, a2, b2, a.escala));
-                    ui.aviso(`Desenho alinhado (girou ${Planta.arred(p().desenho.rotacao, 1)}°${a.escala ? `, escala ${p().desenho.escala}` : ""}).`, "sucesso");
+                    Object.assign(A().desenho, Dxf.alinharDoisPontos(A().desenho, a1, b1, a2, b2, a.escala));
+                    ui.aviso(`Desenho alinhado (girou ${Planta.arred(A().desenho.rotacao, 1)}°${a.escala ? `, escala ${A().desenho.escala}` : ""}).`, "sucesso");
                     alterado();
                 } catch (e) { ui.aviso(e.message, "aviso"); }
                 estado.alinhar = null;
@@ -2132,6 +2501,7 @@
                 x: Planta.arred(cx), y: Planta.arred(cy), largura: Planta.arred(largura), profundidade: Planta.arred(profundidade), rotacao: 0
             };
             if (tipo === "ZONA_LENTA") o.velocidadeMaxima = 0.8;   // 0.20: corredor com pessoas (o protótipo já anda abaixo disso)
+            marcarAmbiente(o);
             p().layout.push(o);
             estado.selecao = { tipo: "layout", id: o.id };
             alterado();
@@ -2149,6 +2519,12 @@
     // Desenhos temporarios: linha em construcao, retangulo, medida de escala
     function sobreposicao(mapa, grupo, { Y, px, tema }) {
         const el = MapaSVG.el;
+        // 0.29: diferenças da revisão do desenho (verde = entrou, vermelho tracejado = saiu)
+        if (estado.revisao && estado.revisao.amb === amb()) {
+            const caminho = lista => lista.slice(0, 8000).map(t => `M${t[0]},${Y(t[1])}L${t[2]},${Y(t[3])}`).join("");
+            if (estado.revisao.removidos.length) el("path", { d: caminho(estado.revisao.removidos), fill: "none", stroke: tema ? tema.red : "#BE2B2B", "stroke-width": 2.5, "stroke-dasharray": "5 4", "vector-effect": "non-scaling-stroke", "pointer-events": "none", opacity: 0.85 }, grupo);
+            if (estado.revisao.novos.length) el("path", { d: caminho(estado.revisao.novos), fill: "none", stroke: tema ? tema.green : "#11764F", "stroke-width": 3, "vector-effect": "non-scaling-stroke", "pointer-events": "none", opacity: 0.9 }, grupo);
+        }
         const pt = estado.ponteiro;
         const cor = tema ? tema.accent : "#1E63C7";
         const corEscala = tema ? tema.tag : "#E09A1A";
@@ -2189,8 +2565,8 @@
             const r = estado.retangulo;
             el("rect", { x: Math.min(r.x0, r.x1), y: Y(Math.max(r.y0, r.y1)), width: Math.abs(r.x1 - r.x0), height: Math.abs(r.y1 - r.y0), fill: tema ? tema.accentSoft : "rgba(30,99,199,.12)", "fill-opacity": 0.6, stroke: cor, "stroke-width": 1, "stroke-dasharray": "4 3", "vector-effect": "non-scaling-stroke", "pointer-events": "none" }, grupo);
         }
-        if (estado.ferramenta === "ALINHAR" && estado.alinhar?.pontos?.length && p().desenho) {
-            const d = p().desenho;
+        if (estado.ferramenta === "ALINHAR" && estado.alinhar?.pontos?.length && A().desenho) {
+            const d = A().desenho;
             estado.alinhar.pontos.forEach((q, i) => {
                 const w = i % 2 === 0 ? Dxf.paraPlanta(d, q.x, q.y) : q;
                 el("circle", { cx: w.x, cy: Y(w.y), r: px(6), fill: i % 2 === 0 ? corEscala : "none", stroke: corEscala, "stroke-width": 2, "vector-effect": "non-scaling-stroke", "pointer-events": "none" }, grupo);
@@ -2309,6 +2685,9 @@
             estado.mapa.ferramentaAtiva = () => estado.ferramenta;
             estado.mapa.sobreposicao = sobreposicao;
             estado.mapa.aoMudarVista = () => Ambiente.atualizar();   // 0.25: réguas, minimapa e status
+            // 0.29: abas dos andares no mapa = ambiente aberto no editor
+            estado.mapa.aoTrocarAmbiente = id => { estado.ambiente = id; estado.selecao = null; estado.inicioSegmento = null; renderizarPropriedades(); desenharMapa(); };
+            estado.mapa.ambiente = estado.ambiente;
             estado.mapa.definirPlanta(p());
             const svg = estado.mapa.svg;
             svg.addEventListener("pointerdown", aoPressionar);
@@ -2365,7 +2744,9 @@
             });
             document.getElementById("editorArquivoDxf")?.addEventListener("change", e => {
                 const arquivo = e.target.files[0];
-                if (arquivo) importarDxf(arquivo);
+                const revisao = estado.dxfRevisao && A().desenho;
+                estado.dxfRevisao = false;
+                if (arquivo) (revisao ? atualizarDesenho : importarDxf)(arquivo);
                 e.target.value = "";
             });
             const painel = document.getElementById("editorPropriedades");
@@ -2598,7 +2979,7 @@
         function desenharReguas() {
             const m = estado.mapa, hC = $("ambReguaH"), vC = $("ambReguaV");
             if (!ativo || !m || !hC || !vC || !m.planta) return;
-            const ppm = m.pixelsPorMetro(), v = m.vista, H = m.planta.dimensoes.altura, cor = cores();
+            const ppm = m.pixelsPorMetro(), v = m.vista, H = m.vistaPlanta().dimensoes.altura, cor = cores();
             const passo = passoRegua(ppm);
             const fmt = x => (Math.abs(x) < 1e-9 ? 0 : Math.round(x * 100) / 100).toLocaleString("pt-BR");
             const h = prepararCanvas(hC);
@@ -2642,7 +3023,7 @@
             if (!ativo || !c || !m || !m.planta) return;
             const cv = prepararCanvas(c);
             if (!cv) return;
-            const { ctx } = cv, planta = m.planta, cor = cores();
+            const { ctx } = cv, planta = m.vistaPlanta(), cor = cores();
             const g = geometriaMinimapa(cv, planta);
             ctx.fillStyle = cor.fundo; ctx.fillRect(0, 0, cv.w, cv.h);
             ctx.strokeStyle = cor.linha; ctx.lineWidth = 1;
@@ -2660,11 +3041,11 @@
             const c = $("ambMinimapa"), m = estado.mapa;
             if (!c || !m || !m.planta) return;
             const r = c.getBoundingClientRect();
-            const g = geometriaMinimapa({ w: r.width, h: r.height }, m.planta);
-            const x = (e.clientX - r.left - g.ox) / g.k, y = m.planta.dimensoes.altura - (e.clientY - r.top - g.oy) / g.k;
+            const g = geometriaMinimapa({ w: r.width, h: r.height }, m.vistaPlanta());
+            const x = (e.clientX - r.left - g.ox) / g.k, y = m.vistaPlanta().dimensoes.altura - (e.clientY - r.top - g.oy) / g.k;
             m.usuarioMexeu = true;
             m.vista.x = x - m.vista.largura / 2;
-            m.vista.y = (m.planta.dimensoes.altura - y) - m.vista.altura / 2;
+            m.vista.y = (m.vistaPlanta().dimensoes.altura - y) - m.vista.altura / 2;
             desenharMapa();
         }
         function status() {

@@ -24,6 +24,15 @@ EditorPlanta.iniciar({
         }));
         if (mudou) salvarMissoesNoNavegador();
     },
+    // 0.29: hotel de dois andares com elevador: as missões M201/M202 entram se faltarem
+    aoCarregarHotel: () => {
+        const ids = new Set(missoes.map(m => m.id));
+        const novas = PlantaExemplo.missoesHotel().filter(m => !ids.has(m.id));
+        if (!novas.length) return;
+        missoes.push(...novas);
+        salvarMissoesNoNavegador();
+        if (typeof renderizarListaMissoes === "function") renderizarListaMissoes();
+    },
     aoCarregarExemplo: () => {
         // As missões de exemplo só entram se não houver nenhuma missão.
         if (missoes.length) return;
@@ -268,6 +277,13 @@ function prepararMissaoParaESP(agvId, missaoId) {
     if (!resultado.sucesso) {
         return resultado;
     }
+    // 0.29: a etapa ELEVADOR só existe do firmware 0.26 em diante
+    const versao = String(agv.sistema?.versao || "");
+    const partes = versao.split(".").map(n => parseInt(n, 10));
+    const antigo = partes.length >= 2 && partes.every(n => Number.isFinite(n)) && (partes[0] === 0 && partes[1] < 26);
+    if (antigo && resultado.pacote.etapas.some(e => e.tipo === "ELEVADOR")) {
+        return { sucesso: false, erro: `A rota passa pelo elevador e o ${agv.id} está com o firmware ${versao}. Atualize para o 0.26 (ou mais novo) para ele usar o elevador.` };
+    }
     // Guarda a versão completa (com os segmentos) para desenhar a rota.
     agv.missaoCompilada = {
         missao: String(missao.id),
@@ -296,6 +312,14 @@ function trechoDoProgresso(agv, progresso) {
 }
 
 // Pose "verdadeira" mais recente (sem suavização)
+// 0.29: em que ambiente (andar) a pose está, pelo ponto de referência dela
+function comAmbiente(planta, pose, pontoId) {
+    if (!pose) return pose;
+    const no = pontoId ? Planta.noPorId(planta, pontoId) : null;
+    if (Planta.multiAmbiente && Planta.multiAmbiente(planta)) pose.amb = Planta.ambienteDe(planta, no);
+    if (pontoId) pose.ponto = pontoId;
+    return pose;
+}
 function poseEstimadaAGV(agv) {
     const planta = plantaPublicada();
     const progresso = agv.progressoTrecho;
@@ -305,7 +329,7 @@ function poseEstimadaAGV(agv) {
     if (agv.poseOdometria && agora - agv.poseOdometria.quando < 15000) {
         const o = agv.poseOdometria;
         const pose = Planta.poseOdometria(planta, o.base, o.baseOrientacao, o.dx, o.dy, o.dth);
-        if (pose) return Object.assign(pose, { estimado: !o.conhecida });
+        if (pose) return comAmbiente(planta, Object.assign(pose, { estimado: !o.conhecida }), o.base);
     }
 
     const andando = ["EM_EXECUCAO", "INTERROMPIDA", "AGUARDANDO_CONFIRMACAO"].includes(agv.estadoMissao);
@@ -319,21 +343,21 @@ function poseEstimadaAGV(agv) {
             if (progresso.fase === "SEGUIR_LINHA" || progresso.fase === "AVANCO_FINAL" || progresso.fase === "LATERAL") {
                 const distancia = Math.min(trecho.comprimento || Infinity, progresso.distancia + extra);
                 const pose = Planta.poseNoTrecho(planta, trecho, distancia, progresso.orientacao ?? undefined);
-                if (pose) return Object.assign(pose, resultado);
+                if (pose) return comAmbiente(planta, Object.assign(pose, resultado), trecho.origem);
             }
             const no = Planta.noPorId(planta, progresso.fase === "GIRO_FINAL" ? trecho.destino : trecho.origem);
             if (no) {
-                return Object.assign({
+                return comAmbiente(planta, Object.assign({
                     x: no.x, y: no.y,
                     orientacao: progresso.orientacao ?? (progresso.fase === "GIRO_FINAL" ? trecho.frente ?? trecho.angulo : agv.orientacao),
                     giroAlvo: progresso.giroAlvo, giroFeito: progresso.giro
-                }, resultado);
+                }, resultado), no.id);
             }
         }
     }
     if (agv.posicaoConhecida && agv.pontoAtual) {
         const no = Planta.noPorId(planta, agv.pontoAtual);
-        if (no) return { x: no.x, y: no.y, orientacao: Number(agv.orientacao) || 0, estimado: false };
+        if (no) return comAmbiente(planta, { x: no.x, y: no.y, orientacao: Number(agv.orientacao) || 0, estimado: false }, no.id);
     }
     return null;
 }
@@ -345,7 +369,7 @@ function poseSuavizada(agv, alvo, dt) {
         return null;
     }
     const atual = agv._poseDesenho;
-    if (!atual || Math.hypot(atual.x - alvo.x, atual.y - alvo.y) > 1.5) {
+    if (!atual || atual.amb !== alvo.amb || Math.hypot(atual.x - alvo.x, atual.y - alvo.y) > 1.5) {
         agv._poseDesenho = Object.assign({}, alvo);
         return agv._poseDesenho;
     }
@@ -424,7 +448,8 @@ function estadoTrafegoZonas() {
 // ocupadas (cor de destaque, com o AGV que esta nela).
 function desenharZonasTrafego(mapa, grupo, { Y, px, tema }) {
     if (mapa.opcoes && mapa.opcoes.zonas === false) return;
-    const planta = plantaPublicada();
+    // 0.29: só as zonas do andar/área que o mapa mostra
+    const planta = mapa.vistaPlanta ? mapa.vistaPlanta() : plantaPublicada();
     const el = MapaSVG.el;
     const t = tema || MapaSVG.tema();
     const estado = estadoTrafegoZonas();
@@ -568,6 +593,16 @@ function desenharAGVsVisaoGeral(dt = 50) {
         })
         .filter(Boolean)
         .sort((a, b) => (a.destaque ? 1 : 0) - (b.destaque ? 1 : 0));
+    // 0.29: o Atta escolhido trocou de andar (elevador): o mapa vai junto com ele
+    const sel = mapaVisaoGeral.agvs.find(a => a.destaque);
+    if (sel && mapaVisaoGeral.trocarAmbiente && Planta.multiAmbiente(mapaVisaoGeral.planta)) {
+        const amb = sel.amb || Planta.ambientePrincipal(mapaVisaoGeral.planta);
+        const chave = sel.id + "@" + amb;
+        if (mapaVisaoGeral._seguindoAmb && mapaVisaoGeral._seguindoAmb !== chave && mapaVisaoGeral._seguindoAmb.split("@")[0] === sel.id && mapaVisaoGeral.ambienteAtual() !== amb) {
+            mapaVisaoGeral.trocarAmbiente(amb);
+        }
+        mapaVisaoGeral._seguindoAmb = chave;
+    }
     const rota = rotaDoAGV(selecionado);
     mapaVisaoGeral.rota = rota;
     mapaVisaoGeral.destinos = new Set(rota && rota.destino ? [rota.destino] : []);
