@@ -103,12 +103,12 @@ const Escala = (function () {
                 <div class="modal ui-confirmar escala-passo" role="dialog" aria-modal="true" aria-labelledby="escalaPassoTitulo" style="max-width:560px">
                     <div class="modal-cabecalho"><div><h2 id="escalaPassoTitulo">Escala do desenho</h2><span class="suave">${esc(d.nome || "")}</span></div></div>
                     <div class="modal-corpo escala-passo-corpo">
-                        <p>Os tempos do Eciton saem dos metros da planta. Confira a unidade: o desenho fica com</p>
+                        <p>Os tempos do Eciton saem dos metros da planta. Pela unidade do arquivo, o desenho inteiro mede</p>
                         <div class="escala-passo-tamanho mono" data-tamanho></div>
                         ${sugestao && sugestao.recortar && typeof AreaDesenho !== "undefined" ? `<div class="escala-passo-area"><span class="editor-subtitulo">Área da planta</span><div data-area></div></div>` : ""}
                         <label class="campo"><span>Unidade do arquivo</span><select data-unidade>${opcoes || `<option value="${fatorLido}">${esc(d.unidade)}</option>`}</select>
                             <small class="suave">${esc(String(d.unidade || "").includes("estimado") ? "O arquivo não diz a unidade: o Eciton estimou pelo tamanho." : `O arquivo diz: ${d.unidade}.`)}</small></label>
-                        <label class="config-chave"><input type="checkbox" data-confere><span>Confere com o real (ex.: o comprimento do galpão)<small class="suave" style="display:block">Marca a escala como confirmada por você, com data. Sem isso, o Eciton avisa antes de publicar.</small></span></label>
+                        <label class="config-chave"><input type="checkbox" data-confere><span>Eu sei que bate com o real<small class="suave" style="display:block">A referência é você: compare com uma medida que você conhece (o comprimento do galpão, por exemplo). Na dúvida, deixe desmarcado e confira depois no editor, em <b>Escala → Conferir com uma medida</b>. Nada quebra até lá; o Eciton só avisa antes de publicar.</small></span></label>
                     </div>
                     <div class="modal-acoes"><button type="button" class="btn" data-r="0">Cancelar a importação</button><button type="button" class="btn btn-primario" data-r="1">Importar</button></div>
                 </div>`;
@@ -148,11 +148,11 @@ const Escala = (function () {
         return `<div class="editor-bloco escala-bloco ${e ? "ok" : "pendente"}">
             <span class="editor-subtitulo">Escala</span>
             <p class="editor-texto">${e ? `<strong>Confirmada</strong> por ${esc(e.por)} em ${esc(new Date(e.em).toLocaleDateString("pt-BR"))} · ${esc(METODOS[e.metodo])}${e.nota ? ` · ${esc(e.nota)}` : ""}`
-                : `<strong class="texto-alerta">Não confirmada.</strong> Os tempos e as distâncias do Eciton dependem dela: meça uma distância conhecida no local (ferramenta Medir) e confira.`}</p>
+                : `<strong class="texto-alerta">Não confirmada.</strong> Os tempos e as distâncias do Eciton dependem dela. A referência é você: clique nas duas pontas de uma medida que você conhece no local e diga quanto ela tem.`}</p>
             <p class="editor-texto suave escala-atta ${a.fora ? "texto-alerta" : ""}">Atta: ${esc(a.texto)}</p>
             <div class="editor-acoes">
-                <button class="btn btn-mini" data-acao="ferramentaEscala">Corrigir escala</button>
-                ${e ? `<button class="btn btn-mini" data-acao="escalaDesconfirmar">Desfazer confirmação</button>` : `<button class="btn btn-mini btn-primario" data-acao="escalaConfirmar">Confirmar escala</button>`}
+                <button class="btn btn-mini ${e ? "" : "btn-primario"}" data-acao="ferramentaEscala" title="Dois cliques no mapa e a medida do local: confirma se bater, corrige se não">${e ? "Conferir de novo" : "Conferir com uma medida"}</button>
+                ${e ? `<button class="btn btn-mini" data-acao="escalaDesconfirmar">Desfazer confirmação</button>` : `<button class="btn btn-mini" data-acao="escalaConfirmar" title="Para quando você já conferiu fora daqui (ex.: o projetista garante a escala)">Já conferi, só confirmar</button>`}
                 ${a.n ? `<button class="btn btn-mini" data-acao="escalaLimparMedicoes" title="Começar de novo depois de corrigir a planta">Zerar medições</button>` : ""}
             </div>
         </div>`;
@@ -161,7 +161,7 @@ const Escala = (function () {
     async function perguntarConfirmacao(planta) {
         const r = await ui.formulario({
             titulo: "Confirmar a escala",
-            texto: "Meça no local uma distância grande e reta (uma parede, o vão entre dois pilares) e compare com a ferramenta Medir do editor. Bateu?",
+            texto: "Use quando você já conferiu de outro jeito (o projetista garante a escala, você mediu a planta impressa…). Para conferir aqui, feche e use \"Conferir com uma medida\".",
             confirmar: "Confirmar",
             campos: [{ nome: "nota", rotulo: "O que você mediu (fica registrado)", valor: "", placeholder: "ex.: parede norte 48,0 m (trena a laser)", largo: true, max: 160 }]
         });

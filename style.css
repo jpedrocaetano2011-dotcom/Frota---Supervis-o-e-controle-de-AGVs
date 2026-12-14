@@ -2883,3 +2883,25 @@ body.ambiente-planta #toasts, body.ambiente-planta .toasts { z-index: 1001; }
 .cobertura-detalhes { margin-top: 8px; }
 .cobertura-detalhes summary { cursor: pointer; color: var(--muted); font-size: 12.5px; }
 .cobertura-previa .editor-linha { margin-top: 6px; }
+
+/* 0.32: faixa da escala em cima do mapa e o "Voltar" do painel */
+.editor-faixa { position: absolute; top: 60px; left: 12px; z-index: 4; max-width: min(460px, calc(100% - 24px)); background: var(--card); border: 1px solid var(--blue, #1c5bd8); border-radius: 10px; box-shadow: var(--sombra); padding: 12px 14px; font-size: 13.5px; display: flex; flex-direction: column; gap: 8px; }
+.editor-faixa p { margin: 0; line-height: 1.45; }
+.editor-faixa .suave { color: var(--muted); font-size: 12.5px; }
+.editor-faixa-acoes, .editor-faixa .faixa-acoes { display: flex; gap: 6px; flex-wrap: wrap; }
+.editor-faixa .faixa-linha { display: flex; gap: 6px; align-items: center; }
+.editor-faixa .faixa-linha input { width: 120px; font-family: var(--mono); font-size: 15px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg, #fff); color: inherit; }
+.editor-faixa .faixa-linha em { font-style: normal; color: var(--muted); margin-right: 4px; }
+.editor-voltar { display: flex; align-items: center; gap: 8px; padding-bottom: 8px; border-bottom: 1px solid var(--border); }
+.editor-voltar kbd { font-size: 11px; color: var(--muted); }
+/* medindo, o "Mapa de calor" sai do canto do mapa (era clicado sem querer) */
+.editor-mapa[data-ferramenta="ESCALA"] .camadas-ui, .editor-mapa[data-ferramenta="MEDIR"] .camadas-ui { display: none; }
+.editor-faixa { z-index: 6; }
+.editor-voltar { position: sticky; top: var(--topo-fixo, 0px); z-index: 3; background: var(--card); padding-top: 6px; margin-top: -6px; }
+/* 0.32: no computador, o mapa fica parado enquanto o painel da direita rola
+   (antes, ao descer até "Próxima pendência", o mapa sumia da tela) */
+@media (min-width: 1100px) {
+    body:not(.ambiente-planta) .editor-mapa-card { position: sticky; top: calc(var(--topo-fixo, 0px) + 8px); align-self: flex-start; }
+}
+/* a linha das coordenadas sempre ocupa o seu lugar: o mapa não pula quando o mouse entra */
+.editor-coord:empty::before { content: "\00a0"; }

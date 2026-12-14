@@ -68,6 +68,10 @@
     let conexaoMqttEmpresa = null;
     let fotoMissoes = new Map();
     let revisaoNuvem = 0, publicando = 0, rascunhoNuvem = "null", timerRascunho = null, rascunhoPendente = null;
+    // 0.33: o carimbo (atualizado_em) da planta que esta tela conhece. Se outro aparelho
+    // (ou outra aba, mesmo com o mesmo usuário) gravar depois, o rascunho daqui não
+    // passa por cima: avisa e pede para atualizar.
+    let plantaCarimbo = null, conflitoPlanta = false, ultimaGravacao = 0, escondidaDesde = 0;
     let fila = Promise.resolve();
     let pendentes = 0;
     let carregado = false;
@@ -137,7 +141,7 @@
             carregado = true;
             desenharConta();
             esconderEntrada();
-            if (modo === "nuvem") iniciarTempoReal();
+            if (modo === "nuvem") { iniciarTempoReal(); document.addEventListener("visibilitychange", conferirAoVoltar); }
             document.body.dataset.pronto = modo;
             resolverPronto(modo);
         } catch (erro) {
@@ -232,7 +236,7 @@
         const [a, p, m, po] = await Promise.all([
             cliente.from("agvs").select("id, nome, rotina, modelo, serie").eq("empresa_id", id).order("id")
                 .then(r => r.error ? cliente.from("agvs").select("id, nome, rotina").eq("empresa_id", id).order("id") : r),
-            cliente.from("plantas").select("rascunho, publicada, revisao").eq("empresa_id", id).maybeSingle(),
+            cliente.from("plantas").select("rascunho, publicada, revisao, atualizado_em").eq("empresa_id", id).maybeSingle(),
             cliente.from("missoes").select("id, nome, etapas, prioridade").eq("empresa_id", id).order("id"),
             cliente.from("postos").select("id, nome, ponto, botoes, permite_urgente, usuarios, pin_pessoal").eq("empresa_id", id).order("id")
         ]);
@@ -244,6 +248,7 @@
             missoes: m.data.map(x => Object.assign({ id: x.id, nome: x.nome, etapas: x.etapas }, x.prioridade !== 1 && x.prioridade != null ? { prioridade: x.prioridade } : {}))
         };
         revisaoNuvem = dados.planta.revisao || 0;
+        plantaCarimbo = dados.planta.atualizado_em || null;
         rascunhoNuvem = JSON.stringify(dados.planta.rascunho);
         fotoMissoes = new Map(dados.missoes.map(x => [x.id, fotoDaMissao(x)]));
         gravar("missoesAGV", JSON.stringify(dados.missoes));
@@ -364,6 +369,7 @@
         pendentes++;
         desenharEstadoSalvamento();
         fila = fila.then(tarefa).then(() => {
+            ultimaGravacao = Date.now();
             pendentes--;
             desenharEstadoSalvamento();
         }, erro => {
@@ -408,6 +414,8 @@
                     const { data, error } = await cliente.rpc("publicar_planta", { p_empresa: empresa.id, p_planta: copia });
                     if (error) throw error;
                     revisaoNuvem = data;
+                    const c = await carimboDaPlanta();
+                    if (c) plantaCarimbo = c.atualizado_em;
                 } finally {
                     publicando = 0;
                 }
@@ -427,10 +435,41 @@
         rascunhoPendente = null;
         if (texto === null || texto === rascunhoNuvem) return;
         enfileirar(async () => {
-            const { error } = await cliente.from("plantas").upsert({ empresa_id: empresa.id, rascunho: JSON.parse(texto) });
+            if (conflitoPlanta) return;
+            // 0.33: alguém gravou a planta depois que esta tela abriu? Não passa por cima.
+            const atual = await carimboDaPlanta();
+            if (atual && atual.atualizado_em !== plantaCarimbo) { avisarConflitoPlanta(); return; }
+            const { data, error } = await cliente.from("plantas").upsert({ empresa_id: empresa.id, rascunho: JSON.parse(texto) }).select("atualizado_em").maybeSingle();
             if (error) throw error;
             rascunhoNuvem = texto;
+            if (data && data.atualizado_em) plantaCarimbo = data.atualizado_em;
         }, "o rascunho da planta");
+    }
+
+    async function carimboDaPlanta() {
+        const { data, error } = await cliente.from("plantas").select("revisao, atualizado_em").eq("empresa_id", empresa.id).maybeSingle();
+        if (error) throw error;
+        return data;
+    }
+
+    function avisarConflitoPlanta() {
+        conflitoPlanta = true;
+        if (avisoRemoto && document.body.contains(avisoRemoto)) avisoRemoto.remove();
+        avisoRemoto = avisoComAcao("A planta foi alterada em outro aparelho ou aba depois que esta tela abriu. Para não apagar aquela versão, as alterações feitas aqui não foram para a nuvem. Atualize para ver a planta atual.", "Atualizar", () => location.reload());
+        avisoRemoto.classList.add("erro");
+    }
+
+    // 0.33: celular que ficou dias com a aba aberta (o tempo real cai quando a tela dorme)
+    function conferirAoVoltar() {
+        if (document.visibilityState === "hidden") { escondidaDesde = Date.now(); return; }
+        if (modo !== "nuvem" || !empresa || !escondidaDesde || Date.now() - escondidaDesde < 20000) return;
+        escondidaDesde = 0;
+        if (pendentes > 0 || timerRascunho || conflitoPlanta) return;
+        carimboDaPlanta().then(c => {
+            if (!c || pendentes > 0 || timerRascunho) return;
+            if ((c.revisao || 0) > revisaoNuvem) mudancaRemota(`a planta (revisão ${c.revisao} publicada)`, {});
+            else if (c.atualizado_em !== plantaCarimbo && pode("administrar")) mudancaRemota("o rascunho da planta", {});
+        }).catch(() => { /* sem rede: confere na próxima */ });
     }
 
     function salvarAgv(id, nome, idAntigo, extra) {
@@ -539,7 +578,10 @@
                 .on("postgres_changes", { event: "*", schema: "public", table: "missoes", filter: filtro }, ev => mudancaRemota("as missões", ev))
                 .on("postgres_changes", { event: "*", schema: "public", table: "agvs", filter: filtro }, ev => mudancaRemota("a frota", ev))
                 .on("postgres_changes", { event: "UPDATE", schema: "public", table: "plantas", filter: filtro }, ev => {
-                    if ((ev.new?.revisao || 0) > revisaoNuvem && !publicando) mudancaRemota(`a planta (revisão ${ev.new.revisao} publicada)`, ev);
+                    if (publicando) return;
+                    if ((ev.new?.revisao || 0) > revisaoNuvem) mudancaRemota(`a planta (revisão ${ev.new.revisao} publicada)`, ev);
+                    // 0.33: o rascunho mudou em outro aparelho (antes só a publicação avisava)
+                    else if (ev.new?.atualizado_em && ev.new.atualizado_em !== plantaCarimbo && pode("administrar")) mudancaRemota("o rascunho da planta", ev);
                 })
                 .on("postgres_changes", { event: "INSERT", schema: "public", table: "plantas", filter: filtro }, ev => mudancaRemota("a planta", ev))
                 .on("postgres_changes", { event: "*", schema: "public", table: "postos", filter: filtro }, () => {
@@ -553,10 +595,12 @@
 
     function mudancaRemota(oQue, ev) {
         const autor = ev.new?.atualizado_por;
-        if (ev.eventType !== "DELETE" && autor === usuario.id) return;
+        // 0.33: o mesmo usuário em outro aparelho também é "outra tela"; só a gravação
+        // desta (que acabou de acontecer ou está na fila) não avisa
+        if (ev.eventType !== "DELETE" && autor === usuario.id && (pendentes > 0 || timerRascunho || Date.now() - ultimaGravacao < 6000)) return;
         if (ev.eventType === "DELETE" && pendentes > 0) return;
         if (avisoRemoto && document.body.contains(avisoRemoto)) return;
-        avisoRemoto = avisoComAcao(`Outra pessoa alterou ${oQue}. Atualize para ver a versão nova.`, "Atualizar", async () => {
+        avisoRemoto = avisoComAcao(`Mudança em outra tela (outro aparelho, outra aba ou outra pessoa): ${oQue}. Atualize para ver a versão nova.`, "Atualizar", async () => {
             await terminarGravacoes();
             location.reload();
         });

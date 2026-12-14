@@ -1,4 +1,4 @@
-ECITON 0.31 — VERSÃO ONLINE (Vercel + Supabase + EMQX na nuvem)
+ECITON 0.33 — VERSÃO ONLINE (Vercel + Supabase + EMQX na nuvem)
 =================================================================
 
 O site inteiro (abra o index.html). O broker é o EMQX na nuvem e o login e os
@@ -6,6 +6,16 @@ dados são do Supabase: o modo de produção normal.
 
 O QUE HÁ DE NOVO
 ----------------
+- 0.33 (planta e nuvem): "Demarcação de piso" (limite de posto de
+  trabalho, faixa no chão: não é obstáculo); o "Achar paredes" separa a
+  linha dupla fina (demarcação) da parede; "Virar demarcação de piso" nas
+  paredes finas já geradas. Computador e celular: avisa quando a planta
+  muda em outro aparelho (mesmo usuário) e a tela desatualizada não passa
+  por cima do rascunho. Só o site muda. Veja LEIAME-0.33.md.
+- 0.32 (planta): "Conferir a escala" guiado por uma faixa em cima do
+  mapa (dois cliques e a medida do local; a referência é você), "Voltar
+  para a planta" e Esc em todo painel (pendência, objeto, escala, Medir),
+  mapa parado enquanto o painel rola. Só o site muda. Veja LEIAME-0.32.md.
 - 0.31 (planta): o DXF de qualquer projetista: nomes pelo texto do
   desenho, portas pelo arco, paredes pintadas (hachura) e de uma linha só,
   padrão de camadas por projetista, contorno exato (L, T, U) e diferenças

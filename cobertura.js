@@ -70,7 +70,8 @@
     // objeto do layout que aparece no 3D (tem altura): conta como coberto
     function objetos3d(vista) {
         const P = temPlanta();
-        return (vista.layout || []).filter(o => { const t = P.TIPOS_LAYOUT[o.tipo]; return (Number(o.altura) || (t && t.altura) || 0) > 0; });
+        // 0.33: a demarcação de piso não tem altura, mas é o que aquele traço do desenho é
+        return (vista.layout || []).filter(o => { const t = P.TIPOS_LAYOUT[o.tipo]; return o.tipo === "DEMARCACAO" || (Number(o.altura) || (t && t.altura) || 0) > 0; });
     }
     // 0.31: para a cobertura, a porta cobre também o arco e a folha (o giro dela, dos dois lados)
     const PORTAS = new Set(["PORTA", "PORTAO", "PORTA_AUTOMATICA"]);
@@ -81,6 +82,9 @@
         const d = vista && vista.desenho;
         if (!d) return { paredes: [], metros: 0 };
         const espMin = opcoes.espMin ?? 0.08, espMax = opcoes.espMax ?? 0.40, compMin = opcoes.compMin ?? 1.0;
+        // 0.33: linha dupla fina (até 12 cm) é faixa pintada no chão (limite de posto de
+        // trabalho, de área), não parede: vira DEMARCACAO (não é obstáculo). 0 = desliga.
+        const espDem = opcoes.espDemarcacao ?? 0.12;
         const T = transformacao(d), e = T.e;
         // traços retos (no sistema do desenho; distâncias em metros = × escala)
         const segs = [];
@@ -108,7 +112,7 @@
             }
         });
         // o que já é objeto 3D sólido (racks, esteiras, máquinas): linha dupla ali dentro não é parede
-        const dentro = indiceRetangulos(objetos3d(vista).filter(o => o.origemGeo !== "parede"), 0.02);
+        const dentro = indiceRetangulos(objetos3d(vista).filter(o => o.origemGeo !== "parede" && o.tipo !== "DEMARCACAO"), 0.02);
         const pecas = [];
         segs.forEach((s, k) => {
             const viz = new Set();
@@ -192,12 +196,14 @@
         });
         estender.forEach(([L, sinal, ext]) => { if (sinal < 0) L.t0 -= ext; else L.t1 += ext; });
         const arred = (v, n = 3) => Math.round(v * 10 ** n) / 10 ** n;
-        const lista = fica.map(L => {
+        const tudo = fica.map(L => {
             const a = rad(L.ang), ux = Math.cos(a), uy = Math.sin(a), tm = (L.t0 + L.t1) / 2;
-            return { tipo: "PAREDE", x: arred(ux * tm - uy * L.off), y: arred(uy * tm + ux * L.off), largura: arred(L.t1 - L.t0), profundidade: arred(Math.max(0.05, L.esp)),
-                rotacao: arred(L.ang, 2), origemGeo: "parede", nome: "", camada: nomeCamada(d.camadas[L.cam]) };
+            const dem = espDem > 0 && L.esp <= espDem + 0.005;
+            return { tipo: dem ? "DEMARCACAO" : "PAREDE", x: arred(ux * tm - uy * L.off), y: arred(uy * tm + ux * L.off), largura: arred(L.t1 - L.t0), profundidade: arred(Math.max(0.05, L.esp)),
+                rotacao: arred(L.ang, 2), origemGeo: dem ? "demarcacao" : "parede", nome: "", camada: nomeCamada(d.camadas[L.cam]) };
         });
-        return { paredes: lista, metros: lista.reduce((t, w) => t + w.largura, 0) };
+        const lista = tudo.filter(w => w.tipo === "PAREDE"), demarcacoes = tudo.filter(w => w.tipo === "DEMARCACAO");
+        return { paredes: lista, metros: lista.reduce((t, w) => t + w.largura, 0), demarcacoes, metrosDemarcacao: demarcacoes.reduce((t, w) => t + w.largura, 0) };
     }
 
     /* ---------------- 2. cobertura e pendências ---------------- */
@@ -608,7 +614,67 @@
         return fica;
     }
 
-    const Cobertura = { paredes, portas, calcular, iguais, objetoDaMancha, objetosDaMancha, paredesDaMancha, preenchimento, diferencas, chaveMancha, soDesenho, ehApoio, PASSO };
+    /* 0.33: linha dupla fina com porta é divisória (parede fina de escritório), não faixa
+       pintada. Separa as "demarcações" ligadas (ponta encostando em outra) em grupos; o grupo
+       que tem uma porta no eixo vira parede, o resto continua demarcação de piso. */
+    // peças retas (paredes, demarcações) que se encostam pela ponta: o mesmo contorno
+    function segDe(o) {
+        const a = (Number(o.rotacao) || 0) * Math.PI / 180, ux = Math.cos(a), uy = Math.sin(a), h = o.largura / 2;
+        return { ax: o.x - ux * h, ay: o.y - uy * h, bx: o.x + ux * h, by: o.y + uy * h, ux, uy, esp: Number(o.profundidade) || 0.1 };
+    }
+    function distPS(px, py, q) {
+        const vx = q.bx - q.ax, vy = q.by - q.ay, L2 = vx * vx + vy * vy || 1;
+        const t = Math.max(0, Math.min(1, ((px - q.ax) * vx + (py - q.ay) * vy) / L2));
+        return Math.hypot(px - (q.ax + vx * t), py - (q.ay + vy * t));
+    }
+    function gruposLigados(lista) {
+        const S = lista.map(segDe);
+        const pai = S.map((_, i) => i);
+        const raizDe = i => { while (pai[i] !== i) { pai[i] = pai[pai[i]]; i = pai[i]; } return i; };
+        const grade = new Map(), C = 2;
+        S.forEach((q, i) => {
+            const x0 = Math.floor(Math.min(q.ax, q.bx) / C) - 1, x1 = Math.floor(Math.max(q.ax, q.bx) / C) + 1;
+            const y0 = Math.floor(Math.min(q.ay, q.by) / C) - 1, y1 = Math.floor(Math.max(q.ay, q.by) / C) + 1;
+            for (let gx = x0; gx <= x1; gx++) for (let gy = y0; gy <= y1; gy++) { const k = gx + "," + gy; if (!grade.has(k)) grade.set(k, []); grade.get(k).push(i); }
+        });
+        const perto = (x, y) => grade.get(Math.floor(x / C) + "," + Math.floor(y / C)) || [];
+        S.forEach((q, i) => [[q.ax, q.ay], [q.bx, q.by]].forEach(([x, y]) => perto(x, y).forEach(j => {
+            if (j !== i && distPS(x, y, S[j]) <= (q.esp + S[j].esp) / 2 + 0.15) pai[raizDe(i)] = raizDe(j);
+        })));
+        return { S, raizDe, perto, grupo: S.map((_, i) => raizDe(i)) };
+    }
+    // as peças ligadas à de índice i (ela inclusive)
+    function ligadas(lista, i) {
+        const g = gruposLigados(lista).grupo;
+        return g.map((r, k) => r === g[i] ? k : -1).filter(k => k >= 0);
+    }
+
+    /* 0.33: linha dupla fina com porta é divisória (parede fina de escritório), não faixa
+       pintada. Separa as "demarcações" ligadas (ponta encostando em outra) em grupos; o grupo
+       que tem uma porta no eixo vira parede, o resto continua demarcação de piso. */
+    function divisorias(demarcacoes, portasAchadas) {
+        const dem = demarcacoes || [], pts = portasAchadas || [];
+        if (!dem.length || !pts.length) return { paredes: [], demarcacoes: dem.slice() };
+        const { S, raizDe, perto } = gruposLigados(dem);
+        // porta no eixo de uma demarcação: paralela e com a ponta encostando nela
+        const comPorta = new Set();
+        pts.forEach(p => {
+            const q = segDe(p);
+            [[q.ax, q.ay], [q.bx, q.by]].forEach(([x, y]) => perto(x, y).forEach(j => {
+                const r = S[j];
+                if (Math.abs(q.ux * r.uy - q.uy * r.ux) > 0.05) return;
+                if (distPS(x, y, r) <= r.esp / 2 + 0.25) comPorta.add(raizDe(j));
+            }));
+        });
+        const paredes = [], resto = [];
+        dem.forEach((o, i) => {
+            if (comPorta.has(raizDe(i))) paredes.push(Object.assign({}, o, { tipo: "PAREDE", origemGeo: "parede" }));
+            else resto.push(o);
+        });
+        return { paredes, demarcacoes: resto };
+    }
+
+    const Cobertura = { divisorias, ligadas, paredes, portas, calcular, iguais, objetoDaMancha, objetosDaMancha, paredesDaMancha, preenchimento, diferencas, chaveMancha, soDesenho, ehApoio, PASSO };
     if (typeof module !== "undefined" && module.exports) module.exports = Cobertura;
     else raiz.Cobertura = Cobertura;
 })(typeof window !== "undefined" ? window : globalThis);

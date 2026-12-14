@@ -26,7 +26,7 @@
         LATERAL:    { tecla: "l", dica: "Troca lateral: clique num ponto de uma faixa e depois no ponto em frente, na faixa paralela. O AGV anda de lado entre eles, sem fita." },
         TAG:        { tecla: "t", dica: "Clique sobre uma linha para colocar uma tag RFID intermediária." },
         OBJETO:     { tecla: "o", dica: "Arraste para desenhar o objeto escolhido (ou clique para o tamanho padrão)." },
-        ESCALA:     { tecla: "k", dica: "Clique em dois pontos de distância conhecida (na imagem de fundo) para corrigir a escala." },
+        ESCALA:     { tecla: "k", dica: "Conferir a escala: clique no começo e no fim de uma medida que você conhece no local. Pega os cantos do desenho (F3). Esc ou Voltar sai sem mudar nada." },
         // 0.25: medir (não muda a planta); pega pontos, cantos do DXF e a grade
         MEDIR:      { tecla: "m", dica: "Medir: clique em dois pontos. Pega os pontos da planta e os cantos do DXF (F3 liga/desliga); Alt = sem ajuste. Não muda a planta." },
         // 0.17: só pelo painel do desenho (sem tecla)
@@ -34,6 +34,8 @@
     };
 
     const estado = {
+        escalaResultado: null,   // 0.32: { real, dif } depois de "Conferir"
+        faixaEmCima: false,
         rascunho: null,
         publicada: null,
         avisosMigracao: [],
@@ -544,11 +546,92 @@
             : FERRAMENTAS[nome]?.dica || "";
         const container = document.getElementById("editorMapa");
         if (container) container.dataset.ferramenta = nome;
-        if (nome === "ESCALA" && !A().fundo) {
-            if (dica) dica.textContent = "Clique em dois pontos de distância conhecida. (Sem imagem de fundo, a escala corrige os pontos e objetos desenhados.)";
-        }
+        estado.escalaResultado = null;
         desenharMapa();
         renderizarPropriedades();
+        // 0.32: a escala é guiada por uma faixa em cima do mapa (antes as instruções
+        // ficavam só no painel da direita, muitas vezes fora da tela)
+        if (nome === "ESCALA") {
+            // o topo da página é fixo: rola até o mapa ficar logo abaixo dele
+            const card = document.querySelector(".editor-mapa-card");
+            const topo = document.querySelector("header.topo");
+            if (card) {
+                const alvo = card.getBoundingClientRect().top - (topo ? Math.max(0, topo.getBoundingClientRect().bottom) : 0) - 8;
+                if (Math.abs(alvo) > 4) window.scrollBy(0, alvo);
+            }
+            atualizarFaixaEscala();
+        }
+    }
+
+    /* 0.32: faixa da escala, em cima do mapa. Passo 1 e 2 = os cliques; passo 3 =
+       a medida do local; depois, o resultado (bateu / corrigir). "Voltar" sempre. */
+    function faixaEscalaHtml() {
+        const [a, b] = estado.escala;
+        const lado = `<button type="button" class="btn btn-mini faixa-lado" data-acao="faixaLado" title="A faixa está em cima do ponto que você quer? Mude de lado">${estado.faixaEmCima ? "▼ Levar para baixo" : "▲ Levar para cima"}</button>`;
+        const voltar = `<button type="button" class="btn btn-mini" data-acao="voltarPlanta" title="Sai sem mudar nada (Esc)">Voltar</button>${lado}`;
+        const de = pt => pt && pt.de ? ` <small>(${esc(pt.de)})</small>` : "";
+        if (!a) return `<b>Conferir a escala · 1 de 3</b>
+            <p>Clique no <b>começo</b> de uma medida que você conhece no local: o comprimento de uma parede do galpão, o vão entre dois pilares. Quanto maior, melhor. O clique pega os cantos do desenho.</p>
+            <div class="faixa-acoes">${voltar}</div>`;
+        if (!b) return `<b>Conferir a escala · 2 de 3</b>
+            <p>Agora clique no <b>fim</b> da medida.${de(a)}</p>
+            <div class="faixa-acoes"><button type="button" class="btn btn-mini" data-acao="escalaRecomecar">Recomeçar</button>${voltar}</div>`;
+        const medido = Math.hypot(b.x - a.x, b.y - a.y);
+        const r = estado.escalaResultado;
+        if (r) {
+            const pct = (r.dif * 100).toFixed(1).replace(".", ",");
+            return `<b>A planta está ${r.dif > 0 ? "maior" : "menor"} que o real (${r.dif > 0 ? "+" : ""}${pct} %)</b>
+                <p>No desenho: <b class="mono">${Planta.arred(medido, 2)} m</b> · no local: <b class="mono">${Planta.arred(r.real, 2)} m</b>. Corrigir muda o tamanho de tudo neste andar (desenho, pontos, linhas, tags, objetos) para bater com o local.</p>
+                <div class="faixa-acoes"><button type="button" class="btn btn-mini btn-primario" data-acao="escalaCorrigir">Corrigir para ${Planta.arred(r.real, 2)} m</button>
+                    <button type="button" class="btn btn-mini" data-acao="escalaRecomecar" title="Medir de novo, em outro lugar">Medi errado, recomeçar</button>${voltar}</div>`;
+        }
+        return `<b>Conferir a escala · 3 de 3</b>
+            <p>No desenho essa medida dá <b class="mono">${Planta.arred(medido, 2)} m</b>${de(b)}. Quanto ela tem no local (trena, laser, projeto)?</p>
+            <div class="faixa-linha"><input type="number" id="editorEscalaReal" min="0.01" step="0.01" value="${Planta.arred(medido, 2)}" aria-label="Medida no local"><em>m</em>
+                <button type="button" class="btn btn-mini btn-primario" data-acao="escalaConferir">Conferir</button></div>
+            <div class="faixa-acoes"><button type="button" class="btn btn-mini" data-acao="escalaRecomecar">Recomeçar</button>${voltar}</div>
+            <p class="suave">Não sabe a medida agora? Volte: a escala fica "não confirmada" e nada quebra; dá para conferir depois.</p>`;
+    }
+
+    function atualizarFaixaEscala() {
+        const card = document.querySelector(".editor-mapa-card");
+        if (!card) return;
+        let faixa = card.querySelector(".editor-faixa");
+        const ativa = estado.ferramenta === "ESCALA" && !somenteLeitura();
+        if (!ativa) { if (faixa) faixa.remove(); return; }
+        if (!faixa) {
+            faixa = document.createElement("div");
+            faixa.className = "editor-faixa";
+            faixa.setAttribute("role", "dialog");
+            faixa.setAttribute("aria-label", "Conferir a escala");
+            faixa.addEventListener("pointerdown", e => e.stopPropagation());
+            faixa.addEventListener("click", aoClicarPainel);
+            faixa.addEventListener("keydown", e => {
+                if (e.key === "Escape") { e.preventDefault(); voltarParaPlanta(); return; }
+                if (e.key === "Enter" && e.target.id === "editorEscalaReal") { e.preventDefault(); faixa.querySelector('[data-acao="escalaConferir"]')?.click(); }
+            });
+            card.appendChild(faixa);
+        }
+        const chave = JSON.stringify([estado.escala, estado.escalaResultado, estado.faixaEmCima]);
+        if (faixa.dataset.chave !== chave) {
+            faixa.dataset.chave = chave;
+            faixa.innerHTML = faixaEscalaHtml();
+        }
+        // em baixo do mapa (o padrão) ou em cima; nunca sobre o rodapé
+        const mapa = document.getElementById("editorMapa");
+        faixa.style.top = estado.faixaEmCima || !mapa ? "" : Math.max(12, mapa.offsetTop + mapa.offsetHeight - faixa.offsetHeight - 12) + "px";
+    }
+
+    function voltarParaPlanta() {
+        estado.selecao = null;
+        estado.escala = [];
+        estado.medida = [];
+        estado.escalaResultado = null;
+        estado.inicioSegmento = null;
+        estado.inicioLateral = null;
+        estado.novoAcessoDe = null;
+        if (estado.ferramenta === "ESCALA" || estado.ferramenta === "MEDIR") selecionarFerramenta("SELECIONAR");
+        else { desenharMapa(); renderizarPropriedades(); }
     }
 
 
@@ -566,12 +649,51 @@
             return `<optgroup label="${esc(titulo)}">${itens.map(([k, v]) => `<option value="${k}" ${k === atual ? "selected" : ""}>${esc(v.nome)}</option>`).join("")}</optgroup>`;
         }).join("");
     }
+    /* 0.33: parede que é faixa pintada no chão (e o contrário) */
+    const ESP_DEM = 0.12;
+    const paredesFinas = (planta, esp = ESP_DEM) => planta.layout.filter(o => o.tipo === "PAREDE" && doAmbiente(o) && Number(o.profundidade) <= esp + 0.005);
+    // a volta inteira (peças do mesmo tipo, deste andar, encostadas pela ponta)
+    function aVolta(planta, o) {
+        if (typeof Cobertura === "undefined" || !Cobertura.ligadas) return [o];
+        const lista = planta.layout.filter(x => x.tipo === o.tipo && doAmbiente(x));
+        return Cobertura.ligadas(lista, lista.indexOf(o)).map(k => lista[k]);
+    }
+    function blocoParedeDemarcacao(planta, o) {
+        if (o.tipo === "PAREDE") {
+            const finas = paredesFinas(planta).length;
+            const volta = aVolta(planta, o).length;
+            return `<div class="editor-bloco"><span class="editor-subtitulo">É uma faixa pintada no chão?</span>
+                <p class="editor-texto suave">Limite de posto de trabalho ou de área não é parede: a demarcação de piso não é obstáculo (as linhas passam por cima).</p>
+                <div class="editor-acoes"><button class="btn btn-mini" data-acao="virarDemarcacao">É demarcação de piso</button>
+                ${volta > 1 ? `<button class="btn btn-mini" data-acao="voltaViraDemarcacao" title="Esta e as paredes encostadas nela (o contorno inteiro)">A volta toda (${volta} peças)</button>` : ""}
+                ${finas > 1 ? `<button class="btn btn-mini" data-acao="finasViramDemarcacao" title="Todas as paredes deste andar com até ${ESP_DEM * 100} cm de espessura">As ${finas} paredes finas (até ${ESP_DEM * 100} cm) são demarcação</button>` : ""}</div></div>`;
+        }
+        if (o.tipo === "DEMARCACAO") {
+            const volta = aVolta(planta, o).length;
+            return `<div class="editor-acoes"><button class="btn btn-mini" data-acao="virarParede" title="Era parede mesmo (divisória fina): vira obstáculo">É parede (obstáculo)</button>
+                ${volta > 1 ? `<button class="btn btn-mini" data-acao="voltaViraParede" title="Esta e as demarcações encostadas nela (o contorno inteiro)">A volta toda é parede (${volta} peças)</button>` : ""}</div>`;
+        }
+        return "";
+    }
+    function trocarParedeDemarcacao(lista, paraDem) {
+        if (!lista.length) return;
+        registrarDesfazer();
+        lista.forEach(o => {
+            o.tipo = paraDem ? "DEMARCACAO" : "PAREDE";
+            if (o.origemGeo === "parede" || o.origemGeo === "demarcacao") o.origemGeo = paraDem ? "demarcacao" : "parede";
+            delete o.altura;
+        });
+        alterado();
+        ui.aviso(paraDem ? `${lista.length === 1 ? "Virou demarcação de piso" : `${lista.length} paredes viraram demarcação de piso`}: não é mais obstáculo.` : "Virou parede (obstáculo).", "sucesso");
+    }
+
     function textoRegraObjeto(o) {
         const tipo = Planta.TIPOS_LAYOUT[o.tipo] || {};
         if (tipo.regra === "FAIXA") return `${o.tipo === "FAIXA_PEDESTRE" ? "Faixa de pedestre" : "Cruzamento com empilhadeira"}: o Atta para ${Planta.FAIXA.pausaS} s antes, atravessa devagar com o LED piscando e nunca para em cima (nenhum ponto pode ficar aqui).`;
         if (tipo.regra === "LIVRE") return "Área livre obrigatória (frente de quadro elétrico, hidrante, saída de emergência): nenhum ponto de parada pode ficar aqui.";
         if (tipo.regra === "PORTA") return "Porta automática: ligada a um Eciton I/O, o Atta pede para abrir, espera o sensor confirmar e só então passa. Nenhum ponto pode ficar embaixo dela.";
         if (o.tipo === "ZONA_PROIBIDA") return o.horario ? "Nenhuma linha passa por aqui no horário abaixo: os Atta desviam ou esperam." : "Nenhuma linha pode passar por aqui.";
+        if (o.tipo === "DEMARCACAO") return "Faixa pintada no chão (limite de posto de trabalho, de área). Não é obstáculo: as linhas passam por cima e o Atta não a enxerga; aparece em amarelo no 2D e no 3D.";
         if (o.tipo === "ZONA_LENTA") return "Linhas que cruzam a zona ficam limitadas a esta velocidade. Use para corredor com pessoas (0,8 m/s é o padrão dos Atta de produção). Cada Atta respeita também o teto da placa dele (o protótipo anda a até 0,10 m/s).";
         if (tipo.solido) return "Objeto sólido: as linhas não podem atravessá-lo e o AGV virtual o enxerga nos sensores de distância.";
         return "Referência visual.";
@@ -901,7 +1023,7 @@
                     <label class="config-chave"><input type="checkbox" data-campo="alinharEscala" ${estado.alinhar?.escala ? "checked" : ""}><span>Ajustar a escala também (o desenho não está em metros)</span></label>` : ""}
                 <div class="editor-acoes">
                     <button class="btn btn-mini" data-acao="${alinhando ? "cancelarAlinhar" : "alinharDesenho"}">${alinhando ? "Cancelar alinhamento" : "Alinhar por 2 pontos"}</button>
-                    <button class="btn btn-mini" data-acao="areaDoDesenho">Área = desenho</button>
+                    <button class="btn btn-mini" data-acao="areaDoDesenho" title="Faz o retângulo da planta (Largura × Altura, lá em cima) cobrir o desenho inteiro. Não muda a escala nem move nada que você desenhou">Ajustar a área ao desenho</button>
                     <button class="btn btn-mini" data-acao="recortarDesenho" title="Tira do desenho os cortes, a legenda e os detalhes soltos longe da planta">Recortar área</button>
                     <button class="btn btn-mini btn-primario" data-acao="revisarDxf" title="O layout mudou no CAD: troca o desenho pela revisão nova sem perder pontos, linhas, tags e objetos">Atualizar (nova revisão)</button>
                     ${(d.objetos || []).length ? `<button class="btn btn-mini btn-primario" data-acao="interpretarDxf" title="Blocos e formas do DXF viram objetos 3D (e obstáculos)">Interpretar em 3D</button>` : ""}
@@ -920,20 +1042,25 @@
         if (typeof Cobertura === "undefined") return "";
         const c = estado.cobertura;
         const pv = estado.previaParedes && estado.previaParedes.amb === amb() ? estado.previaParedes : null;
-        const geo = p().layout.filter(o => (o.origemGeo === "parede" || o.origemGeo === "porta") && doAmbiente(o)).length;
+        const geo = p().layout.filter(o => (o.origemGeo === "parede" || o.origemGeo === "porta" || o.origemGeo === "demarcacao") && doAmbiente(o)).length;
         const previa = pv ? `<div class="editor-aviso cobertura-previa">
-                <strong>Prévia: ${pv.lista.length} paredes, ${metros(pv.metros)}${(pv.portas || []).length ? ` e ${pv.portas.length} porta${pv.portas.length > 1 ? "s" : ""}` : ""}</strong> (paredes em branco, portas em azul no mapa). Parede: duas linhas paralelas na mesma camada (ou o contorno de uma hachura fina). Porta: o arco de abertura com a dobradiça na ponta de uma parede.
+                <strong>Prévia: ${pv.lista.length} paredes, ${metros(pv.metros)}${(pv.portas || []).length ? `, ${pv.portas.length} porta${pv.portas.length > 1 ? "s" : ""}` : ""}${(pv.demarcacoes || []).length ? ` e ${pv.demarcacoes.length} demarcações de piso (${metros(pv.metrosDem)})` : ""}</strong> (paredes em branco, portas em azul, demarcações em amarelo no mapa). Parede: duas linhas paralelas na mesma camada (ou o contorno de uma hachura fina). Linha dupla fina (faixa pintada: limite de posto de trabalho, de área) vira demarcação de piso, que não é obstáculo. Porta: o arco de abertura com a dobradiça na ponta de uma parede.
                 <div class="editor-linha">
                     ${campoNumero("Espessura de", "paredeEspMin", Math.round((pv.opcoes.espMin ?? 0.08) * 100), 1, "cm", 'min="2" max="100"')}
                     ${campoNumero("até", "paredeEspMax", Math.round((pv.opcoes.espMax ?? 0.4) * 100), 1, "cm", 'min="5" max="120"')}
                     ${campoNumero("Mín.", "paredeCompMin", pv.opcoes.compMin ?? 1, 0.1, "m", 'min="0.3" max="20"')}
                 </div>
+                <div class="editor-linha">${campoNumero("Linha dupla até", "paredeEspDem", Math.round((pv.opcoes.espDemarcacao ?? 0.12) * 100), 1, "cm", 'min="0" max="40" title="Até esta espessura é faixa pintada no chão (demarcação), não parede. 0 = tudo é parede"')}<p class="editor-texto suave" style="align-self:end">é <b>demarcação de piso</b> (0 = tudo é parede)</p></div>
                 ${geo ? `<p class="editor-texto suave">As ${geo} paredes e portas achadas antes neste desenho são trocadas por estas.</p>` : ""}
-                <div class="editor-acoes"><button class="btn btn-mini btn-primario" data-acao="gerarParedes">Gerar ${pv.lista.length} paredes${(pv.portas || []).length ? ` e ${pv.portas.length} portas` : ""}</button><button class="btn btn-mini" data-acao="cancelarParedes">Cancelar</button></div>
+                <div class="editor-acoes"><button class="btn btn-mini btn-primario" data-acao="gerarParedes">Gerar ${pv.lista.length} paredes${(pv.portas || []).length ? `, ${pv.portas.length} portas` : ""}${(pv.demarcacoes || []).length ? ` e ${pv.demarcacoes.length} demarcações` : ""}</button><button class="btn btn-mini" data-acao="cancelarParedes">Cancelar</button></div>
             </div>` : "";
+        // 0.33: paredes finas já geradas (antes da 0.33 a faixa pintada no chão virava parede)
+        const finas = pv ? [] : paredesFinas(p());
+        const avisoFinas = finas.length ? `<div class="editor-aviso"><b>${finas.length} paredes finas</b> (até ${ESP_DEM * 100} cm, ${metros(finas.reduce((t, o) => t + o.largura, 0))}). Linha dupla fina costuma ser faixa pintada no chão (limite de posto de trabalho, de área), não parede.
+                <div class="editor-acoes"><button class="btn btn-mini btn-primario" data-acao="finasViramDemarcacao">Virar demarcação de piso</button></div></div>` : "";
         if (!c.ativa) return `<div class="cobertura-bloco">
                 <div class="editor-acoes"><button class="btn btn-mini btn-primario" data-acao="coberturaLigar" title="Mostra no 2D o que já virou objeto 3D e o que ainda falta">Cobertura 3D</button>
-                <button class="btn btn-mini" data-acao="acharParedes" title="O CAD não tem camada de parede? Acha as paredes pelas linhas duplas e as portas pelo arco">Achar paredes e portas</button></div>${previa}</div>`;
+                <button class="btn btn-mini" data-acao="acharParedes" title="O CAD não tem camada de parede? Acha as paredes pelas linhas duplas, as demarcações de piso pelas linhas duplas finas e as portas pelo arco">Achar paredes e portas</button></div>${previa}${avisoFinas}</div>`;
         const r = calcularCobertura() || { total: 0, manchas: [], porCamada: [], camadasPeloNome: [] };
         const camadas = d.camadas;
         const linhaCamada = x => `<div class="cobertura-camada">
@@ -957,7 +1084,7 @@
                     ${r.manchas.length ? `<button class="btn btn-mini btn-primario" data-acao="proximaPendencia">Próxima pendência</button>` : ""}
                     <button class="btn btn-mini" data-acao="acharParedes">Achar paredes e portas</button>
                 </div>
-                ${previa}
+                ${previa}${avisoFinas}
                 ${r.porCamada.length ? `<span class="editor-subtitulo">Pendências por camada</span><div class="cobertura-camadas">${r.porCamada.slice(0, 12).map(linhaCamada).join("")}</div>
                     ${r.porCamada.length > 12 ? `<p class="editor-texto suave">E mais ${r.porCamada.length - 12} camadas com pendências.</p>` : ""}` : `<p class="editor-texto">Nenhuma pendência: tudo o que é coisa de verdade no desenho já tem objeto 3D.</p>`}
                 ${blocoDiferencas()}
@@ -1070,7 +1197,7 @@
                     <button class="btn btn-mini" data-acao="camadaSoDesenho" data-valor="${m.c}" title="Tudo o que está na camada ${esc(m.camada)} é só desenho">Camada inteira é só desenho</button>
                 </div>
             </div>
-            <div class="editor-acoes"><button class="btn btn-mini" data-acao="proximaPendencia">Próxima pendência</button></div>`;
+            <div class="editor-acoes"><button class="btn btn-mini" data-acao="proximaPendencia">Próxima pendência</button><button class="btn btn-mini" data-acao="voltarPlanta" title="Volta ao painel da planta sem mudar nada (Esc)">Voltar para a planta</button></div>`;
     }
 
     function campo(rotulo, nomeCampo, valor, extra = "") {
@@ -1085,7 +1212,26 @@
         return `<label class="editor-campo"><span>${rotulo}</span><select data-campo="${nomeCampo}">${opcoes.map(([v, t]) => `<option value="${esc(v)}" ${String(v) === String(valor) ? "selected" : ""}>${esc(t)}</option>`).join("")}</select></label>`;
     }
 
+    // 0.32: fora do painel da planta (pendência, objeto, ponto, medir, escala),
+    // sempre há um "Voltar" no topo; Esc faz o mesmo
     function renderizarPropriedades() {
+        renderizarPropriedadesBase();
+        atualizarFaixaEscala();
+        const painel = document.getElementById("editorPropriedades");
+        if (!painel || (raiz.CorridaTags && CorridaTags.ativa())) return;
+        // o topo da página pode ser fixo: o mapa e o "Voltar" grudam logo abaixo dele
+        const topo = document.querySelector("header.topo");
+        const fixo = topo && /sticky|fixed/.test(getComputedStyle(topo).position) ? Math.max(0, Math.round(topo.getBoundingClientRect().bottom)) : 0;
+        document.documentElement.style.setProperty("--topo-fixo", fixo + "px");
+        const fora = estado.selecao || estado.ferramenta === "MEDIR" || estado.ferramenta === "ESCALA";
+        if (!fora || painel.querySelector(".editor-voltar")) return;
+        const barra = document.createElement("div");
+        barra.className = "editor-voltar";
+        barra.innerHTML = `<button type="button" class="btn btn-mini" data-acao="voltarPlanta" title="Volta ao painel da planta sem mudar nada">← Voltar para a planta</button><kbd>Esc</kbd>`;
+        painel.prepend(barra);
+    }
+
+    function renderizarPropriedadesBase() {
         const painel = document.getElementById("editorPropriedades");
         const titulo = document.getElementById("editorPropTitulo");
         if (!painel) return;
@@ -1118,18 +1264,12 @@
         }
 
         if (estado.ferramenta === "ESCALA") {
-            titulo.textContent = "Corrigir escala";
-            const [a, b] = estado.escala;
-            if (!a || !b) {
-                painel.innerHTML = `<p class="editor-texto">Clique no ${a ? "segundo" : "primeiro"} ponto de uma medida conhecida (ex.: uma parede ou a largura de um corredor).</p>`;
-                return;
-            }
-            const medido = Math.hypot(b.x - a.x, b.y - a.y);
-            painel.innerHTML = `
-                <p class="editor-texto">Distância no desenho: <strong>${Planta.arred(medido, 3)} m</strong></p>
-                ${campoNumero("Distância real", "escalaReal", Planta.arred(medido, 3), 0.01, "m", 'id="editorEscalaReal"')}
-                <div class="editor-acoes"><button class="btn btn-primario" data-acao="aplicarEscala">Aplicar escala</button><button class="btn" data-acao="cancelarEscala">Cancelar</button></div>
-                <p class="editor-texto suave">Imagem de fundo, pontos, objetos e tags serão escalados juntos.</p>`;
+            titulo.textContent = "Conferir a escala";
+            painel.innerHTML = `<p class="editor-texto">Siga a faixa em cima do mapa: dois cliques e a medida do local.</p>
+                <div class="editor-bloco"><span class="editor-subtitulo">Qual é a referência?</span>
+                    <p class="editor-texto">É você quem dá: uma distância que você <b>sabe</b> no local. O Eciton só sabe o que o arquivo diz; ele não tem como saber se o desenho está certo.</p>
+                    <p class="editor-texto suave">Boas medidas: o comprimento de uma parede do galpão, o vão entre dois pilares, a largura de um corredor (quanto maior, menor o erro). Se bater (até 1 %), a escala fica confirmada; se não, dá para corrigir a planta inteira por ela.</p></div>
+                <p class="editor-texto suave">Depois de publicada, os Atta também conferem: a distância que eles andam entre duas tags é comparada com a planta.</p>`;
             return;
         }
 
@@ -1154,8 +1294,8 @@
                         </div>
                         ${campoNumero("Largura da imagem", "fundoLargura", f.largura, 0.05, "m")}
                         <div class="editor-acoes">
-                            <button class="btn btn-mini" data-acao="ferramentaEscala">Corrigir escala</button>
-                            <button class="btn btn-mini" data-acao="areaDaImagem">Área = imagem</button>
+                            <button class="btn btn-mini" data-acao="ferramentaEscala" title="Dois cliques no mapa e a medida do local">Conferir a escala</button>
+                            <button class="btn btn-mini" data-acao="areaDaImagem" title="Faz o retângulo da planta (Largura × Altura) cobrir a imagem inteira. Não muda a escala">Ajustar a área à imagem</button>
                             <button class="btn btn-mini btn-perigo" data-acao="removerFundo">Remover</button>
                         </div>` : `
                         <p class="editor-texto suave">Importe a planta baixa (foto, PDF exportado como imagem, CAD) para desenhar por cima.</p>
@@ -1399,6 +1539,7 @@
                 <p class="editor-texto suave">${esc(textoRegraObjeto(o))}</p>
                 ${blocoIoObjeto(planta, o)}
                 ${blocoHorario(o)}
+                ${blocoParedeDemarcacao(planta, o)}
                 ${(Planta.TIPOS_LAYOUT[o.tipo]?.altura || 0) > 0 || o.modelo3d ? blocoModelo3d(o) : ""}
                 <div class="editor-acoes">
                     <button class="btn btn-mini" data-acao="duplicarObjeto">Duplicar</button>
@@ -1429,9 +1570,9 @@
         if (nome === "manchaTipo") { estado.tipoMancha[alvo.dataset.id] = valor; renderizarPropriedades(); return; }
         if (nome === "manchaEspParede") { estado.tipoMancha["esp:" + alvo.dataset.id] = num; return; }
         if (nome === "camadaTodasTipo") { estado.tipoMancha["camada:" + alvo.dataset.indice] = valor; return; }
-        if (nome === "paredeEspMin" || nome === "paredeEspMax" || nome === "paredeCompMin") {
+        if (nome === "paredeEspMin" || nome === "paredeEspMax" || nome === "paredeCompMin" || nome === "paredeEspDem") {
             const o = Object.assign({}, estado.previaParedes?.opcoes);
-            o[{ paredeEspMin: "espMin", paredeEspMax: "espMax", paredeCompMin: "compMin" }[nome]] = nome === "paredeCompMin" ? num : num / 100;
+            o[{ paredeEspMin: "espMin", paredeEspMax: "espMax", paredeCompMin: "compMin", paredeEspDem: "espDemarcacao" }[nome]] = nome === "paredeCompMin" ? num : Math.max(0, num) / 100;
             acharParedes(o);
             return;
         }
@@ -2009,6 +2150,62 @@
                 renderizarPropriedades();
                 return;
             case "cancelarEscala": selecionarFerramenta("SELECIONAR"); return;
+            // 0.32: voltar ao painel da planta sem mudar nada (pendência, objeto, escala, medir)
+            case "voltarPlanta": voltarParaPlanta(); return;
+            case "virarDemarcacao": case "virarParede": {
+                const o = planta.layout.find(x => x.id === estado.selecao?.id);
+                if (o) trocarParedeDemarcacao([o], acao === "virarDemarcacao");
+                return;
+            }
+            case "finasViramDemarcacao": trocarParedeDemarcacao(paredesFinas(planta), true); return;
+            case "voltaViraDemarcacao": case "voltaViraParede": {
+                const o = planta.layout.find(x => x.id === estado.selecao?.id);
+                if (o) trocarParedeDemarcacao(aVolta(planta, o), acao === "voltaViraDemarcacao");
+                return;
+            }
+            case "faixaLado":
+                estado.faixaEmCima = !estado.faixaEmCima;
+                atualizarFaixaEscala();
+                return;
+            case "escalaRecomecar":
+                estado.escala = [];
+                estado.escalaResultado = null;
+                desenharMapa();
+                renderizarPropriedades();
+                return;
+            case "escalaConferir": {
+                const [a, b] = estado.escala;
+                const real = Number(String(document.getElementById("editorEscalaReal")?.value || "").replace(",", "."));
+                const medido = a && b ? Math.hypot(b.x - a.x, b.y - a.y) : 0;
+                if (!(real > 0) || !(medido > 0)) { ui.aviso("Escreva a medida do local em metros.", "aviso"); return; }
+                const dif = (medido - real) / real;
+                if (Math.abs(dif) <= 0.01) {
+                    registrarDesfazer();
+                    Escala.confirmar(p(), "medida", `${Planta.arred(medido, 2)} m na planta, ${Planta.arred(real, 2)} m no local`);
+                    alterado();
+                    ui.aviso(`Bateu (diferença de ${(dif * 100).toFixed(1).replace(".", ",")} %). Escala confirmada.`, "sucesso");
+                    voltarParaPlanta();
+                    return;
+                }
+                estado.escalaResultado = { real, dif };
+                desenharMapa();
+                renderizarPropriedades();
+                return;
+            }
+            case "escalaCorrigir": {
+                const [a, b] = estado.escala;
+                const r = estado.escalaResultado;
+                if (!a || !b || !r) return;
+                const medido = Math.hypot(b.x - a.x, b.y - a.y);
+                registrarDesfazer();
+                escalarTudo(r.real / medido, a);
+                Escala.confirmar(p(), "medida", `corrigida pela medida de ${Planta.arred(r.real, 2)} m no local (estava ${Planta.arred(medido, 2)} m)`);
+                alterado();
+                ui.aviso(`Planta corrigida: ${Planta.arred(medido, 2)} m → ${Planta.arred(r.real, 2)} m. Escala confirmada (Ctrl+Z desfaz).`, "sucesso");
+                voltarParaPlanta();
+                estado.mapa.ajustar();
+                return;
+            }
             case "aplicarEscala": {
                 const [a, b] = estado.escala;
                 const real = Number(document.getElementById("editorEscalaReal")?.value);
@@ -2456,7 +2653,7 @@
         estado.mapa && estado.mapa.desenhar();
         alterado();
         ui.aviso(`Desenho atualizado: +${r.dif.novos.length} / −${r.dif.removidos.length} trechos.` + (gerou ? ` ${gerou} objetos novos.` : "") + (tirou ? ` ${tirou} objetos que sumiram saíram.` : "")
-            + (minX < -0.5 || minY < -0.5 ? " Parte do desenho ficou antes do canto (0, 0): use “Área = desenho”." : "") + " Confira os erros de validação perto das mudanças.", "sucesso");
+            + (minX < -0.5 || minY < -0.5 ? " Parte do desenho ficou antes do canto (0, 0): use “Ajustar a área ao desenho”." : "") + " Confira os erros de validação perto das mudanças.", "sucesso");
     }
 
     // 0.28: move a planta inteira (pontos, objetos, fundo, desenho, galpão 3D)
@@ -2506,13 +2703,21 @@
         // as achadas antes saem da conta (vão ser trocadas)
         const v = vistaAtual();
         const semGeo = Object.assign({}, v, { layout: v.layout.filter(o => o.origemGeo !== "parede") });
-        const semGeo2 = Object.assign({}, semGeo, { layout: semGeo.layout.filter(o => o.origemGeo !== "porta") });
+        const semGeo2 = Object.assign({}, semGeo, { layout: semGeo.layout.filter(o => o.origemGeo !== "porta" && o.origemGeo !== "demarcacao") });
         const r = Cobertura.paredes(semGeo2, opcoes);
         // 0.31: as portas pelo arco de abertura (com as paredes novas)
-        const pt = Cobertura.portas(semGeo2, r.paredes);
+        // 0.33: e com as linhas duplas finas: a que tem porta é divisória (parede), não faixa no chão
+        const pt = Cobertura.portas(semGeo2, r.paredes.concat(r.demarcacoes || []));
+        const sep = Cobertura.divisorias(r.demarcacoes || [], pt.portas);
+        if (sep.paredes.length) {
+            r.paredes = r.paredes.concat(sep.paredes);
+            r.metros += sep.paredes.reduce((t, w) => t + w.largura, 0);
+            r.demarcacoes = sep.demarcacoes;
+            r.metrosDemarcacao = sep.demarcacoes.reduce((t, w) => t + w.largura, 0);
+        }
         estado.opcoesParedes = opcoes;
-        estado.previaParedes = { amb: amb(), lista: r.paredes, metros: r.metros, portas: pt.portas, opcoes };
-        if (!r.paredes.length && !pt.portas.length) ui.aviso("Não achei linhas duplas com cara de parede nem arcos de porta neste desenho (com estas espessuras).", "aviso");
+        estado.previaParedes = { amb: amb(), lista: r.paredes, metros: r.metros, portas: pt.portas, demarcacoes: r.demarcacoes || [], metrosDem: r.metrosDemarcacao || 0, opcoes };
+        if (!r.paredes.length && !pt.portas.length && !(r.demarcacoes || []).length) ui.aviso("Não achei linhas duplas com cara de parede nem arcos de porta neste desenho (com estas espessuras).", "aviso");
         desenharMapa();
         renderizarPropriedades();
     }
@@ -2521,17 +2726,17 @@
         if (!pv || pv.amb !== amb()) return;
         registrarDesfazer();
         const planta = p();
-        const antes = planta.layout.filter(o => (o.origemGeo === "parede" || o.origemGeo === "porta") && doAmbiente(o)).length;
-        planta.layout = planta.layout.filter(o => !((o.origemGeo === "parede" || o.origemGeo === "porta") && doAmbiente(o)));
-        pv.lista.concat(pv.portas || []).forEach(w => {
+        const antes = planta.layout.filter(o => (o.origemGeo === "parede" || o.origemGeo === "porta" || o.origemGeo === "demarcacao") && doAmbiente(o)).length;
+        planta.layout = planta.layout.filter(o => !((o.origemGeo === "parede" || o.origemGeo === "porta" || o.origemGeo === "demarcacao") && doAmbiente(o)));
+        pv.lista.concat(pv.portas || [], pv.demarcacoes || []).forEach(w => {
             const o = { id: Planta.proximoId(planta.layout, "L"), tipo: w.tipo, nome: w.nome || "", x: w.x, y: w.y, largura: w.largura, profundidade: w.profundidade, rotacao: w.rotacao, origemGeo: w.origemGeo };
             marcarAmbiente(o);
             planta.layout.push(o);
         });
         estado.previaParedes = null;
         alterado();
-        const np = (pv.portas || []).length;
-        ui.aviso(`${pv.lista.length} paredes (${metros(pv.metros)})${np ? ` e ${np} porta${np > 1 ? "s" : ""}` : ""} criadas${antes ? `, no lugar das ${antes} de antes` : ""}. Parede é obstáculo para a fita; porta é passagem.`, "sucesso");
+        const np = (pv.portas || []).length, nd = (pv.demarcacoes || []).length;
+        ui.aviso(`${pv.lista.length} paredes (${metros(pv.metros)})${np ? `, ${np} porta${np > 1 ? "s" : ""}` : ""}${nd ? ` e ${nd} demarcações de piso (${metros(pv.metrosDem)})` : ""} criadas${antes ? `, no lugar das ${antes} de antes` : ""}. Parede é obstáculo para a fita; porta e demarcação de piso não.`, "sucesso");
     }
     function virarManchas(lista, tipo, exato) {
         if (!lista.length || !Planta.TIPOS_LAYOUT[tipo]) return;
@@ -2834,12 +3039,13 @@
         }
 
         if (ferramenta === "ESCALA") {
-            const pt = { x: Planta.arred(mundo.x), y: Planta.arred(mundo.y) };
-            if (estado.escala.length >= 2) estado.escala = [];
+            // 0.32: pega os cantos do desenho, como o Medir
+            const pt = Object.assign({}, pontoAjustado(evento));
+            if (estado.escala.length >= 2) { estado.escala = []; estado.escalaResultado = null; }
             estado.escala.push(pt);
             desenharMapa();
             renderizarPropriedades();
-            if (estado.escala.length === 2) setTimeout(() => document.getElementById("editorEscalaReal")?.select(), 30);
+            if (estado.escala.length === 2) setTimeout(() => { const i = document.getElementById("editorEscalaReal"); if (i) { i.focus(); i.select(); } }, 30);
         }
     }
 
@@ -2924,8 +3130,10 @@
         const el = MapaSVG.el;
         // 0.30: prévia das paredes achadas pela geometria
         const pv = estado.previaParedes;
-        if (pv && pv.amb === amb() && (pv.lista.length || (pv.portas || []).length)) {
+        if (pv && pv.amb === amb() && (pv.lista.length || (pv.portas || []).length || (pv.demarcacoes || []).length)) {
             const g = el("g", { "pointer-events": "none" }, grupo);
+            (pv.demarcacoes || []).forEach(w => el("rect", { x: -w.largura / 2, y: -w.profundidade / 2, width: w.largura, height: w.profundidade, transform: `translate(${w.x},${Y(w.y)}) rotate(${-w.rotacao})`,
+                fill: tema ? tema.amber : "#E08A00", stroke: tema ? tema.amber : "#E08A00", "stroke-width": 2, "vector-effect": "non-scaling-stroke", opacity: 0.95, "data-previa": "demarcacao" }, g));
             pv.lista.forEach(w => el("rect", { x: -w.largura / 2, y: -w.profundidade / 2, width: w.largura, height: w.profundidade, transform: `translate(${w.x},${Y(w.y)}) rotate(${-w.rotacao})`,
                 fill: tema ? tema.texto : "#111", stroke: tema ? tema.accent : "#1E63C7", "stroke-width": 1, "vector-effect": "non-scaling-stroke", opacity: 0.9 }, g));
             (pv.portas || []).forEach(w => el("rect", { x: -w.largura / 2, y: -Math.max(w.profundidade, 0.25) / 2, width: w.largura, height: Math.max(w.profundidade, 0.25), transform: `translate(${w.x},${Y(w.y)}) rotate(${-w.rotacao})`,
@@ -3084,8 +3292,11 @@
                 estado.novoAcessoDe = null;
                 estado.escala = [];
                 estado.medida = [];
+                estado.escalaResultado = null;
                 desenharMapa();
                 renderizarPropriedades();
+            } else if (estado.ferramenta === "SELECIONAR") {
+                if (estado.selecao) voltarParaPlanta();   // 0.32: Esc também sai de uma pendência/objeto
             } else {
                 selecionarFerramenta("SELECIONAR");
             }

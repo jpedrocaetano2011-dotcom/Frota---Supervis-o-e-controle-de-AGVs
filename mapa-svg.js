@@ -379,6 +379,10 @@
             case "CORREDOR":
                 r({ fill: t.corredor, stroke: mapa.opcoes.editor ? t.borda : "none", "stroke-dasharray": mapa.opcoes.editor ? "6 4" : null });
                 return t.muted;
+            case "DEMARCACAO":
+                // 0.33: faixa pintada no chão (amarela), nunca mais fina que 2 px na tela
+                r({ fill: t.amber, stroke: t.amber, "stroke-width": 1.5, opacity: 0.9 });
+                return "transparent";
             case "ZONA_LENTA":
                 r({ fill: t.amberZona, stroke: t.amber, "stroke-width": 1.5, "stroke-dasharray": "6 4" });
                 return t.amber;
@@ -729,7 +733,7 @@
         el("rect", { x: 0, y: 0, width: W, height: H, fill: "none", stroke: t.parede, "stroke-width": editor ? 2 : 4, "vector-effect": "non-scaling-stroke", "pointer-events": "none" }, c.grade);
 
         // ---------- layout ----------
-        const ordemLayout = { CORREDOR: 0, ZONA_LENTA: 1, ZONA_PROIBIDA: 1, AREA_LIVRE: 1, FAIXA_PEDESTRE: 1, CRUZAMENTO_EMPILHADEIRA: 1, DOCA: 1 };
+        const ordemLayout = { CORREDOR: 0, DEMARCACAO: 1, ZONA_LENTA: 1, ZONA_PROIBIDA: 1, AREA_LIVRE: 1, FAIXA_PEDESTRE: 1, CRUZAMENTO_EMPILHADEIRA: 1, DOCA: 1 };
         [...p.layout].sort((a, b) => (ordemLayout[a.tipo] ?? 2) - (ordemLayout[b.tipo] ?? 2)).forEach(o => {
             const g = el("g", { transform: `translate(${o.x},${Y(o.y)}) rotate(${-(o.rotacao || 0)})`, "data-tipo": "layout", "data-id": o.id }, c.layout);
             const selecionado = mapa.selecao?.tipo === "layout" && mapa.selecao.id === o.id;
@@ -737,7 +741,7 @@
             const destaque = selecionado ? { stroke: t.accent, "stroke-width": 2.5 } : {};
             const corTexto = simboloLayout(mapa, g, o, t, px, base, destaque);
             // 0.30: cobertura ligada: o que já é 3D fica preenchido (dá para ver o que falta)
-            if (mapa.cobertura && ((Planta.TIPOS_LAYOUT[o.tipo]?.altura || 0) > 0 || Number(o.altura) > 0)) {
+            if (mapa.cobertura && o.tipo !== "DEMARCACAO" && ((Planta.TIPOS_LAYOUT[o.tipo]?.altura || 0) > 0 || Number(o.altura) > 0)) {
                 el("rect", Object.assign({}, base, { fill: t.green || "#1F9D6B", "fill-opacity": o.origemGeo === "parede" ? 0.7 : 0.32, stroke: "none", "pointer-events": "none", "data-cobertura": "3d" }), g);
             }
             // 0.19: semáforo (Eciton I/O) no canto da faixa/cruzamento

@@ -134,6 +134,8 @@
         DOCA:          { nome: "Doca",                   grupo: "logistica",   solido: false, largura: 3.5, profundidade: 0.4, altura: 3.5 },
         ESCRITORIO:    { nome: "Escritório",             grupo: "logistica",   solido: true,  largura: 6.0, profundidade: 2.5, altura: 2.7 },
         CORREDOR:      { nome: "Corredor",               grupo: "circulacao",  solido: false, largura: 4.0, profundidade: 1.2, altura: 0 },
+        // 0.33: faixa pintada no chão (limite de posto de trabalho, de área): não é obstáculo
+        DEMARCACAO:    { nome: "Demarcação de piso",     grupo: "circulacao",  solido: false, largura: 4.0, profundidade: 0.1, altura: 0 },
         FAIXA_PEDESTRE:{ nome: "Faixa de pedestre",      grupo: "circulacao",  solido: false, largura: 1.2, profundidade: 3.0, altura: 0, regra: "FAIXA" },
         CRUZAMENTO_EMPILHADEIRA: { nome: "Cruzamento com empilhadeira", grupo: "circulacao", solido: false, largura: 3.0, profundidade: 3.0, altura: 0, regra: "FAIXA" },
         AREA_LIVRE:    { nome: "Área livre obrigatória", grupo: "circulacao",  solido: false, largura: 2.0, profundidade: 2.0, altura: 0, regra: "LIVRE" },
@@ -949,7 +951,7 @@
             normalizarIoObjeto(o);
             if (TEM_HORARIO.includes(o.tipo) && o.horario) o.horario = normalizarHorario(o.horario); else delete o.horario;
             if (o.origemDxf) o.origemDxf = String(o.origemDxf).slice(0, 120); else delete o.origemDxf;   // 0.25: gerado pelo Interpretar em 3D
-            if (["parede", "porta", "linha"].includes(o.origemGeo)) o.origemGeo = String(o.origemGeo); else delete o.origemGeo;   // 0.30/0.31: achado pela geometria do DXF
+            if (["parede", "porta", "linha", "demarcacao"].includes(o.origemGeo)) o.origemGeo = String(o.origemGeo); else delete o.origemGeo;   // 0.30/0.31: achado pela geometria do DXF
             if (!o.horario) delete o.horario;
         });
         p.dispositivos = (Array.isArray(p.dispositivos) ? p.dispositivos : []).map(normalizarDispositivo).filter(Boolean)

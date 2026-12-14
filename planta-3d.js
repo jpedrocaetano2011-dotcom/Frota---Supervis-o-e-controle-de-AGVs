@@ -362,7 +362,7 @@ const Planta3D = (function () {
         }
     };
     // Pisos (altura 0): pintura no chão
-    const PISO = { CORREDOR: 1, ZONA_LENTA: 1, ZONA_PROIBIDA: 1, AREA_LIVRE: 1, FAIXA_PEDESTRE: 1, CRUZAMENTO_EMPILHADEIRA: 1 };
+    const PISO = { CORREDOR: 1, DEMARCACAO: 1, ZONA_LENTA: 1, ZONA_PROIBIDA: 1, AREA_LIVRE: 1, FAIXA_PEDESTRE: 1, CRUZAMENTO_EMPILHADEIRA: 1 };
 
     function texturaListras(cor1, cor2, n = 8, diagonal = true) {
         const c = document.createElement("canvas");
@@ -671,6 +671,7 @@ const Planta3D = (function () {
                 const h = Number(o.altura) > 0 ? Number(o.altura) : (tipos[o.tipo]?.altura || 1);
                 if (PISO[o.tipo]) {
                     if (o.tipo === "CORREDOR") g.add(pisoPintado(o, mat(estado.escuro ? COR.corredorEscuro : COR.corredor, { roughness: 0.9 }), 0.003));
+                    else if (o.tipo === "DEMARCACAO") g.add(pisoPintado(o, mat(0xF2B705, { roughness: 0.7 }), 0.006));   // 0.33: faixa amarela no chão
                     else if (o.tipo === "ZONA_LENTA") g.add(pisoPintado(o, new THREE.MeshStandardMaterial({ color: 0xF2B705, transparent: true, opacity: 0.22, depthWrite: false })));
                     else if (o.tipo === "ZONA_PROIBIDA") { const t = texProib.clone(); t.repeat.set(o.largura / 1.2, o.profundidade / 1.2); t.needsUpdate = true; g.add(pisoPintado(o, new THREE.MeshStandardMaterial({ map: t, transparent: true, depthWrite: false }))); }
                     else if (o.tipo === "AREA_LIVRE") { const t = texLivre.clone(); t.repeat.set(o.largura / 1.2, o.profundidade / 1.2); t.needsUpdate = true; g.add(pisoPintado(o, new THREE.MeshStandardMaterial({ map: t, transparent: true, depthWrite: false }))); }
