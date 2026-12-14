@@ -2905,3 +2905,11 @@ body.ambiente-planta #toasts, body.ambiente-planta .toasts { z-index: 1001; }
 }
 /* a linha das coordenadas sempre ocupa o seu lugar: o mapa não pula quando o mouse entra */
 .editor-coord:empty::before { content: "\00a0"; }
+
+/* 0.34: a conta (com o Sair) fica sempre à vista no pé do menu, mesmo com o menu comprido
+   (antes ficava lá embaixo, depois de rolar o menu, e quem não tem a tela Usuários não achava) */
+.sidebar-footer { position: sticky; bottom: -16px; z-index: 2; background: var(--side); margin-top: auto; padding-bottom: 16px; margin-bottom: -16px; border-top: 1px solid var(--border); box-shadow: 0 -10px 14px -12px rgba(0, 0, 0, .25); }
+@media (max-width: 900px) {
+    /* no celular o menu abre por cima de tudo, inclusive da faixa de atividade de baixo */
+    body.menu-aberto .sidebar { z-index: 1000; }
+}

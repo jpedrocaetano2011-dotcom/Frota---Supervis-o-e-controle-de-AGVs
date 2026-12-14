@@ -3749,9 +3749,36 @@
         return { entrar, sair, alternar, novaAba, atualizar, status, ativo: () => ativo, abrirPeloEndereco };
     })();
 
+    /* 0.34: a planta mudou em outra tela (outro aparelho, outra pessoa): troca sem
+       recarregar a página. publicada e/ou rascunho (null = não mexe). */
+    function receberDaNuvem(rascunho, publicada) {
+        const alvo = estado.estudo ? estado.estudo.guardado : estado;
+        const revAntes = (estado.estudo ? alvo.publicada : estado.publicada)?.revisao || 0;
+        if (publicada) alvo.publicada = Planta.normalizar(publicada);
+        if (rascunho) {
+            alvo.rascunho = Planta.normalizar(rascunho);
+            if (!estado.estudo) {
+                // o desfazer desta tela voltaria a planta de antes por cima da nova
+                estado.desfazer = []; estado.refazer = [];
+                estado.selecao = null;
+                estado.previaParedes = null;
+            }
+        }
+        if (!estado.estudo) {
+            if (estado.mapa) { estado.mapa.definirPlanta(p()); desenharMapa(); }
+            renderizarPropriedades();
+            atualizarStatus();
+            salvarAgora(true);
+        }
+        const revNova = (estado.estudo ? alvo.publicada : estado.publicada)?.revisao || 0;
+        if (revNova !== revAntes && estado.ganchos.aoPublicar) { try { estado.ganchos.aoPublicar(estado.estudo ? alvo.publicada : estado.publicada); } catch (e) { console.error(e); } }
+        return revNova;
+    }
+
     raiz.EditorPlanta = {
         iniciar,
         abrir,
+        receberDaNuvem,
         // no modo estudo, o resto do site continua vendo a planta da empresa
         publicada: () => (estado.estudo ? estado.estudo.guardado.publicada : estado.publicada),
         rascunho: () => (estado.estudo ? estado.estudo.guardado.rascunho : estado.rascunho),

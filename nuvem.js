@@ -141,7 +141,7 @@
             carregado = true;
             desenharConta();
             esconderEntrada();
-            if (modo === "nuvem") { iniciarTempoReal(); document.addEventListener("visibilitychange", conferirAoVoltar); }
+            if (modo === "nuvem") { iniciarTempoReal(); iniciarSincronia(); }
             document.body.dataset.pronto = modo;
             resolverPronto(modo);
         } catch (erro) {
@@ -464,12 +464,63 @@
         if (document.visibilityState === "hidden") { escondidaDesde = Date.now(); return; }
         if (modo !== "nuvem" || !empresa || !escondidaDesde || Date.now() - escondidaDesde < 20000) return;
         escondidaDesde = 0;
-        if (pendentes > 0 || timerRascunho || conflitoPlanta) return;
-        carimboDaPlanta().then(c => {
-            if (!c || pendentes > 0 || timerRascunho) return;
-            if ((c.revisao || 0) > revisaoNuvem) mudancaRemota(`a planta (revisão ${c.revisao} publicada)`, {});
-            else if (c.atualizado_em !== plantaCarimbo && pode("administrar")) mudancaRemota("o rascunho da planta", {});
-        }).catch(() => { /* sem rede: confere na próxima */ });
+        sincronizarPlanta("voltou");
+    }
+
+    /* 0.34: a planta de todos os usuários se atualiza sozinha. Quando ela muda em outra
+       tela (tempo real, a aba voltando de dormir ou a conferência de 45 em 45 s), esta
+       tela baixa a versão nova e troca no lugar, sem recarregar a página:
+       - a publicada (a que a operação usa) sempre;
+       - o rascunho só se esta tela não tem alteração dela esperando para subir (senão
+         fica o aviso de conflito, e quem decide é a pessoa). Quem não edita a planta só
+         baixa o rascunho junto com a publicação ou com a tela Planta aberta. */
+    let sincronizando = false, timerSincronia = null, ultimaSincronia = 0;
+    const SINCRONIA_MS = 45000;
+    function agendarSincronia(ms = 1500) {
+        clearTimeout(timerSincronia);
+        timerSincronia = setTimeout(() => sincronizarPlanta("tempo real"), ms);
+    }
+    async function sincronizarPlanta(motivo) {
+        if (modo !== "nuvem" || !empresa || sincronizando) return;
+        if (publicando || pendentes > 0 || timerRascunho) { agendarSincronia(3000); return; }
+        sincronizando = true;
+        ultimaSincronia = Date.now();
+        try {
+            const c = await carimboDaPlanta();
+            if (!c) return;
+            const pubMudou = (c.revisao || 0) > revisaoNuvem;
+            const rascMudou = c.atualizado_em !== plantaCarimbo;
+            if (!pubMudou && !rascMudou) return;
+            const editorAberto = document.getElementById("controlePlanta")?.classList.contains("ativa");
+            const levarRascunho = rascMudou && !conflitoPlanta && (pubMudou || pode("administrar") || editorAberto);
+            const colunas = ["revisao", "atualizado_em"].concat(pubMudou ? ["publicada"] : [], levarRascunho ? ["rascunho"] : []);
+            if (colunas.length === 2) return;
+            const { data, error } = await cliente.from("plantas").select(colunas.join(", ")).eq("empresa_id", empresa.id).maybeSingle();
+            if (error || !data) return;
+            // gravou alguma coisa enquanto baixava? deixa para a próxima volta
+            if (pendentes > 0 || timerRascunho || publicando) { agendarSincronia(3000); return; }
+            if (typeof EditorPlanta === "undefined" || !EditorPlanta.receberDaNuvem) return;
+            EditorPlanta.receberDaNuvem(levarRascunho ? data.rascunho : null, pubMudou ? data.publicada : null);
+            if (pubMudou) revisaoNuvem = data.revisao || revisaoNuvem;
+            if (levarRascunho) {
+                plantaCarimbo = data.atualizado_em;
+                rascunhoNuvem = JSON.stringify(EditorPlanta.rascunho());
+            }
+            if (dados) dados.planta = Object.assign({}, dados.planta, pubMudou ? { publicada: data.publicada, revisao: data.revisao } : {}, levarRascunho ? { rascunho: data.rascunho, atualizado_em: data.atualizado_em } : {});
+            if (pubMudou) ui.aviso(`Planta atualizada: revisão ${data.revisao}, publicada em outra tela.`, "info");
+            else if (levarRascunho && editorAberto) ui.aviso("Rascunho da planta atualizado: ele mudou em outra tela.", "info");
+        } catch (erro) {
+            console.warn("Conferir a planta:", erro);
+        } finally {
+            sincronizando = false;
+        }
+    }
+    function iniciarSincronia() {
+        document.addEventListener("visibilitychange", conferirAoVoltar);
+        setInterval(() => {
+            if (document.visibilityState === "hidden" || Date.now() - ultimaSincronia < SINCRONIA_MS - 1000) return;
+            sincronizarPlanta("conferência");
+        }, SINCRONIA_MS);
     }
 
     function salvarAgv(id, nome, idAntigo, extra) {
@@ -577,13 +628,8 @@
             cliente.channel(`empresa-${empresa.id}`)
                 .on("postgres_changes", { event: "*", schema: "public", table: "missoes", filter: filtro }, ev => mudancaRemota("as missões", ev))
                 .on("postgres_changes", { event: "*", schema: "public", table: "agvs", filter: filtro }, ev => mudancaRemota("a frota", ev))
-                .on("postgres_changes", { event: "UPDATE", schema: "public", table: "plantas", filter: filtro }, ev => {
-                    if (publicando) return;
-                    if ((ev.new?.revisao || 0) > revisaoNuvem) mudancaRemota(`a planta (revisão ${ev.new.revisao} publicada)`, ev);
-                    // 0.33: o rascunho mudou em outro aparelho (antes só a publicação avisava)
-                    else if (ev.new?.atualizado_em && ev.new.atualizado_em !== plantaCarimbo && pode("administrar")) mudancaRemota("o rascunho da planta", ev);
-                })
-                .on("postgres_changes", { event: "INSERT", schema: "public", table: "plantas", filter: filtro }, ev => mudancaRemota("a planta", ev))
+                // 0.34: a planta mudou: esta tela baixa e troca sozinha (sincronizarPlanta)
+                .on("postgres_changes", { event: "*", schema: "public", table: "plantas", filter: filtro }, () => agendarSincronia())
                 .on("postgres_changes", { event: "*", schema: "public", table: "postos", filter: filtro }, () => {
                     recarregarPostos().then(() => { if (typeof raiz.aoMudarPostos === "function") raiz.aoMudarPostos(); });
                 })
@@ -945,7 +991,7 @@
         nomePapel: p => PAPEIS[p] || p,
         PAPEIS,
         ajustarFrota, plantaDaNuvem, conexaoMqtt,
-        salvarMissoes, salvarPlanta, salvarAgv, salvarRotina, removerAgv, terminarGravacoes,
+        salvarMissoes, salvarPlanta, salvarAgv, salvarRotina, removerAgv, terminarGravacoes, sincronizarPlanta,
         postos, salvarPosto, removerPosto, recarregarPostos,
         cliente: () => cliente,
         usuario: () => usuario,
