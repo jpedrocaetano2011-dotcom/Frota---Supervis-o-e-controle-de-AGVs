@@ -313,7 +313,9 @@ const Despacho = (function () {
             if (usarNuvem()) {
                 const { data, error } = await Nuvem.cliente().rpc("criar_pedido_programado", {
                     p_empresa: Nuvem.empresa().id, p_sessao: SESSAO, p_posto: dados.posto, p_missao: dados.missao,
-                    p_devido: dados.devidoEm ? new Date(dados.devidoEm).toISOString() : null, p_acaba: dados.acabaEm ? new Date(dados.acabaEm).toISOString() : null
+                    p_devido: dados.devidoEm ? new Date(dados.devidoEm).toISOString() : null, p_acaba: dados.acabaEm ? new Date(dados.acabaEm).toISOString() : null,
+                    // 0.38: troca alternada: a programação "TROCA" pede a missão do carrinho da vez
+                    p_missao_pedido: dados.missaoPedido || null, p_proximo: dados.proximo || null
                 });
                 if (error) return { ok: false, erro: erroDe(error) };
                 if (data?.pulou) return { ok: false, pulou: true };
@@ -324,12 +326,14 @@ const Despacho = (function () {
                 acordar();
                 return { ok: true, pedido: novo };
             }
-            const m = missaoPorId(dados.missao);
-            if (!m) return { ok: false, erro: `A missão ${dados.missao} não existe.` };
+            const idMissao = dados.missaoPedido || dados.missao;
+            const m = missaoPorId(idMissao);
+            if (!m) return { ok: false, erro: `A missão ${idMissao} não existe.` };
             const d = lerLocal();
-            if (d.lista.some(x => x.missao === dados.missao && x.posto === dados.posto && ESTADOS_ATIVOS.includes(x.estado))) return { ok: false, erro: "já tem pedido em aberto" };
+            const mesmas = dados.mesmas || [idMissao];
+            if (d.lista.some(x => mesmas.includes(x.missao) && x.posto === dados.posto && ESTADOS_ATIVOS.includes(x.estado))) return { ok: false, erro: "já tem pedido em aberto" };
             const novo = {
-                id: ++d.seq, missao: dados.missao, posto: dados.posto, agvFixo: null, prioridade: Math.max(0, Math.min(2, Number(m.prioridade ?? 1))),
+                id: ++d.seq, missao: idMissao, posto: dados.posto, agvFixo: null, prioridade: Math.max(0, Math.min(2, Number(m.prioridade ?? 1))),
                 urgente: false, urgentePor: null, estado: "pendente", agv: null, motivo: "", eta: null, vinculo: null,
                 criadoPor: `Programação do posto ${dados.posto}`, criadoEm: agora(), atribuidoEm: null, iniciadoEm: null, concluidoEm: null,
                 origem: "programado", devidoEm: dados.devidoEm || null, acabaEm: dados.acabaEm || null, adiantado: false
@@ -525,7 +529,8 @@ const Despacho = (function () {
             manutencao: typeof Manutencao !== "undefined" && Manutencao.ativa(agv),
             // 0.16: o que o modelo consegue fazer (vazio/carregado) e se está com carga agora
             perfil: typeof Modelos !== "undefined" && Modelos.perfil ? Modelos.perfil(agv) : null,
-            carregado: typeof garraCarregada === "function" ? Boolean(garraCarregada(agv)) : false
+            carregado: typeof garraCarregada === "function" ? Boolean(garraCarregada(agv)) : false,
+            firmware: agv.virtual ? null : (agv.sistema?.versao || null)   // 0.38: etapas novas pedem o 0.27.0
         };
     }
 
@@ -565,6 +570,8 @@ const Despacho = (function () {
     }
 
     async function despachar() {
+        // 0.35: licença vencida: nenhum pedido novo sai (os em andamento terminam)
+        if (typeof Licenca !== "undefined" && !Licenca.permite()) return;
         const pendentes = lista.filter(p => p.estado === "pendente");
         if (!pendentes.length) { espera = {}; return; }
         const planta = plantaPublicada();

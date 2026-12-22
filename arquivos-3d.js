@@ -21,7 +21,9 @@ const Arquivos3D = (function () {
     const caminho = id => `${Nuvem.empresa().id}/${id}.glb`;
 
     async function idDe(buffer) {
-        const h = await crypto.subtle.digest("SHA-256", buffer);
+        // 0.36: por http:// na rede da fábrica não há crypto.subtle: usa o SHA-512 em JS
+        const h = (typeof crypto !== "undefined" && crypto.subtle) ? await crypto.subtle.digest("SHA-256", buffer)
+            : (typeof Sha512JS === "function" ? Sha512JS(new Uint8Array(buffer)).buffer : crypto.getRandomValues(new Uint8Array(10)).buffer);
         return [...new Uint8Array(h)].slice(0, 10).map(b => b.toString(16).padStart(2, "0")).join("");
     }
 

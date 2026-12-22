@@ -108,6 +108,7 @@ language sql security definer set search_path = public, pg_temp as $$
     delete from public.estados_frota where em < now() - interval '90 days';
     delete from public.bateria_historico where em < now() - interval '180 days';   -- 0.23
     delete from public.eventos_frota where em < now() - interval '90 days';
+    delete from public.trajetos_frota where em < now() - interval '30 days';   -- 0.37: o replay
     delete from public.alertas where aberto_em < now() - interval '180 days' and resolvido_em is not null;
     -- 0.26: quem fez o quê e a central de alarmes ficam um ano
     delete from public.acoes where em < now() - interval '365 days';

@@ -305,6 +305,8 @@ export async function atender(corpo, d) {
         json = await d.claude(pedido);
     } catch (e) {
         if (d.desistir) await d.desistir(r.id).catch(() => {});
+        // 0.36: a central da E4M recusou com um motivo para a pessoa (licença, plano, limite do mês)
+        if (e && e.mensagem) return { status: e.status || 502, corpo: { erro: e.mensagem } };
         return { status: 502, corpo: { erro: "A Mira não respondeu agora. Tente de novo em instantes." } };
     }
     const saida = interpretarResposta(json, modo, corpo?.contexto || {}, tarefa);
@@ -312,4 +314,29 @@ export async function atender(corpo, d) {
         tokens_entrada: (saida.uso.input_tokens || 0) + (saida.uso.cache_read_input_tokens || 0) + (saida.uso.cache_creation_input_tokens || 0),
         tokens_saida: saida.uso.output_tokens || 0, custo_usd: saida.custo });
     return { status: 200, corpo: { id: r.id, texto: saida.texto, acoes: saida.acoes, modo, restantes: r.restantes, ...(saida.fluxos ? { fluxos: saida.fluxos } : {}) } };
+}
+
+
+/* ---------- 0.36: a Mira no servidor do cliente (on-prem) ----------
+   A chave da Anthropic não sai da E4M: o pedido (já montado aqui, com o manual
+   e o retrato da tela) vai para a central da E4M com a chave da instalação.
+   cfg = { url, chave (publicável da E4M), instalacao, chaveInstalacao } */
+export async function claudePelaCentral(cfg, pedido, buscar = fetch) {
+    let r, json = {};
+    try {
+        r = await buscar(String(cfg.url).replace(/\/+$/, "") + "/functions/v1/licenca", {
+            method: "POST",
+            headers: { apikey: cfg.chave, Authorization: "Bearer " + cfg.chave, "Content-Type": "application/json" },
+            body: JSON.stringify({ acao: "mira", instalacao: cfg.instalacao, chave: cfg.chaveInstalacao, pedido })
+        });
+        json = await r.json().catch(() => ({}));
+    } catch (e) {
+        const erro = new Error("central fora do ar"); erro.mensagem = "A Mira precisa da internet para falar com a central da E4M, e ela não respondeu agora."; erro.status = 503; throw erro;
+    }
+    if (!r.ok || !json.resposta) {
+        const erro = new Error(json.erro || ("central " + r.status));
+        erro.mensagem = json.erro || "A central da E4M não respondeu agora. Tente de novo em instantes."; erro.status = r.status === 200 ? 502 : r.status;
+        throw erro;
+    }
+    return json.resposta;
 }

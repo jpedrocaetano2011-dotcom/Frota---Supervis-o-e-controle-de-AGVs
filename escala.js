@@ -150,6 +150,7 @@ const Escala = (function () {
             <p class="editor-texto">${e ? `<strong>Confirmada</strong> por ${esc(e.por)} em ${esc(new Date(e.em).toLocaleDateString("pt-BR"))} · ${esc(METODOS[e.metodo])}${e.nota ? ` · ${esc(e.nota)}` : ""}`
                 : `<strong class="texto-alerta">Não confirmada.</strong> Os tempos e as distâncias do Eciton dependem dela. A referência é você: clique nas duas pontas de uma medida que você conhece no local e diga quanto ela tem.`}</p>
             <p class="editor-texto suave escala-atta ${a.fora ? "texto-alerta" : ""}">Atta: ${esc(a.texto)}</p>
+            ${a.fora ? `<div class="editor-acoes"><button class="btn btn-mini btn-primario" data-acao="escalaPelosAtta" title="Muda o tamanho de tudo no andar aberto pelo fator que os Atta mediram (Ctrl+Z desfaz)">Corrigir pela medida dos Atta (× ${a.k.toFixed(3).replace(".", ",")})</button></div>` : ""}
             <div class="editor-acoes">
                 <button class="btn btn-mini ${e ? "" : "btn-primario"}" data-acao="ferramentaEscala" title="Dois cliques no mapa e a medida do local: confirma se bater, corrige se não">${e ? "Conferir de novo" : "Conferir com uma medida"}</button>
                 ${e ? `<button class="btn btn-mini" data-acao="escalaDesconfirmar">Desfazer confirmação</button>` : `<button class="btn btn-mini" data-acao="escalaConfirmar" title="Para quando você já conferiu fora daqui (ex.: o projetista garante a escala)">Já conferi, só confirmar</button>`}

@@ -1,0 +1,6 @@
+Bibliotecas do Eciton guardadas aqui (0.37): o site abre sem internet
+(servidor da fábrica). Versões fixas:
+  three.js 0.170.0 (MIT) + GLTFLoader, DRACOLoader, BufferGeometryUtils e o decodificador Draco
+  mqtt.js 5.10.1 (MIT)
+  @supabase/supabase-js 2.117.3 (MIT)
+  IBM Plex Sans e IBM Plex Mono (SIL Open Font License 1.1), via @fontsource

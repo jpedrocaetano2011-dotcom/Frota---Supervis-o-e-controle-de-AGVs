@@ -96,7 +96,9 @@
         }
         if (etapa.tipo === "AGUARDAR") return Number(etapa.tempo) || 0;
         if (etapa.tipo === "CARREGAR" || etapa.tipo === "DESCARREGAR") return 8;
-        if (etapa.tipo === "AGUARDAR_CONFIRMACAO") return 15;
+        // 0.38: com tempo máximo, conta o máximo (sem, ~15 s de alguém confirmar)
+        if (etapa.tipo === "AGUARDAR_CONFIRMACAO" || etapa.tipo === "ESPERAR_SINAL") return Number(etapa.max) > 0 ? Math.min(Number(etapa.max), 120) : 15;
+        if (etapa.tipo === "ACIONAR") return 3;
         return 0;
     }
     const tempoPacote = (pacote, vel) => (pacote?.etapas || []).reduce((s, e) => s + tempoEtapa(e, vel), 0);
@@ -191,6 +193,11 @@
     }
     // Por que o modelo do AGV não serve para a missão (null = serve)
     function recusaModelo(planta, missao, agv) {
+        // 0.38: encostar, sinal, saída e aviso precisam do firmware 0.27.0
+        if (agv.firmware && (missao?.etapas || []).some(e => ["ESPERAR_SINAL", "ACIONAR", "AVISAR"].includes(e.tipo) || (e.tipo === "IR_PARA" && e.chegada))) {
+            const v = String(agv.firmware).split(".").map(n => parseInt(n, 10) || 0);
+            if ((v[0] || 0) * 1e6 + (v[1] || 0) * 1e3 + (v[2] || 0) < 27000) return `precisa do firmware 0.27.0 (tem ${agv.firmware})`;
+        }
         const restritas = estacoesRestritas(planta, missao);
         if (!restritas.length) return null;
         const nomeEst = e => e.nome ? `${e.id} (${e.nome})` : e.id;

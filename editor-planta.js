@@ -91,6 +91,7 @@
     // Com a nuvem, só o administrador altera a planta; os outros só olham.
     function somenteLeitura() {
         if (Trava.outraAba()) return true;   // 0.25: a planta está sendo editada em outra aba
+        if (typeof Licenca !== "undefined" && !Licenca.permite()) return true;   // 0.35: licença vencida: a planta fica só para ver
         return typeof Nuvem !== "undefined" && !Nuvem.pode("administrar");
     }
 
@@ -433,6 +434,24 @@
        ======================================================== */
 
     // Modelos da frota (0.16): a validação confere se cada um chega nas estações dele
+    // 0.37: a largura do Atta mais largo da frota (ficha do modelo, em mm); sem ficha, 0,60 m
+    function blocoFolga(planta) {
+        const lista = Planta.folgasLaterais(planta, { larguraAtta: larguraFrota() });
+        const folga = planta.folgaLateral ?? 0.2;
+        return `<div class="editor-bloco folga-bloco ${lista.length ? "pendente" : "ok"}">
+            <span class="editor-subtitulo">Folga lateral</span>
+            <div class="editor-linha">${campoNumero("Folga de cada lado", "plantaFolga", Math.round(folga * 100), 1, "cm", 'min="0" max="100" title="Espaço livre entre a lateral do Atta e o objeto mais perto"')}
+                <p class="editor-texto suave" style="align-self:end">Atta de ${Math.round((larguraFrota() || 0.6) * 100)} cm${larguraFrota() ? " (o mais largo da frota)" : " (padrão; cadastre a largura no modelo)"}</p></div>
+            <p class="editor-texto ${lista.length ? "texto-alerta" : "suave"}">${lista.length ? `<b>${lista.length} trecho${lista.length > 1 ? "s" : ""}</b> passa${lista.length > 1 ? "m" : ""} perto demais de um objeto (o Atta raspa).` : "Nenhuma fita passa perto demais de um objeto."}</p>
+            ${lista.length ? `<div class="editor-acoes"><button class="btn btn-mini btn-primario" data-acao="proximaFolga">Ver o próximo</button></div>` : ""}
+        </div>`;
+    }
+    function larguraFrota() {
+        if (typeof Modelos === "undefined" || !Modelos.porId || typeof agvs === "undefined") return null;
+        const l = [...new Set(Object.values(agvs).map(a => a.modelo).filter(Boolean))].map(id => Modelos.porId(id))
+            .map(m => Number(String(m?.ficha?.largura_carregado_mm ?? m?.ficha?.largura_mm ?? "").replace(",", "."))).filter(v => v > 200 && v < 3000);
+        return l.length ? Math.max(...l) / 1000 : null;
+    }
     function perfisDaFrota() {
         if (typeof Modelos === "undefined" || !Modelos.perfil || typeof agvs === "undefined") return [];
         const ids = [...new Set(Object.values(agvs).map(a => a.modelo).filter(Boolean))];
@@ -458,7 +477,7 @@
         atualizarStatus();
         clearTimeout(estado.timerValidar);
         estado.timerValidar = setTimeout(() => {
-            estado.validacao = Planta.validar(p(), { perfis: perfisDaFrota() });
+            estado.validacao = Planta.validar(p(), { perfis: perfisDaFrota(), larguraAtta: larguraFrota() });
             renderizarValidacao();
             desenharMapa();
         }, 200);
@@ -671,10 +690,50 @@
         if (o.tipo === "DEMARCACAO") {
             const volta = aVolta(planta, o).length;
             return `<div class="editor-acoes"><button class="btn btn-mini" data-acao="virarParede" title="Era parede mesmo (divisória fina): vira obstáculo">É parede (obstáculo)</button>
-                ${volta > 1 ? `<button class="btn btn-mini" data-acao="voltaViraParede" title="Esta e as demarcações encostadas nela (o contorno inteiro)">A volta toda é parede (${volta} peças)</button>` : ""}</div>`;
+                ${volta > 1 ? `<button class="btn btn-mini" data-acao="voltaViraParede" title="Esta e as demarcações encostadas nela (o contorno inteiro)">A volta toda é parede (${volta} peças)</button>` : ""}</div>
+                ${blocoAcharAreas(planta)}`;
         }
         return "";
     }
+    // 0.37: as áreas de trabalho fechadas pelas demarcações (nome pelo texto do desenho)
+    function blocoAcharAreas(planta) {
+        const n = planta.layout.filter(o => o.tipo === "DEMARCACAO" && doAmbiente(o)).length;
+        if (n < 3) return "";
+        return `<div class="editor-bloco"><span class="editor-subtitulo">Áreas de trabalho</span>
+            <p class="editor-texto suave">Cada espaço fechado pelas demarcações vira uma área com nome grande (Prensa 1, Extrusão 2...), lido de longe no mapa e no 3D. O nome vem do texto escrito no desenho, quando tem.</p>
+            <div class="editor-acoes"><button class="btn btn-mini btn-primario" data-acao="acharAreas">Achar as áreas pelas demarcações</button></div></div>`;
+    }
+    function acharAreas() {
+        const planta = p();
+        const lista = Planta.acharAreasPorDemarcacao(planta, amb());
+        if (!lista.length) { ui.aviso("Nenhum espaço fechado pelas demarcações deste andar (ou todos já têm área). Desenhe a área à mão: biblioteca › Postos e logística › Área de trabalho.", "info"); return; }
+        const d = A().desenho;
+        const nomeDoDesenho = q => {
+            if (!d || typeof InterpretarPlanta === "undefined" || typeof Dxf === "undefined" || !Dxf.daPlanta) return "";
+            const c = Dxf.daPlanta(d, q.x, q.y), e = d.escala || 1;
+            return InterpretarPlanta.textoEm(d, c.x, c.y, q.largura / e, q.profundidade / e, (q.rotacao || 0) - (d.rotacao || 0), 0) || "";
+        };
+        const nomes = lista.map(nomeDoDesenho);
+        const comNome = nomes.filter(Boolean).length;
+        ui.confirmar({ titulo: `${lista.length} área${lista.length > 1 ? "s" : ""} fechada${lista.length > 1 ? "s" : ""} pelas demarcações`,
+            texto: `${comNome ? `${comNome} com o nome escrito no desenho (${nomes.filter(Boolean).slice(0, 4).join(", ")}${comNome > 4 ? "…" : ""}); ` : ""}${lista.length - comNome ? `${lista.length - comNome} como "Área N" (troque o nome no painel de cada uma). ` : ""}Elas aparecem em azul claro com o nome grande. Ctrl+Z desfaz.`,
+            confirmar: `Criar ${lista.length} área${lista.length > 1 ? "s" : ""}` }).then(ok => {
+            if (!ok) return;
+            registrarDesfazer();
+            let k = planta.layout.filter(o => o.tipo === "AREA_TRABALHO").length;
+            const criadas = lista.map((q, i) => {
+                const o = { id: Planta.proximoId(planta.layout, "L"), tipo: "AREA_TRABALHO", nome: (nomes[i] || `Área ${++k}`).slice(0, 40), x: q.x, y: q.y, largura: q.largura, profundidade: q.profundidade, rotacao: q.rotacao || 0 };
+                marcarAmbiente(o);
+                planta.layout.push(o);
+                return o;
+            });
+            alterado();
+            estado.selecao = { tipo: "layout", id: criadas[0].id };
+            desenharMapa(); renderizarPropriedades();
+            ui.aviso(`${criadas.length} área${criadas.length > 1 ? "s" : ""} de trabalho criada${criadas.length > 1 ? "s" : ""}. Clique em cada uma para dar o nome.`, "sucesso");
+        });
+    }
+
     function trocarParedeDemarcacao(lista, paraDem) {
         if (!lista.length) return;
         registrarDesfazer();
@@ -693,6 +752,7 @@
         if (tipo.regra === "LIVRE") return "Área livre obrigatória (frente de quadro elétrico, hidrante, saída de emergência): nenhum ponto de parada pode ficar aqui.";
         if (tipo.regra === "PORTA") return "Porta automática: ligada a um Eciton I/O, o Atta pede para abrir, espera o sensor confirmar e só então passa. Nenhum ponto pode ficar embaixo dela.";
         if (o.tipo === "ZONA_PROIBIDA") return o.horario ? "Nenhuma linha passa por aqui no horário abaixo: os Atta desviam ou esperam." : "Nenhuma linha pode passar por aqui.";
+        if (o.tipo === "AREA_TRABALHO") return "Área de trabalho: o nome aparece grande no mapa e no chão do 3D, para achar de longe (Prensa 1, Extrusão 2...). Não é obstáculo. Postos e pontos sem nome próprio que ficam dentro dela passam a se chamar pelo nome da área (\"Prensa 1 (E04)\").";
         if (o.tipo === "DEMARCACAO") return "Faixa pintada no chão (limite de posto de trabalho, de área). Não é obstáculo: as linhas passam por cima e o Atta não a enxerga; aparece em amarelo no 2D e no 3D.";
         if (o.tipo === "ZONA_LENTA") return "Linhas que cruzam a zona ficam limitadas a esta velocidade. Use para corredor com pessoas (0,8 m/s é o padrão dos Atta de produção). Cada Atta respeita também o teto da placa dele (o protótipo anda a até 0,10 m/s).";
         if (tipo.solido) return "Objeto sólido: as linhas não podem atravessá-lo e o AGV virtual o enxerga nos sensores de distância.";
@@ -722,10 +782,41 @@
                             ${d.alarme ? campoSelect("Contato", "dispAlarmeNf", d.alarme.nf ? "nf" : "na", [["nf", "NF (fio rompido = alarme)"], ["na", "NA"]]).replace('data-campo="dispAlarmeNf"', `data-campo="dispAlarmeNf" data-id="${esc(d.id)}"`) : ""}
                         </div>
                         <small class="suave">${ligados.length ? ligados.map(o => esc(o.nome || Planta.TIPOS_LAYOUT[o.tipo].nome) + " (" + esc(o.id) + ")").join(", ") : "Nada ligado ainda."}${d.alarme ? " · alarme na entrada " + d.alarme.entrada : ""}</small>
+                        ${blocoCanais(d)}
                     </div>`;
                 }).join("")}
                 <button class="btn btn-mini" data-acao="novoDispositivo">+ Módulo Eciton I/O</button>
             </div>`;
+    }
+
+    // 0.38: canais para as missões: sinal (entrada → "Esperar sinal") e saída (relé → "Acionar saída")
+    function blocoCanais(d) {
+        const sel = (campo, i, valor, opcoes) => `<select data-campo="${campo}" data-id="${esc(d.id)}" data-i="${i}" aria-label="${campo}">${opcoes.map(([v, t]) => `<option value="${esc(v)}" ${String(v) === String(valor) ? "selected" : ""}>${esc(t)}</option>`).join("")}</select>`;
+        const linhaSinal = (x, i) => `<div class="editor-canal">
+                <span class="editor-canal-tipo sinal" title="Sinal: zona ${esc(Planta.zonaSinal(x.id))}">sinal</span>
+                <b class="mono">${esc(x.id)}</b>
+                <input data-campo="sinalNome" data-id="${esc(d.id)}" data-i="${i}" value="${esc(x.nome || "")}" placeholder="Ex.: Botão do posto 14" aria-label="Nome do sinal ${esc(x.id)}">
+                ${sel("sinalEntrada", i, x.entrada || 0, opcoesEntrada("— entrada —"))}
+                <label class="editor-canal-nf"><input type="checkbox" data-campo="sinalNf" data-id="${esc(d.id)}" data-i="${i}" ${x.nf ? "checked" : ""}> NF</label>
+                <button class="btn btn-mini btn-perigo" data-acao="removerCanal" data-tipo="sinais" data-id="${esc(d.id)}" data-i="${i}" aria-label="Remover ${esc(x.id)}">✕</button>
+            </div>`;
+        const linhaSaida = (x, i) => `<div class="editor-canal">
+                <span class="editor-canal-tipo saida" title="Saída: zona ${esc(Planta.zonaSaida(x.id))}">saída</span>
+                <b class="mono">${esc(x.id)}</b>
+                <input data-campo="saidaNome" data-id="${esc(d.id)}" data-i="${i}" value="${esc(x.nome || "")}" placeholder="Ex.: Batente do supermercado" aria-label="Nome da saída ${esc(x.id)}">
+                ${sel("saidaRele", i, x.rele || 0, opcoesRele("— relé —"))}
+                <label class="editor-canal-nf">pulso <input type="number" min="0.1" max="30" step="0.1" data-campo="saidaPulso" data-id="${esc(d.id)}" data-i="${i}" value="${(x.pulso || 1000) / 1000}" aria-label="Pulso em segundos"> s</label>
+                <button class="btn btn-mini btn-perigo" data-acao="removerCanal" data-tipo="saidas" data-id="${esc(d.id)}" data-i="${i}" aria-label="Remover ${esc(x.id)}">✕</button>
+            </div>`;
+        return `<div class="editor-canais">
+            <span class="editor-subtitulo-mini">Para as missões</span>
+            ${(d.sinais || []).map(linhaSinal).join("")}${(d.saidas || []).map(linhaSaida).join("")}
+            ${!(d.sinais || []).length && !(d.saidas || []).length ? `<small class="suave">Sinal: um botão no posto ou "máquina pronta", para a etapa Esperar sinal. Saída: um relé (batente, luz, sirene), para a etapa Acionar saída.</small>` : ""}
+            <div class="editor-acoes compacto">
+                ${(d.sinais || []).length < 4 ? `<button class="btn btn-mini" data-acao="novoCanal" data-tipo="sinais" data-id="${esc(d.id)}">+ Sinal</button>` : ""}
+                ${(d.saidas || []).length < 4 ? `<button class="btn btn-mini" data-acao="novoCanal" data-tipo="saidas" data-id="${esc(d.id)}">+ Saída</button>` : ""}
+            </div>
+        </div>`;
     }
 
     // Porta automática / faixa / cruzamento: ligação com o módulo
@@ -1056,11 +1147,12 @@
             </div>` : "";
         // 0.33: paredes finas já geradas (antes da 0.33 a faixa pintada no chão virava parede)
         const finas = pv ? [] : paredesFinas(p());
+        const avisoAreas = pv ? "" : blocoAcharAreas(p());
         const avisoFinas = finas.length ? `<div class="editor-aviso"><b>${finas.length} paredes finas</b> (até ${ESP_DEM * 100} cm, ${metros(finas.reduce((t, o) => t + o.largura, 0))}). Linha dupla fina costuma ser faixa pintada no chão (limite de posto de trabalho, de área), não parede.
                 <div class="editor-acoes"><button class="btn btn-mini btn-primario" data-acao="finasViramDemarcacao">Virar demarcação de piso</button></div></div>` : "";
         if (!c.ativa) return `<div class="cobertura-bloco">
                 <div class="editor-acoes"><button class="btn btn-mini btn-primario" data-acao="coberturaLigar" title="Mostra no 2D o que já virou objeto 3D e o que ainda falta">Cobertura 3D</button>
-                <button class="btn btn-mini" data-acao="acharParedes" title="O CAD não tem camada de parede? Acha as paredes pelas linhas duplas, as demarcações de piso pelas linhas duplas finas e as portas pelo arco">Achar paredes e portas</button></div>${previa}${avisoFinas}</div>`;
+                <button class="btn btn-mini" data-acao="acharParedes" title="O CAD não tem camada de parede? Acha as paredes pelas linhas duplas, as demarcações de piso pelas linhas duplas finas e as portas pelo arco">Achar paredes e portas</button></div>${previa}${avisoFinas}${avisoAreas}</div>`;
         const r = calcularCobertura() || { total: 0, manchas: [], porCamada: [], camadasPeloNome: [] };
         const camadas = d.camadas;
         const linhaCamada = x => `<div class="cobertura-camada">
@@ -1071,6 +1163,18 @@
                     <button class="btn btn-mini" data-acao="camadaSoDesenho" data-valor="${x.c}" title="A camada é marcação, texto, mobília: não precisa de objeto">Só desenho</button>
                     <button class="btn btn-mini" data-acao="camadaParede" data-valor="${x.c}" title="Parede de uma linha só: cada linha desta camada vira parede">É parede</button>
                 </div></div>`;
+        // 0.37: pendências parecidas em grupos (mesma camada e o mesmo tamanho): uma decisão para o grupo todo
+        const grupos = gruposPendencias(r);
+        const linhaGrupo = (g, i) => `<div class="cobertura-camada cobertura-grupo">
+                <div><b>${g.lista.length} × ${String(g.w).replace(".", ",")} × ${String(g.h).replace(".", ",")} m</b><small class="suave">camada ${esc(g.camada)}${g.texto ? ` · “${esc(g.texto)}”` : ""}</small></div>
+                <div class="cobertura-camada-acoes">
+                    <select data-campo="grupoTipo" data-indice="${i}" aria-label="Tipo para o grupo de ${g.lista.length} pendências">${opcoesBiblioteca(estado.tipoMancha["grupo:" + g.chave] || g.sugestao || "MAQUINA")}</select>
+                    <button class="btn btn-mini" data-acao="grupoViram" data-valor="${i}" title="As ${g.lista.length} viram objetos deste tipo">Todas viram</button>
+                    <button class="btn btn-mini" data-acao="grupoVer" data-valor="${i}" title="Mostra uma por uma no mapa">Ver</button>
+                    <button class="btn btn-mini" data-acao="grupoSoDesenho" data-valor="${i}" title="Não precisam de objeto (mobília, símbolo, marcação)">Só desenho</button>
+                </div></div>`;
+        const blocoGrupos = grupos.length ? `<span class="editor-subtitulo">Pendências parecidas (${grupos.reduce((t, g) => t + g.lista.length, 0)} em ${grupos.length} grupos)</span><div class="cobertura-camadas">${grupos.slice(0, 10).map(linhaGrupo).join("")}</div>
+            ${grupos.length > 10 ? `<p class="editor-texto suave">E mais ${grupos.length - 10} grupos.</p>` : ""}` : "";
         const peloNome = r.camadasPeloNome || [];
         const conferidas = camadas.map((x, i) => ({ i, x })).filter(o => o.x.semObjeto === true);
         return `<div class="cobertura-bloco ativo">
@@ -1084,7 +1188,8 @@
                     ${r.manchas.length ? `<button class="btn btn-mini btn-primario" data-acao="proximaPendencia">Próxima pendência</button>` : ""}
                     <button class="btn btn-mini" data-acao="acharParedes">Achar paredes e portas</button>
                 </div>
-                ${previa}${avisoFinas}
+                ${previa}${avisoFinas}${avisoAreas}
+                ${blocoGrupos}
                 ${r.porCamada.length ? `<span class="editor-subtitulo">Pendências por camada</span><div class="cobertura-camadas">${r.porCamada.slice(0, 12).map(linhaCamada).join("")}</div>
                     ${r.porCamada.length > 12 ? `<p class="editor-texto suave">E mais ${r.porCamada.length - 12} camadas com pendências.</p>` : ""}` : `<p class="editor-texto">Nenhuma pendência: tudo o que é coisa de verdade no desenho já tem objeto 3D.</p>`}
                 ${blocoDiferencas()}
@@ -1214,9 +1319,63 @@
 
     // 0.32: fora do painel da planta (pendência, objeto, ponto, medir, escala),
     // sempre há um "Voltar" no topo; Esc faz o mesmo
+    // 0.37: no celular o painel vira uma folha que sobe de baixo. Recolhida mostra só
+    // o título; ao escolher algo no mapa ela sobe até a metade; a alça abre e fecha.
+    const celular = () => typeof matchMedia === "function" && matchMedia("(max-width: 760px)").matches;
+    let selecaoFolha = "";
+    function atualizarFolha() {
+        const aside = document.getElementById("editorLateral"), alca = document.getElementById("editorFolhaAlca");
+        if (!aside || !alca) return;
+        const t = document.getElementById("editorPropTitulo")?.textContent || "Planta";
+        document.getElementById("editorFolhaTitulo").textContent = t;
+        const resumo = document.getElementById("editorValidacaoResumo")?.textContent || "";
+        document.getElementById("editorFolhaResumo").textContent = resumo;
+        const chave = estado.selecao ? estado.selecao.tipo + ":" + estado.selecao.id : "";
+        if (celular() && chave !== selecaoFolha) {
+            selecaoFolha = chave;
+            definirFolha(chave ? "meio" : (aside.dataset.folha === "cheia" ? "cheia" : "fechada"));
+            if (chave) setTimeout(mostrarAcimaDaFolha, 260);
+        }
+    }
+    // o escolhido fica no meio da parte do mapa que a folha não cobre
+    function mostrarAcimaDaFolha() {
+        const m = estado.mapa, sel = estado.selecao, aside = document.getElementById("editorLateral");
+        if (!m || !sel || !aside) return;
+        const pl = p();
+        let alvo = null;
+        if (sel.tipo === "no") alvo = Planta.noPorId(pl, sel.id);
+        else if (sel.tipo === "layout") alvo = pl.layout.find(o => o.id === sel.id);
+        else if (sel.tipo === "segmento") {
+            const sg = Planta.segmentoPorId(pl, sel.id), a = sg && Planta.noPorId(pl, sg.a), b = sg && Planta.noPorId(pl, sg.b);
+            if (a && b) alvo = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+        }
+        if (!alvo) return;
+        const r = m.svg.getBoundingClientRect(), topoFolha = aside.getBoundingClientRect().top;
+        const alto = Math.max(80, Math.min(r.bottom, topoFolha, innerHeight) - Math.max(r.top, 0));
+        const ppm = m.pixelsPorMetro();
+        m.vista.x = alvo.x - r.width / 2 / ppm;
+        m.vista.y = m.Y(alvo.y) - (Math.max(r.top, 0) - r.top + alto / 2) / ppm;
+        m.usuarioMexeu = true;
+        m.aplicarVista();
+        m.desenhar();
+    }
+    function definirFolha(modo) {
+        const aside = document.getElementById("editorLateral"), alca = document.getElementById("editorFolhaAlca");
+        if (!aside) return;
+        aside.dataset.folha = modo;
+        if (alca) alca.setAttribute("aria-expanded", String(modo !== "fechada"));
+    }
+    if (typeof document !== "undefined") document.addEventListener("click", ev => {
+        if (!ev.target.closest("#editorFolhaAlca")) return;
+        const aside = document.getElementById("editorLateral");
+        const atual = aside?.dataset.folha || "fechada";
+        definirFolha(atual === "fechada" ? "meio" : atual === "meio" ? "cheia" : "fechada");
+    });
+
     function renderizarPropriedades() {
         renderizarPropriedadesBase();
         atualizarFaixaEscala();
+        try { atualizarFolha(); } catch (e) { /* ignora */ }
         const painel = document.getElementById("editorPropriedades");
         if (!painel || (raiz.CorridaTags && CorridaTags.ativa())) return;
         // o topo da página pode ser fixo: o mapa e o "Voltar" grudam logo abaixo dele
@@ -1284,6 +1443,7 @@
                     ${campoNumero("Altura", "plantaAltura", A().dimensoes.altura, 0.5, "m", 'min="1"')}
                 </div>
                 ${campoNumero("Passo da grade", "plantaGrade", planta.grade, 0.05, "m", 'min="0.05"')}
+                <div class="editor-acoes"><button class="btn btn-mini" data-acao="plantaPdf" data-valor="A3" title="O andar aberto, com o carimbo e a barra de escala: imprime ou salva como PDF">Planta em PDF (A3)</button><button class="btn btn-mini" data-acao="plantaPdf" data-valor="A4">A4</button></div>
                 <div class="editor-bloco">
                     <span class="editor-subtitulo">Imagem de fundo</span>
                     ${f ? `
@@ -1302,6 +1462,7 @@
                         <button class="btn btn-mini" data-acao="escolherImagem">Importar imagem</button>`}
                 </div>
                 ${typeof Escala !== "undefined" ? Escala.htmlBloco(planta) : ""}
+                ${blocoFolga(planta)}
                 ${blocoDesenho(planta)}
                 ${blocoGalpao3d(planta)}
                 ${Planta.multiAmbiente(planta) ? "" : blocoAmbientes(planta)}
@@ -1570,6 +1731,7 @@
         if (nome === "manchaTipo") { estado.tipoMancha[alvo.dataset.id] = valor; renderizarPropriedades(); return; }
         if (nome === "manchaEspParede") { estado.tipoMancha["esp:" + alvo.dataset.id] = num; return; }
         if (nome === "camadaTodasTipo") { estado.tipoMancha["camada:" + alvo.dataset.indice] = valor; return; }
+        if (nome === "grupoTipo") { const g = gruposPendencias(estado.cobertura.res || calcularCobertura())[Number(alvo.dataset.indice)]; if (g) estado.tipoMancha["grupo:" + g.chave] = valor; return; }
         if (nome === "paredeEspMin" || nome === "paredeEspMax" || nome === "paredeCompMin" || nome === "paredeEspDem") {
             const o = Object.assign({}, estado.previaParedes?.opcoes);
             o[{ paredeEspMin: "espMin", paredeEspMax: "espMax", paredeCompMin: "compMin", paredeEspDem: "espDemarcacao" }[nome]] = nome === "paredeCompMin" ? num : Math.max(0, num) / 100;
@@ -1583,6 +1745,7 @@
             case "plantaLargura": if (num >= 1) A().dimensoes.largura = num; break;
             case "plantaAltura": if (num >= 1) A().dimensoes.altura = num; break;
             case "plantaGrade": if (num >= 0.05) planta.grade = num; break;
+            case "plantaFolga": if (num >= 0 && num <= 100) planta.folgaLateral = Planta.arred(num / 100, 2); break;
             case "fundoOpacidade": A().fundo.opacidade = num; break;
             case "desenhoOpacidade": A().desenho.opacidade = num; break;
             case "galpaoX": A().galpao3d.x = num || 0; break;
@@ -1602,6 +1765,19 @@
                 break;
             }
             case "dispAlarmeNf": { const d = (planta.dispositivos || []).find(x => x.id === alvo.dataset.id); if (d && d.alarme) d.alarme.nf = valor === "nf"; break; }
+            // 0.38: canais das missões
+            case "sinalNome": case "sinalEntrada": case "sinalNf": case "saidaNome": case "saidaRele": case "saidaPulso": {
+                const d = (planta.dispositivos || []).find(x => x.id === alvo.dataset.id);
+                const lista = d && (nome.startsWith("sinal") ? d.sinais : d.saidas);
+                const x = lista && lista[Number(alvo.dataset.i)];
+                if (!x) break;
+                if (nome === "sinalNome" || nome === "saidaNome") x.nome = valor.trim().slice(0, 32);
+                else if (nome === "sinalEntrada") x.entrada = num || 0;
+                else if (nome === "sinalNf") x.nf = alvo.checked;
+                else if (nome === "saidaRele") x.rele = num || 0;
+                else if (nome === "saidaPulso") x.pulso = Math.min(30000, Math.max(100, Math.round((num || 1) * 1000)));
+                break;
+            }
             // 0.29: o ambiente aberto
             case "ambNome": { const a = Planta.ambientePorId(planta, amb()); if (a && valor.trim()) { garantirAmbientes(planta); Planta.ambientePorId(planta, amb()).nome = valor.trim().slice(0, 40); } break; }
             case "ambTipo": garantirAmbientes(planta); Planta.ambientePorId(planta, amb()).tipo = valor === "area" ? "area" : "andar"; break;
@@ -1782,7 +1958,7 @@
         const botao = evento.target.closest("[data-acao]");
         if (!botao) return;
         const acao = botao.dataset.acao;
-        if (somenteLeitura() && acao !== "selecionarNo") return;
+        if (somenteLeitura() && acao !== "selecionarNo" && acao !== "plantaPdf") return;
         const planta = p();
         const sel = estado.selecao;
 
@@ -1835,6 +2011,22 @@
                         : { dispositivo: id, vermelho: 0, verde: 0, botao: 0, segurar: Planta.IO.segurarPadrao };
                 }
                 ui.aviso(`Módulo ${id} criado. Ligue as portas e cruzamentos a ele e publique a planta: a configuração vai sozinha para o módulo.`, "sucesso");
+                alterado();
+                return;
+            }
+            case "novoCanal": case "removerCanal": {
+                const d = (planta.dispositivos || []).find(x => x.id === botao.dataset.id);
+                if (!d) return;
+                registrarDesfazer();
+                const tipo = botao.dataset.tipo === "saidas" ? "saidas" : "sinais";
+                d[tipo] = d[tipo] || [];
+                if (acao === "removerCanal") d[tipo].splice(Number(botao.dataset.i), 1);
+                else {
+                    const usados = new Set((planta.dispositivos || []).flatMap(x => (x.sinais || []).concat(x.saidas || []).map(c => c.id)));
+                    const base = tipo === "sinais" ? "BTN" : "OUT";
+                    let n = 1; while (usados.has(base + n)) n++;
+                    d[tipo].push(tipo === "sinais" ? { id: base + n, nome: "", entrada: 0, nf: false } : { id: base + n, nome: "", rele: 0, pulso: 1000 });
+                }
                 alterado();
                 return;
             }
@@ -2055,6 +2247,28 @@
                 return;
             }
             case "manchaIguais": { const m = manchaPorChave(sel?.id); if (m) virarManchas(Cobertura.iguais(estado.cobertura.res, m), estado.tipoMancha[m.chave] || m.sugestao); return; }
+            case "grupoViram": { const g = grupoDoBotao(botao); if (g) virarManchas(g.lista, estado.tipoMancha["grupo:" + g.chave] || g.sugestao || "MAQUINA"); return; }
+            case "grupoVer": {
+                const g = grupoDoBotao(botao);
+                if (!g) return;
+                const atual = estado.selecao?.tipo === "mancha" ? g.lista.findIndex(m => m.chave === estado.selecao.id) : -1;
+                const m = g.lista[(atual + 1) % g.lista.length];
+                estado.selecao = { tipo: "mancha", id: m.chave };
+                if (estado.mapa && estado.mapa.focar) estado.mapa.focar(m.cx, m.cy, Math.max(6, Math.max(m.w, m.h) * 3));
+                desenharMapa(); renderizarPropriedades();
+                return;
+            }
+            case "grupoSoDesenho": {
+                const g = grupoDoBotao(botao);
+                if (!g) return;
+                registrarDesfazer();
+                const d = A().desenho;
+                d.ignorar = (d.ignorar || []).concat(g.lista.map(m => m.chave));
+                estado.selecao = null;
+                alterado();
+                ui.aviso(`${g.lista.length} pendências marcadas como só desenho (Ctrl+Z desfaz).`, "sucesso");
+                return;
+            }
             case "manchaIgnorar": {
                 const m = manchaPorChave(sel?.id);
                 if (!m) return;
@@ -2158,6 +2372,25 @@
                 return;
             }
             case "finasViramDemarcacao": trocarParedeDemarcacao(paredesFinas(planta), true); return;
+            case "acharAreas": acharAreas(); return;
+            case "plantaPdf": {
+                if (typeof PlantaPdf === "undefined") return;
+                const emp = window.Nuvem && Nuvem.empresa && Nuvem.empresa() ? Nuvem.empresa().nome : "";
+                PlantaPdf.abrir(p(), { formato: botao.dataset.valor || "A3", ambiente: amb(), empresa: emp, rascunho: true });
+                return;
+            }
+            case "proximaFolga": {
+                const lista = Planta.folgasLaterais(planta, { larguraAtta: larguraFrota() });
+                if (!lista.length) { ui.aviso("Nenhuma fita perto demais de um objeto.", "sucesso"); return; }
+                estado.folgaIndice = ((estado.folgaIndice ?? -1) + 1) % lista.length;
+                const f = lista[estado.folgaIndice];
+                estado.marcaFolga = f;
+                estado.selecao = { tipo: "segmento", id: f.segmento };
+                if (estado.mapa && estado.mapa.focar) estado.mapa.focar(f.x, f.y, 6);
+                desenharMapa(); renderizarPropriedades();
+                ui.aviso(f.msg, "aviso");
+                return;
+            }
             case "voltaViraDemarcacao": case "voltaViraParede": {
                 const o = planta.layout.find(x => x.id === estado.selecao?.id);
                 if (o) trocarParedeDemarcacao(aVolta(planta, o), acao === "voltaViraDemarcacao");
@@ -2190,6 +2423,24 @@
                 estado.escalaResultado = { real, dif };
                 desenharMapa();
                 renderizarPropriedades();
+                return;
+            }
+            // 0.37: os Atta mediram de tag a tag e a planta está X % fora: corrige pelo fator deles
+            case "escalaPelosAtta": {
+                const a = Escala.analise();
+                if (!a.fora || !(a.k > 0.5 && a.k < 2)) { ui.aviso("As medições dos Atta não pedem correção.", "info"); return; }
+                const pct = ((a.k - 1) * 100).toFixed(1).replace(".", ",");
+                ui.confirmar({ titulo: "Corrigir a escala pelos Atta?", texto: `Os Atta mediram ${a.n} trechos de tag a tag. Tudo no andar aberto muda de tamanho ${a.k > 1 ? "+" : ""}${pct} % (fator ${a.k.toFixed(3).replace(".", ",")}): pontos, linhas, objetos, o desenho e a área. Ctrl+Z desfaz. As medições recomeçam do zero.`, confirmar: "Corrigir" }).then(ok => {
+                    if (!ok) return;
+                    registrarDesfazer();
+                    escalarTudo(a.k, { x: 0, y: 0 });
+                    Escala.confirmar(p(), "atta", `corrigida pelas medições dos Atta (fator ${a.k.toFixed(3)}, ${a.n} trechos)`);
+                    Escala.limparMedicoes();
+                    alterado();
+                    estado.mapa.ajustar();
+                    renderizarPropriedades();
+                    ui.aviso(`Escala corrigida pelos Atta (${a.k > 1 ? "+" : ""}${pct} %). Publique para os Atta receberem as distâncias novas.`, "sucesso");
+                });
                 return;
             }
             case "escalaCorrigir": {
@@ -2397,8 +2648,9 @@
 
     async function publicar() {
         if (estado.estudo) return usarNoEstudo();
+        if (typeof Licenca !== "undefined" && !Licenca.exigir("planta")) return;   // 0.35
         if (typeof Nuvem !== "undefined" && !Nuvem.exigir("administrar", "publicar a planta")) return;
-        estado.validacao = Planta.validar(p(), { perfis: perfisDaFrota() });
+        estado.validacao = Planta.validar(p(), { perfis: perfisDaFrota(), larguraAtta: larguraFrota() });
         renderizarValidacao();
         desenharMapa();
         if (!estado.validacao.valida) {
@@ -2757,6 +3009,18 @@
         proximaPendencia(true);
     }
     // a maior pendência que sobrou (depois da que está aberta), com a vista nela
+    // 0.37: grupos de pendências iguais (2 ou mais), do maior para o menor
+    function gruposPendencias(r) {
+        const mapa = new Map();
+        (r?.manchas || []).filter(m => m.tipo === "objeto").forEach(m => {
+            let g = mapa.get(m.grupoForma);
+            if (!g) mapa.set(m.grupoForma, g = { chave: m.grupoForma, lista: [], camada: m.camada, w: Planta.arred(Math.max(m.w, m.h), 1), h: Planta.arred(Math.min(m.w, m.h), 1), sugestao: m.sugestao, texto: m.texto || m.bloco || "" });
+            g.lista.push(m);
+        });
+        return [...mapa.values()].filter(g => g.lista.length >= 2).sort((a, b) => b.lista.length - a.lista.length);
+    }
+    function grupoDoBotao(botao) { return gruposPendencias(estado.cobertura.res || calcularCobertura())[Number(botao.dataset.valor)]; }
+
     function proximaPendencia(silencioso) {
         if (!estado.cobertura.ativa) { estado.cobertura.ativa = true; }
         const r = calcularCobertura();
@@ -3050,6 +3314,7 @@
     }
 
     function aoMover(evento) {
+        if (estado.mapa.pincando) return;
         const mundo = estado.mapa.paraMundo(evento);
         estado.ponteiro = mundo;
         const coord = document.getElementById("editorCoord");
@@ -3320,7 +3585,7 @@
         Object.assign(estado.ganchos, ganchos);
         carregar();
         Ambiente.abrirPeloEndereco();   // 0.25: aberto em outra aba (#planta-ambiente)
-        estado.validacao = Planta.validar(estado.rascunho, { perfis: perfisDaFrota() });
+        estado.validacao = Planta.validar(estado.rascunho, { perfis: perfisDaFrota(), larguraAtta: larguraFrota() });
     }
 
     // Monta o mapa quando a tela aparece pela primeira vez
@@ -3338,6 +3603,13 @@
             estado.mapa.ambiente = estado.ambiente;
             estado.mapa.definirPlanta(p());
             const svg = estado.mapa.svg;
+            // 0.37: o segundo dedo encostou (pinça): o que o primeiro começou não vale
+            estado.mapa.aoComecarPinca = () => {
+                if (estado.arrasto && estado.arrasto.registrado) desfazer();
+                estado.arrasto = null;
+                estado.retangulo = null;
+                desenharMapa();
+            };
             svg.addEventListener("pointerdown", aoPressionar);
             svg.addEventListener("pointermove", aoMover);
             svg.addEventListener("pointerup", aoSoltar);
@@ -3444,7 +3716,7 @@
         estado.rascunho = Planta.normalizar(Planta.clonar(planta));
         estado.publicada = Planta.clonar(estado.rascunho);
         estado.desfazer = []; estado.refazer = []; estado.selecao = null; estado.inicioSegmento = null;
-        estado.validacao = Planta.validar(estado.rascunho, { perfis: perfisDaFrota() });
+        estado.validacao = Planta.validar(estado.rascunho, { perfis: perfisDaFrota(), larguraAtta: larguraFrota() });
         faixaEstudo();
         if (estado.mapa) { estado.mapa.definirPlanta(p()); estado.mapa.ajustar(); renderizarPropriedades(); renderizarValidacao(); atualizarStatus(); }
     }
@@ -3456,13 +3728,13 @@
         const g = estado.estudo.guardado, depois = estado.estudo.aoSair;
         estado.estudo = null;
         estado.rascunho = g.rascunho; estado.publicada = g.publicada; estado.desfazer = g.desfazer; estado.refazer = g.refazer; estado.selecao = null;
-        estado.validacao = Planta.validar(estado.rascunho, { perfis: perfisDaFrota() });
+        estado.validacao = Planta.validar(estado.rascunho, { perfis: perfisDaFrota(), larguraAtta: larguraFrota() });
         faixaEstudo();
         if (estado.mapa) { estado.mapa.definirPlanta(p()); estado.mapa.ajustar(); renderizarPropriedades(); renderizarValidacao(); atualizarStatus(); }
         if (depois) depois();
     }
     function usarNoEstudo() {
-        estado.validacao = Planta.validar(p(), { perfis: perfisDaFrota() });
+        estado.validacao = Planta.validar(p(), { perfis: perfisDaFrota(), larguraAtta: larguraFrota() });
         renderizarValidacao();
         desenharMapa();
         const copia = Planta.clonar(p());

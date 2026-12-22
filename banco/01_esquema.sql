@@ -1229,7 +1229,25 @@ create table if not exists public.eventos_frota (
 );
 create index if not exists eventos_frota_empresa on public.eventos_frota (empresa_id, em);
 
+-- 0.37: o caminho de cada Atta (cada ponto por onde passou), para o replay do turno.
+-- Fica 30 dias (a aba que despacha apaga o mais velho de vez em quando).
+create table if not exists public.trajetos_frota (
+    id          bigint generated always as identity primary key,
+    empresa_id  uuid not null references public.empresas (id) on delete cascade,
+    agv         text not null,
+    em          timestamptz not null,
+    ponto       text not null
+);
+create index if not exists trajetos_frota_empresa on public.trajetos_frota (empresa_id, em);
+alter table public.trajetos_frota enable row level security;
+drop policy if exists ver on public.trajetos_frota;
+create policy ver on public.trajetos_frota for select to authenticated using (public.pode(empresa_id, 'ver'));
+revoke all on public.trajetos_frota from anon;
+revoke insert, update, delete on public.trajetos_frota from authenticated;
+grant select on public.trajetos_frota to authenticated;
+
 -- Lote da aba líder: {estados: [{agv, em, estado, ponto, missao}], eventos: [{agv, em, categoria, evento, mensagem, ponto}]}
+-- 0.37: e trajetos: [{agv, em, ponto}]
 create or replace function public.registrar_frota(p_empresa uuid, p_sessao text, p_lote jsonb) returns integer
 language plpgsql security definer set search_path = public, pg_temp as $$
 declare
@@ -1238,9 +1256,16 @@ declare
 begin
     if not public.pode(p_empresa, 'despachar') then raise exception 'Sem permissão.'; end if;
     if not public.e_lider_despacho(p_empresa, p_sessao) then raise exception 'Outra aba está despachando.'; end if;
-    if jsonb_array_length(coalesce(p_lote -> 'estados', '[]')) + jsonb_array_length(coalesce(p_lote -> 'eventos', '[]')) > 400 then
+    if jsonb_array_length(coalesce(p_lote -> 'estados', '[]')) + jsonb_array_length(coalesce(p_lote -> 'eventos', '[]')) > 400
+       or jsonb_array_length(coalesce(p_lote -> 'trajetos', '[]')) > 1500 then
         raise exception 'Lote grande demais.';
     end if;
+    insert into public.trajetos_frota (empresa_id, agv, em, ponto)
+    select p_empresa, left(x.agv, 12), least(coalesce(x.em, now()), now()), left(x.ponto, 40)
+      from jsonb_to_recordset(coalesce(p_lote -> 'trajetos', '[]')) as x(agv text, em timestamptz, ponto text)
+     where x.agv is not null and coalesce(x.ponto, '') <> '';
+    -- de vez em quando, o que passou de 30 dias sai
+    if random() < 0.01 then delete from public.trajetos_frota where empresa_id = p_empresa and em < now() - interval '30 days'; end if;
     insert into public.estados_frota (empresa_id, agv, em, estado, ponto, missao)
     select p_empresa, left(x.agv, 12), least(coalesce(x.em, now()), now()), x.estado, left(coalesce(x.ponto, ''), 40), left(coalesce(x.missao, ''), 16)
       from jsonb_to_recordset(coalesce(p_lote -> 'estados', '[]')) as x(agv text, em timestamptz, estado text, ponto text, missao text)
@@ -1916,7 +1941,32 @@ create policy "modelos3d: apagar" on storage.objects for delete to authenticated
     using (bucket_id = 'modelos3d' and public.pode(public.empresa_do_arquivo(name), 'administrar'));
 
 -- ============================================================
--- 0.18: PACOTES DO ECITON (Base, Pro, Fábrica) E A MIRA
+-- 0.37: O DESENHO DO DXF FORA DA PLANTA (no Storage)
+-- ============================================================
+-- A geometria do DXF (linhas, blocos, textos, arcos) é grande (MB) e não muda
+-- quando se mexe na planta. Ela fica no bucket privado "desenhos", pelo
+-- resumo do conteúdo (o mesmo desenho, um arquivo só):
+--   desenhos/<empresa_id>/<20 letras hex>.json(.gz)
+-- A planta guarda só a referência (desenho.geo) e o que se ajusta (camadas,
+-- posição, escala, o que foi conferido). Cada publicação fica leve.
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values ('desenhos', 'desenhos', false, 52428800, array['application/json', 'application/gzip', 'application/octet-stream'])
+on conflict (id) do update set public = false, file_size_limit = excluded.file_size_limit, allowed_mime_types = excluded.allowed_mime_types;
+drop policy if exists "desenhos: ver" on storage.objects;
+create policy "desenhos: ver" on storage.objects for select to authenticated
+    using (bucket_id = 'desenhos' and public.pode(public.empresa_do_arquivo(name), 'ver'));
+drop policy if exists "desenhos: enviar" on storage.objects;
+create policy "desenhos: enviar" on storage.objects for insert to authenticated
+    with check (bucket_id = 'desenhos' and name ~ '^[0-9a-f-]{36}/[0-9a-f]{20}\.json(\.gz)?$'
+                and public.pode(public.empresa_do_arquivo(name), 'administrar'));
+drop policy if exists "desenhos: trocar" on storage.objects;
+create policy "desenhos: trocar" on storage.objects for update to authenticated
+    using (bucket_id = 'desenhos' and public.pode(public.empresa_do_arquivo(name), 'administrar'))
+    with check (bucket_id = 'desenhos' and name ~ '^[0-9a-f-]{36}/[0-9a-f]{20}\.json(\.gz)?$'
+                and public.pode(public.empresa_do_arquivo(name), 'administrar'));
+
+-- ============================================================
+-- 0.18: PACOTES DO ECITON (0.36: Silver, Gold, Platinum) E A MIRA
 -- ============================================================
 -- Cada empresa tem um pacote. O pacote diz as funções e os limites;
 -- o preço fica aqui também (vazio = a definir). Hoje o banco trava só a
@@ -1938,28 +1988,49 @@ alter table public.planos enable row level security;
 drop policy if exists "planos: todos leem" on public.planos;
 create policy "planos: todos leem" on public.planos for select to authenticated using (true);
 
+-- 0.36: o catálogo é Silver, Gold e Platinum (o mesmo da Tabela da E4M, dos
+-- estudos, das propostas, da licença e do site de vendas). Silver sem a Mira;
+-- Gold com a Mira (Mira Pro à parte); Platinum com a Mira Pro.
+-- preco_publico: o site de vendas só mostra o preço quando a E4M libera.
+alter table public.planos add column if not exists preco_publico boolean not null default false;
+
 insert into public.planos (id, nome, ordem, funcoes, limites, descricao) values
- ('base', 'Eciton Base', 1,
+ ('silver', 'Eciton Silver', 1,
   '{"despacho":"sim","fila_turnos_trafego":"sim","mapa_3d":"sim","manutencao":"sim","historico":"sim","simulacao":"sim",
     "programacao":"nao","indicadores":"sim","relatorio_pdf":"nao","alertas_email":"nao","importar_dxf_glb":"nao",
-    "despacho_servidor":"nao","api_mes":"nao","mira":"sim","mira_pro":"adicional"}'::jsonb,
+    "despacho_servidor":"nao","api_mes":"nao","mira":"nao","mira_pro":"nao"}'::jsonb,
   '{"agvs":5,"usuarios":10,"historico_dias":30,"mira_usuario_dia":30,"mira_empresa_mes":1500,"mira_pro_usuario_dia":15,"mira_pro_empresa_mes":300}'::jsonb,
-  'Para o piloto e frotas pequenas: despacho pelos postos, fila, turnos, tráfego, planta 2D e 3D, manutenção e a Mira.'),
- ('pro', 'Eciton Pro', 2,
+  'Para o piloto e frotas pequenas: despacho pelos postos, fila, turnos, tráfego, planta 2D e 3D, manutenção e indicadores. Sem a Mira.'),
+ ('gold', 'Eciton Gold', 2,
   '{"despacho":"sim","fila_turnos_trafego":"sim","mapa_3d":"sim","manutencao":"sim","historico":"sim","simulacao":"sim",
     "programacao":"sim","indicadores":"sim","relatorio_pdf":"sim","alertas_email":"sim","importar_dxf_glb":"sim",
     "despacho_servidor":"nao","api_mes":"nao","mira":"sim","mira_pro":"adicional"}'::jsonb,
   '{"agvs":20,"usuarios":40,"historico_dias":180,"mira_usuario_dia":60,"mira_empresa_mes":4000,"mira_pro_usuario_dia":25,"mira_pro_empresa_mes":1000}'::jsonb,
-  'Para a operação no dia a dia: tudo do Base, mais pedidos programados, relatório em PDF, alertas por e-mail e DXF/GLB.'),
- ('fabrica', 'Eciton Fábrica', 3,
+  'Para a operação no dia a dia: tudo do Silver, mais pedidos programados, relatório em PDF, alertas por e-mail, a planta do DXF e a Mira.'),
+ ('platinum', 'Eciton Platinum', 3,
   '{"despacho":"sim","fila_turnos_trafego":"sim","mapa_3d":"sim","manutencao":"sim","historico":"sim","simulacao":"sim",
     "programacao":"sim","indicadores":"sim","relatorio_pdf":"sim","alertas_email":"sim","importar_dxf_glb":"sim",
     "despacho_servidor":"sim","api_mes":"sim","mira":"sim","mira_pro":"sim"}'::jsonb,
   '{"agvs":200,"usuarios":300,"historico_dias":730,"mira_usuario_dia":100,"mira_empresa_mes":12000,"mira_pro_usuario_dia":40,"mira_pro_empresa_mes":4000}'::jsonb,
-  'Para frotas grandes e integração: tudo do Pro, mais o despachante 24 h no servidor, a integração com o MES/ERP e a Mira Pro incluída.')
+  'Para frotas grandes e integração: tudo do Gold, mais o despachante 24 h no servidor, a integração com o MES/ERP e a Mira Pro.')
 on conflict (id) do nothing;
 
-alter table public.empresas add column if not exists plano text not null default 'base' references public.planos (id);
+alter table public.empresas add column if not exists plano text not null default 'gold' references public.planos (id);
+alter table public.empresas alter column plano set default 'gold';
+
+-- 0.36: quem estava nos pacotes antigos passa para o novo (Base e Pro → Gold, que
+-- mantém a Mira; Fábrica → Platinum) e os antigos saem do catálogo
+do $$
+declare v_mapa jsonb := '{"base":"gold","pro":"gold","fabrica":"platinum"}';
+begin
+    if exists (select 1 from public.planos where id in ('base', 'pro', 'fabrica')) then
+        update public.empresas set plano = v_mapa ->> plano where plano in ('base', 'pro', 'fabrica');
+        if to_regclass('public.lic_contratos') is not null then
+            execute 'update public.lic_contratos set plano = ($1 ->> plano) where plano in (''base'', ''pro'', ''fabrica'')' using v_mapa;
+        end if;
+        delete from public.planos where id in ('base', 'pro', 'fabrica');
+    end if;
+end $$;
 alter table public.empresas add column if not exists adicionais jsonb not null default '{}'::jsonb;   -- {"mira_pro": true}
 
 -- A função vale para esta empresa? (pacote, mais o adicional contratado)
@@ -2045,9 +2116,13 @@ begin
     end if;
     if v_empresa is null or not public.pode(v_empresa, 'ver') then return jsonb_build_object('ok', false, 'status', 403, 'erro', 'Sem empresa no Eciton.'); end if;
     if v_papel = 'posto' then return jsonb_build_object('ok', false, 'status', 403, 'erro', 'A Mira não fica no tablet do posto.'); end if;
+    -- 0.35: licença vencida (modo restrito): a Mira volta quando a licença for renovada
+    if not public.licenca_permite(v_empresa) then
+        return jsonb_build_object('ok', false, 'status', 403, 'erro', 'A licença do Eciton está vencida: a Mira volta quando a licença for renovada.');
+    end if;
     if not public.tem_funcao(v_empresa, case when p_modo = 'pro' then 'mira_pro' else 'mira' end) then
         return jsonb_build_object('ok', false, 'status', 403, 'erro',
-            case when p_modo = 'pro' then 'A Mira Pro não está contratada para a sua empresa. Fale com a E4M.' else 'A Mira não está no pacote da sua empresa.' end);
+            case when p_modo = 'pro' then 'A Mira Pro não está contratada para a sua empresa. Fale com a E4M.' else 'A Mira não está no plano da sua empresa (o Silver não tem a Mira). Fale com a E4M.' end);
     end if;
     select pl.limites into v_lim from public.empresas e join public.planos pl on pl.id = e.plano where e.id = v_empresa;
     v_lim_dia := coalesce((v_lim ->> (v_sufixo || 'usuario_dia'))::integer, 0);
@@ -2289,7 +2364,8 @@ declare
 begin
     if not public.pode(p_empresa, 'operar') then raise exception 'Só operador e administrador programam pedidos.'; end if;
     if not exists (select 1 from public.postos, jsonb_array_elements(botoes) b
-                    where empresa_id = p_empresa and id = p_posto and b ->> 'missao' = p_missao) then
+                    where empresa_id = p_empresa and id = p_posto and b ->> 'missao' = p_missao)
+       and not (p_missao = 'TROCA' and exists (select 1 from public.postos where empresa_id = p_empresa and id = p_posto and tipo = 'troca')) then
         raise exception 'A missão % não é um botão do posto %.', p_missao, p_posto;
     end if;
     select coalesce(array_agg(h order by h), '{}') into v_horarios
@@ -2481,482 +2557,8 @@ end $$;
 revoke all on function public.salvar_camadas_dia(uuid, date, jsonb) from public, anon;
 grant execute on function public.salvar_camadas_dia(uuid, date, jsonb) to authenticated;
 
--- ============================================================
--- 0.22: ESTUDOS DE FROTA PARA PROSPECTS (só o fornecedor)
--- ============================================================
--- Um prospect é um cliente em negociação: ainda não é empresa no Eciton.
--- O estudo dele (pesquisa, planta, fluxos, cenários, resultado) fica aqui.
--- O cliente entra só por links com prazo (questionário, diário de viagens,
--- relatório), conferidos por estas funções; nada é aberto para anon direto.
--- Fechou a venda: converter_prospect cria a empresa com a planta e as missões.
-create table if not exists public.prospects (
-    id             uuid primary key default gen_random_uuid(),
-    nome           text not null check (length(btrim(nome)) between 2 and 80),
-    setor          text not null default '' check (length(setor) <= 60),
-    cidade         text not null default '' check (length(cidade) <= 60),
-    contato        jsonb not null default '{}'::jsonb check (jsonb_typeof(contato) = 'object' and length(contato::text) <= 2000),
-    etapa          text not null default 'pesquisa' check (etapa in ('pesquisa', 'estudo', 'proposta', 'fechado', 'perdido')),
-    notas          text not null default '' check (length(notas) <= 4000),
-    respostas      jsonb not null default '{}'::jsonb check (jsonb_typeof(respostas) = 'object' and length(respostas::text) <= 2500000),
-    planta         jsonb check (planta is null or (jsonb_typeof(planta) = 'object' and length(planta::text) <= 3000000)),
-    estudo         jsonb not null default '{}'::jsonb check (jsonb_typeof(estudo) = 'object' and length(estudo::text) <= 600000),
-    resultado      jsonb check (resultado is null or (jsonb_typeof(resultado) = 'object' and length(resultado::text) <= 1500000)),
-    rev            integer not null default 1,
-    empresa_id     uuid references public.empresas (id) on delete set null,
-    criado_por     uuid references auth.users (id) on delete set null,
-    criado_em      timestamptz not null default now(),
-    atualizado_em  timestamptz not null default now(),
-    respondido_em  timestamptz
-);
-create index if not exists prospects_atualizado on public.prospects (atualizado_em desc);
-
-create table if not exists public.prospect_links (
-    codigo      text primary key check (codigo ~ '^[A-Za-z0-9]{20,64}$'),
-    prospect_id uuid not null references public.prospects (id) on delete cascade,
-    tipo        text not null check (tipo in ('pesquisa', 'diario', 'relatorio')),
-    criado_em   timestamptz not null default now(),
-    expira_em   timestamptz not null,
-    cancelado   boolean not null default false,
-    usos        integer not null default 0,
-    ultimo_uso  timestamptz
-);
-create index if not exists prospect_links_prospect on public.prospect_links (prospect_id);
-
-create table if not exists public.prospect_viagens (
-    id          bigserial primary key,
-    prospect_id uuid not null references public.prospects (id) on delete cascade,
-    de          text not null check (length(de) between 1 and 40),
-    para        text not null check (length(para) between 1 and 40),
-    saiu_em     timestamptz not null,
-    chegou_em   timestamptz not null check (chegou_em >= saiu_em and chegou_em - saiu_em < interval '4 hours'),
-    carga       text not null default '' check (length(carga) <= 60),
-    quem        text not null default '' check (length(quem) <= 40),
-    criado_em   timestamptz not null default now()
-);
-create index if not exists prospect_viagens_prospect on public.prospect_viagens (prospect_id, saiu_em);
-
--- a tabela de preços (exemplo até a E4M ter a dela): uma linha só
-create table if not exists public.tabela_precos (
-    id            integer primary key default 1 check (id = 1),
-    dados         jsonb not null default '{}'::jsonb check (jsonb_typeof(dados) = 'object' and length(dados::text) <= 50000),
-    atualizado_em timestamptz not null default now(),
-    atualizado_por uuid references auth.users (id) on delete set null
-);
-
-alter table public.prospects enable row level security;
-alter table public.prospect_links enable row level security;
-alter table public.prospect_viagens enable row level security;
-alter table public.tabela_precos enable row level security;
-drop policy if exists fornecedor on public.prospects;
-create policy fornecedor on public.prospects for select to authenticated using (public.e_fornecedor());
-drop policy if exists fornecedor on public.prospect_links;
-create policy fornecedor on public.prospect_links for select to authenticated using (public.e_fornecedor());
-drop policy if exists fornecedor on public.prospect_viagens;
-create policy fornecedor on public.prospect_viagens for select to authenticated using (public.e_fornecedor());
-drop policy if exists fornecedor on public.tabela_precos;
-create policy fornecedor on public.tabela_precos for select to authenticated using (public.e_fornecedor());
-revoke all on public.prospects, public.prospect_links, public.prospect_viagens, public.tabela_precos from anon;
-revoke insert, update, delete on public.prospects, public.prospect_links, public.prospect_viagens, public.tabela_precos from authenticated;
-grant select on public.prospects, public.prospect_links, public.prospect_viagens, public.tabela_precos to authenticated;
-
--- cria (p_id nulo) ou atualiza os campos mandados; p_rev evita gravar por cima de outra aba
-create or replace function public.salvar_prospect(p_id uuid, p_campos jsonb, p_rev integer default null) returns jsonb
-language plpgsql security definer set search_path = public, pg_temp as $$
-declare
-    v public.prospects%rowtype;
-    k text;
-begin
-    if not public.e_fornecedor() then raise exception 'Só o fornecedor faz estudos de prospects.'; end if;
-    if jsonb_typeof(p_campos) is distinct from 'object' then raise exception 'Dados inválidos.'; end if;
-    for k in select jsonb_object_keys(p_campos) loop
-        if k not in ('nome', 'setor', 'cidade', 'contato', 'etapa', 'notas', 'respostas', 'planta', 'estudo', 'resultado') then
-            raise exception 'Campo desconhecido: %', k;
-        end if;
-    end loop;
-    if p_id is null then
-        insert into public.prospects (nome, setor, cidade, contato, etapa, notas, respostas, planta, estudo, resultado, criado_por)
-        values (btrim(coalesce(p_campos ->> 'nome', '')), coalesce(p_campos ->> 'setor', ''), coalesce(p_campos ->> 'cidade', ''),
-                coalesce(p_campos -> 'contato', '{}'), coalesce(p_campos ->> 'etapa', 'pesquisa'), coalesce(p_campos ->> 'notas', ''),
-                coalesce(p_campos -> 'respostas', '{}'), p_campos -> 'planta', coalesce(p_campos -> 'estudo', '{}'), p_campos -> 'resultado', auth.uid())
-        returning * into v;
-    else
-        select * into v from public.prospects where id = p_id for update;
-        if v.id is null then raise exception 'Prospect não encontrado.'; end if;
-        if p_rev is not null and p_rev <> v.rev then
-            raise exception 'O estudo foi alterado em outra aba (versão %). Recarregue.', v.rev using hint = 'conflito';
-        end if;
-        update public.prospects set
-            nome = case when p_campos ? 'nome' then btrim(p_campos ->> 'nome') else nome end,
-            setor = case when p_campos ? 'setor' then coalesce(p_campos ->> 'setor', '') else setor end,
-            cidade = case when p_campos ? 'cidade' then coalesce(p_campos ->> 'cidade', '') else cidade end,
-            contato = case when p_campos ? 'contato' then coalesce(p_campos -> 'contato', '{}') else contato end,
-            etapa = case when p_campos ? 'etapa' then p_campos ->> 'etapa' else etapa end,
-            notas = case when p_campos ? 'notas' then coalesce(p_campos ->> 'notas', '') else notas end,
-            respostas = case when p_campos ? 'respostas' then coalesce(p_campos -> 'respostas', '{}') else respostas end,
-            planta = case when p_campos ? 'planta' then nullif(p_campos -> 'planta', 'null'::jsonb) else planta end,
-            estudo = case when p_campos ? 'estudo' then coalesce(p_campos -> 'estudo', '{}') else estudo end,
-            resultado = case when p_campos ? 'resultado' then nullif(p_campos -> 'resultado', 'null'::jsonb) else resultado end,
-            rev = rev + 1, atualizado_em = now()
-        where id = p_id returning * into v;
-    end if;
-    return jsonb_build_object('id', v.id, 'rev', v.rev, 'atualizado_em', v.atualizado_em);
-exception
-    when check_violation then raise exception 'Dados do prospect inválidos (nome de 2 a 80 letras, tamanho dos dados).';
-end $$;
-
-create or replace function public.apagar_prospect(p_id uuid) returns void
-language plpgsql security definer set search_path = public, pg_temp as $$
-begin
-    if not public.e_fornecedor() then raise exception 'Só o fornecedor apaga prospects.'; end if;
-    delete from public.prospects where id = p_id;
-end $$;
-
-create or replace function public.criar_link_prospect(p_id uuid, p_tipo text, p_dias integer) returns jsonb
-language plpgsql security definer set search_path = public, extensions, pg_temp as $$
-declare
-    v public.prospect_links%rowtype;
-begin
-    if not public.e_fornecedor() then raise exception 'Só o fornecedor cria links de estudo.'; end if;
-    if not exists (select 1 from public.prospects where id = p_id) then raise exception 'Prospect não encontrado.'; end if;
-    if p_tipo not in ('pesquisa', 'diario', 'relatorio') then raise exception 'Tipo de link inválido.'; end if;
-    if coalesce(p_dias, 0) not between 1 and 90 then raise exception 'O link vale de 1 a 90 dias.'; end if;
-    insert into public.prospect_links (codigo, prospect_id, tipo, expira_em)
-    values (replace(gen_random_uuid()::text, '-', '') || substr(replace(gen_random_uuid()::text, '-', ''), 1, 8), p_id, p_tipo, now() + make_interval(days => p_dias))
-    returning * into v;
-    return to_jsonb(v);
-end $$;
-
-create or replace function public.cancelar_link_prospect(p_codigo text) returns void
-language plpgsql security definer set search_path = public, pg_temp as $$
-begin
-    if not public.e_fornecedor() then raise exception 'Só o fornecedor cancela links de estudo.'; end if;
-    update public.prospect_links set cancelado = true where codigo = p_codigo;
-end $$;
-
--- confere o link (por dentro das funções públicas)
-create or replace function public.link_prospect_valido(p_codigo text, p_tipo text) returns uuid
-language plpgsql security definer set search_path = public, pg_temp as $$
-declare
-    v public.prospect_links%rowtype;
-begin
-    if coalesce(p_codigo, '') !~ '^[A-Za-z0-9]{20,64}$' then raise exception 'Link inválido.'; end if;
-    select * into v from public.prospect_links where codigo = p_codigo;
-    if v.codigo is null or v.tipo <> p_tipo then raise exception 'Link inválido.'; end if;
-    if v.cancelado then raise exception 'Este link foi cancelado. Peça um novo à E4M.'; end if;
-    if v.expira_em < now() then raise exception 'Este link venceu. Peça um novo à E4M.'; end if;
-    update public.prospect_links set usos = usos + 1, ultimo_uso = now() where codigo = p_codigo;
-    return v.prospect_id;
-end $$;
-
--- o cliente abre o questionário: o nome da empresa e o que já respondeu
-create or replace function public.ler_pesquisa_prospect(p_codigo text) returns jsonb
-language plpgsql security definer set search_path = public, pg_temp as $$
-declare
-    v_id uuid := public.link_prospect_valido(p_codigo, 'pesquisa');
-    v public.prospects%rowtype;
-begin
-    select * into v from public.prospects where id = v_id;
-    return jsonb_build_object('nome', v.nome, 'setor', v.setor, 'respostas', v.respostas, 'respondido_em', v.respondido_em,
-        'expira_em', (select expira_em from public.prospect_links where codigo = p_codigo));
-end $$;
-
--- o cliente grava (rascunho ou final); só a parte "cliente" das respostas
-create or replace function public.salvar_pesquisa_prospect(p_codigo text, p_respostas jsonb, p_final boolean default false) returns jsonb
-language plpgsql security definer set search_path = public, pg_temp as $$
-declare
-    v_id uuid := public.link_prospect_valido(p_codigo, 'pesquisa');
-begin
-    if jsonb_typeof(p_respostas) is distinct from 'object' then raise exception 'Respostas inválidas.'; end if;
-    if length(p_respostas::text) > 2400000 then raise exception 'Respostas grandes demais (o desenho da planta passa do limite: use um DXF mais simples ou uma imagem).'; end if;
-    update public.prospects
-       set respostas = p_respostas, rev = rev + 1, atualizado_em = now(),
-           respondido_em = case when p_final then now() else respondido_em end
-     where id = v_id;
-    return jsonb_build_object('ok', true, 'em', now());
-end $$;
-
--- diário de viagens: os pontos do questionário e o registro de cada viagem
-create or replace function public.ler_diario_prospect(p_codigo text) returns jsonb
-language plpgsql security definer set search_path = public, pg_temp as $$
-declare
-    v_id uuid := public.link_prospect_valido(p_codigo, 'diario');
-    v public.prospects%rowtype;
-begin
-    select * into v from public.prospects where id = v_id;
-    -- só o nome e o id de cada ponto (o desenho da planta fica de fora)
-    return jsonb_build_object('nome', v.nome, 'pontos', coalesce((
-            select jsonb_agg(jsonb_build_object('id', p ->> 'id', 'nome', p ->> 'nome', 'tipo', coalesce(p ->> 'tipo', 'ambos')))
-              from jsonb_array_elements(case
-                   when jsonb_typeof(v.respostas -> 'pontos') = 'array' then v.respostas -> 'pontos'
-                   when jsonb_typeof(v.respostas -> 'pontos' -> 'lista') = 'array' then v.respostas -> 'pontos' -> 'lista'
-                   else '[]'::jsonb end) p
-             where coalesce(p ->> 'id', '') <> ''), '[]'::jsonb),
-        'hoje', (select count(*) from public.prospect_viagens where prospect_id = v_id and saiu_em::date = current_date));
-end $$;
-
-create or replace function public.registrar_viagem_prospect(p_codigo text, p_de text, p_para text, p_saiu timestamptz, p_chegou timestamptz, p_carga text, p_quem text) returns jsonb
-language plpgsql security definer set search_path = public, pg_temp as $$
-declare
-    v_id uuid := public.link_prospect_valido(p_codigo, 'diario');
-begin
-    if (select count(*) from public.prospect_viagens where prospect_id = v_id) >= 20000 then raise exception 'O diário já tem viagens demais.'; end if;
-    if p_saiu < now() - interval '3 days' or p_chegou > now() + interval '10 minutes' then raise exception 'Horário fora do diário.'; end if;
-    insert into public.prospect_viagens (prospect_id, de, para, saiu_em, chegou_em, carga, quem)
-    values (v_id, left(btrim(p_de), 40), left(btrim(p_para), 40), p_saiu, p_chegou, left(coalesce(p_carga, ''), 60), left(coalesce(p_quem, ''), 40));
-    return jsonb_build_object('ok', true);
-exception
-    when check_violation then raise exception 'Viagem inválida (de, para e horários).';
-end $$;
-
--- o relatório pelo link: só o que vai no relatório
-create or replace function public.ler_relatorio_prospect(p_codigo text) returns jsonb
-language plpgsql security definer set search_path = public, pg_temp as $$
-declare
-    v_id uuid := public.link_prospect_valido(p_codigo, 'relatorio');
-    v public.prospects%rowtype;
-begin
-    select * into v from public.prospects where id = v_id;
-    if v.resultado is null then raise exception 'O relatório ainda não está pronto.'; end if;
-    -- o cliente não vê o que é só da E4M: o equilíbrio de preço, a comparação dos planos, a tabela inteira
-    return jsonb_build_object('nome', v.nome, 'setor', v.setor, 'cidade', v.cidade, 'resultado',
-        ((v.resultado - 'planos') #- '{financeiro,equilibrio}')
-        || jsonb_build_object('precos', jsonb_build_object('atta', v.resultado->'precos'->'atta', 'implantacaoPct', v.resultado->'precos'->'implantacaoPct',
-            'manutencaoPct', v.resultado->'precos'->'manutencaoPct', 'locacaoPctMes', v.resultado->'precos'->'locacaoPctMes', 'locacaoMeses', v.resultado->'precos'->'locacaoMeses')));
-end $$;
-
-create or replace function public.salvar_tabela_precos(p_dados jsonb) returns void
-language plpgsql security definer set search_path = public, pg_temp as $$
-begin
-    if not public.e_fornecedor() then raise exception 'Só o fornecedor muda a tabela de preços.'; end if;
-    if jsonb_typeof(p_dados) is distinct from 'object' then raise exception 'Tabela inválida.'; end if;
-    insert into public.tabela_precos (id, dados, atualizado_em, atualizado_por) values (1, p_dados, now(), auth.uid())
-    on conflict (id) do update set dados = excluded.dados, atualizado_em = now(), atualizado_por = auth.uid();
-end $$;
-
--- fechou a venda: a empresa nasce com a planta e as missões do estudo
-create or replace function public.converter_prospect(p_id uuid, p_codigo text, p_email_admin text) returns uuid
-language plpgsql security definer set search_path = public, pg_temp as $$
-declare
-    v public.prospects%rowtype;
-    v_empresa uuid;
-    v_planta jsonb;
-    m jsonb;
-begin
-    if not public.e_fornecedor() then raise exception 'Só o fornecedor converte prospects.'; end if;
-    select * into v from public.prospects where id = p_id for update;
-    if v.id is null then raise exception 'Prospect não encontrado.'; end if;
-    if v.empresa_id is not null then raise exception 'Este prospect já virou empresa.'; end if;
-    v_empresa := public.criar_empresa(v.nome, p_codigo, p_email_admin);
-    if v.planta is not null then
-        v_planta := jsonb_set(v.planta, '{revisao}', '1'::jsonb);
-        insert into public.plantas (empresa_id, rascunho, publicada, revisao) values (v_empresa, v_planta, v_planta, 1);
-        insert into public.plantas_revisoes (empresa_id, revisao, planta, publicada_por) values (v_empresa, 1, v_planta, auth.uid());
-    end if;
-    for m in select * from jsonb_array_elements(coalesce(v.estudo -> 'missoes', '[]'::jsonb)) loop
-        if coalesce(m ->> 'id', '') ~ '^[A-Za-z0-9_-]{1,16}$' then
-            insert into public.missoes (empresa_id, id, nome, etapas) values (v_empresa, m ->> 'id', left(coalesce(m ->> 'nome', ''), 80), coalesce(m -> 'etapas', '[]'::jsonb))
-            on conflict do nothing;
-        end if;
-    end loop;
-    for m in select * from jsonb_array_elements(coalesce(v.estudo -> 'postos', '[]'::jsonb)) loop
-        if coalesce(m ->> 'id', '') ~ '^[A-Za-z0-9_-]{1,16}$' and length(btrim(coalesce(m ->> 'nome', ''))) between 1 and 60 then
-            insert into public.postos (empresa_id, id, nome, ponto, botoes) values (v_empresa, m ->> 'id', btrim(m ->> 'nome'), coalesce(m ->> 'ponto', ''),
-                case when jsonb_typeof(m -> 'botoes') = 'array' and jsonb_array_length(m -> 'botoes') <= 6 then m -> 'botoes' else '[]'::jsonb end)
-            on conflict do nothing;
-        end if;
-    end loop;
-    update public.prospects set empresa_id = v_empresa, etapa = 'fechado', rev = rev + 1, atualizado_em = now() where id = p_id;
-    return v_empresa;
-end $$;
-
-revoke all on function public.salvar_prospect(uuid, jsonb, integer), public.apagar_prospect(uuid), public.criar_link_prospect(uuid, text, integer),
-    public.cancelar_link_prospect(text), public.link_prospect_valido(text, text), public.ler_pesquisa_prospect(text),
-    public.salvar_pesquisa_prospect(text, jsonb, boolean), public.ler_diario_prospect(text),
-    public.registrar_viagem_prospect(text, text, text, timestamptz, timestamptz, text, text), public.ler_relatorio_prospect(text),
-    public.salvar_tabela_precos(jsonb), public.converter_prospect(uuid, text, text) from public, anon;
-grant execute on function public.salvar_prospect(uuid, jsonb, integer), public.apagar_prospect(uuid), public.criar_link_prospect(uuid, text, integer),
-    public.cancelar_link_prospect(text), public.salvar_tabela_precos(jsonb), public.converter_prospect(uuid, text, text) to authenticated;
--- as do link: quem abre o link não tem conta
-grant execute on function public.ler_pesquisa_prospect(text), public.salvar_pesquisa_prospect(text, jsonb, boolean), public.ler_diario_prospect(text),
-    public.registrar_viagem_prospect(text, text, text, timestamptz, timestamptz, text, text), public.ler_relatorio_prospect(text) to anon, authenticated;
-
--- ============================================================
--- 0.23: PROPOSTA COMERCIAL
--- A proposta é uma foto: o que foi emitido não muda quando a tabela
--- muda. Mudou? Nova revisão do mesmo número (P-2026-001 rev. B);
--- a anterior fica "substituída". O cliente abre pelo link (tipo
--- proposta, de uma revisão) e pode aceitar: nome, cargo, e-mail, data.
--- ============================================================
-create table if not exists public.propostas_numeracao (
-    ano     integer primary key,
-    ultimo  integer not null default 0
-);
-create table if not exists public.propostas (
-    id           uuid primary key default gen_random_uuid(),
-    prospect_id  uuid not null references public.prospects (id) on delete cascade,
-    numero       text not null check (numero ~ '^P-[0-9]{4}-[0-9]{3,5}$'),
-    revisao      integer not null default 1 check (revisao between 1 and 26),
-    dados        jsonb not null check (jsonb_typeof(dados) = 'object' and length(dados::text) <= 400000),
-    status       text not null default 'emitida' check (status in ('emitida', 'aceita', 'substituida', 'cancelada')),
-    valida_ate   date not null,
-    emitida_em   timestamptz not null default now(),
-    emitida_por  uuid references auth.users (id) on delete set null,
-    aceite       jsonb check (aceite is null or (jsonb_typeof(aceite) = 'object' and length(aceite::text) <= 2000)),
-    aceita_em    timestamptz,
-    unique (numero, revisao)
-);
-create index if not exists propostas_prospect on public.propostas (prospect_id, emitida_em desc);
-alter table public.propostas enable row level security;
-alter table public.propostas_numeracao enable row level security;
-drop policy if exists fornecedor on public.propostas;
-create policy fornecedor on public.propostas for select to authenticated using (public.e_fornecedor());
-revoke all on public.propostas, public.propostas_numeracao from anon;
-revoke insert, update, delete on public.propostas, public.propostas_numeracao from authenticated;
-grant select on public.propostas to authenticated;
-
--- o link do cliente aponta para uma revisão da proposta
-alter table public.prospect_links add column if not exists proposta_id uuid references public.propostas (id) on delete cascade;
-do $$
-declare c text;
-begin
-    for c in select conname from pg_constraint where conrelid = 'public.prospect_links'::regclass and contype = 'c' and pg_get_constraintdef(oid) like '%tipo%' loop
-        execute format('alter table public.prospect_links drop constraint %I', c);
-    end loop;
-    alter table public.prospect_links add constraint prospect_links_tipo_check check (tipo in ('pesquisa', 'diario', 'relatorio', 'proposta'));
-end $$;
-
--- emite a proposta (p_numero vazio = número novo; com número = nova revisão dele)
-create or replace function public.emitir_proposta(p_prospect uuid, p_dados jsonb, p_numero text default null) returns jsonb
-language plpgsql security definer set search_path = public, pg_temp as $$
-declare
-    v public.propostas%rowtype;
-    v_ano integer := extract(year from now() at time zone 'America/Sao_Paulo')::integer;
-    v_seq integer;
-    v_rev integer := 1;
-    v_numero text := nullif(btrim(coalesce(p_numero, '')), '');
-    v_dias integer := least(180, greatest(1, coalesce((p_dados ->> 'validadeDias')::integer, 30)));
-begin
-    if not public.e_fornecedor() then raise exception 'Só a E4M emite propostas.'; end if;
-    if not exists (select 1 from public.prospects where id = p_prospect) then raise exception 'Prospect não encontrado.'; end if;
-    if jsonb_typeof(p_dados) is distinct from 'object' then raise exception 'Proposta inválida.'; end if;
-    if v_numero is null then
-        insert into public.propostas_numeracao (ano, ultimo) values (v_ano, 1)
-        on conflict (ano) do update set ultimo = public.propostas_numeracao.ultimo + 1
-        returning ultimo into v_seq;
-        v_numero := 'P-' || v_ano || '-' || lpad(v_seq::text, 3, '0');
-    else
-        if not exists (select 1 from public.propostas where numero = v_numero and prospect_id = p_prospect) then raise exception 'Essa proposta não é deste prospect.'; end if;
-        if exists (select 1 from public.propostas where numero = v_numero and status = 'aceita') then raise exception 'Essa proposta já foi aceita: emita uma proposta nova.'; end if;
-        select coalesce(max(revisao), 0) + 1 into v_rev from public.propostas where numero = v_numero;
-        if v_rev > 26 then raise exception 'Revisões demais nesta proposta.'; end if;
-        update public.propostas set status = 'substituida' where numero = v_numero and status = 'emitida';
-    end if;
-    insert into public.propostas (prospect_id, numero, revisao, dados, valida_ate, emitida_por)
-    values (p_prospect, v_numero, v_rev,
-            p_dados || jsonb_build_object('numero', v_numero, 'revisao', v_rev, 'emitidaEm', now(), 'validaAte', (now() at time zone 'America/Sao_Paulo')::date + v_dias),
-            (now() at time zone 'America/Sao_Paulo')::date + v_dias, auth.uid())
-    returning * into v;
-    update public.prospects set etapa = case when etapa in ('pesquisa', 'estudo') then 'proposta' else etapa end, atualizado_em = now(), rev = rev + 1 where id = p_prospect;
-    return to_jsonb(v);
-exception
-    when check_violation then raise exception 'Proposta inválida (tamanho dos dados).';
-end $$;
-
-create or replace function public.cancelar_proposta(p_id uuid) returns void
-language plpgsql security definer set search_path = public, pg_temp as $$
-begin
-    if not public.e_fornecedor() then raise exception 'Só a E4M cancela propostas.'; end if;
-    if exists (select 1 from public.propostas where id = p_id and status = 'aceita') then raise exception 'A proposta já foi aceita.'; end if;
-    update public.propostas set status = 'cancelada' where id = p_id;
-    update public.prospect_links set cancelado = true where proposta_id = p_id;
-end $$;
-
-create or replace function public.criar_link_proposta(p_proposta uuid, p_dias integer) returns jsonb
-language plpgsql security definer set search_path = public, extensions, pg_temp as $$
-declare
-    v public.prospect_links%rowtype;
-    p public.propostas%rowtype;
-begin
-    if not public.e_fornecedor() then raise exception 'Só o fornecedor cria links de estudo.'; end if;
-    select * into p from public.propostas where id = p_proposta;
-    if p.id is null then raise exception 'Proposta não encontrada.'; end if;
-    if p.status not in ('emitida', 'aceita') then raise exception 'Esta revisão foi substituída ou cancelada.'; end if;
-    if coalesce(p_dias, 0) not between 1 and 90 then raise exception 'O link vale de 1 a 90 dias.'; end if;
-    insert into public.prospect_links (codigo, prospect_id, tipo, expira_em, proposta_id)
-    values (replace(gen_random_uuid()::text, '-', '') || substr(replace(gen_random_uuid()::text, '-', ''), 1, 8), p.prospect_id, 'proposta', now() + make_interval(days => p_dias), p.id)
-    returning * into v;
-    return to_jsonb(v);
-end $$;
-
--- o cliente abre a proposta pelo link
-create or replace function public.ler_proposta_prospect(p_codigo text) returns jsonb
-language plpgsql security definer set search_path = public, pg_temp as $$
-declare
-    v_id uuid := public.link_prospect_valido(p_codigo, 'proposta');
-    p public.propostas%rowtype;
-    v_nova boolean;
-begin
-    select pr.* into p from public.propostas pr join public.prospect_links l on l.proposta_id = pr.id where l.codigo = p_codigo;
-    if p.id is null or p.prospect_id <> v_id then raise exception 'Link inválido.'; end if;
-    if p.status = 'cancelada' then raise exception 'Esta proposta foi cancelada. Fale com a E4M.'; end if;
-    v_nova := exists (select 1 from public.propostas where numero = p.numero and revisao > p.revisao and status <> 'cancelada');
-    return jsonb_build_object('dados', p.dados, 'status', p.status, 'numero', p.numero, 'revisao', p.revisao, 'validaAte', p.valida_ate,
-        'vencida', p.valida_ate < (now() at time zone 'America/Sao_Paulo')::date, 'temRevisaoNova', v_nova,
-        'aceite', case when p.aceite is null then null else jsonb_build_object('nome', p.aceite ->> 'nome', 'cargo', p.aceite ->> 'cargo', 'em', p.aceita_em) end);
-end $$;
-
--- o aviso por e-mail do aceite (opcional: pg_net e a chave do Resend no cofre; sem eles, só registra)
-create or replace function public.avisar_aceite_proposta(p_id uuid) returns void
-language plpgsql security definer set search_path = public, extensions, pg_temp as $$
-declare
-    p public.propostas%rowtype;
-    chave text;
-    v_para text;
-begin
-    select * into p from public.propostas where id = p_id;
-    v_para := nullif(btrim(coalesce((select dados -> 'comercial' ->> 'avisoAceite' from public.tabela_precos where id = 1), '')), '');
-    if v_para is null or v_para !~ '^[^@\s]+@[^@\s]+\.[^@\s]+$' then return; end if;
-    select decrypted_secret into chave from vault.decrypted_secrets where name = 'resend_api_key' limit 1;
-    if chave is null then return; end if;
-    perform net.http_post(
-        url := 'https://api.resend.com/emails',
-        headers := jsonb_build_object('Authorization', 'Bearer ' || chave, 'Content-Type', 'application/json'),
-        body := jsonb_build_object('from', 'Eciton · E4M <onboarding@resend.dev>', 'to', jsonb_build_array(v_para),
-            'subject', 'Proposta aceita: ' || p.numero || ' rev. ' || chr(64 + p.revisao) || ' (' || coalesce(p.dados -> 'cliente' ->> 'nome', '') || ')',
-            'text', 'A proposta ' || p.numero || ' rev. ' || chr(64 + p.revisao) || ' foi aceita pelo link.' || E'\n\n' ||
-                'Nome: ' || coalesce(p.aceite ->> 'nome', '') || E'\nCargo: ' || coalesce(p.aceite ->> 'cargo', '') || E'\nE-mail: ' || coalesce(p.aceite ->> 'email', '') ||
-                E'\n\nVeja em E4M › Estudos de frota › ' || coalesce(p.dados -> 'cliente' ->> 'nome', '') || ' › Proposta.'));
-exception when others then
-    return;   -- o e-mail nunca atrapalha o aceite
-end $$;
-
-create or replace function public.aceitar_proposta(p_codigo text, p_nome text, p_cargo text, p_email text) returns jsonb
-language plpgsql security definer set search_path = public, pg_temp as $$
-declare
-    v_id uuid := public.link_prospect_valido(p_codigo, 'proposta');
-    p public.propostas%rowtype;
-begin
-    select pr.* into p from public.propostas pr join public.prospect_links l on l.proposta_id = pr.id where l.codigo = p_codigo for update of pr;
-    if p.id is null or p.prospect_id <> v_id then raise exception 'Link inválido.'; end if;
-    if p.status = 'aceita' then raise exception 'Esta proposta já foi aceita.'; end if;
-    if p.status <> 'emitida' then raise exception 'Esta revisão não vale mais: peça a revisão nova à E4M.'; end if;
-    if p.valida_ate < (now() at time zone 'America/Sao_Paulo')::date then raise exception 'A validade desta proposta venceu. Peça uma revisão à E4M.'; end if;
-    if length(btrim(coalesce(p_nome, ''))) not between 3 and 80 then raise exception 'Escreva o seu nome completo.'; end if;
-    if length(btrim(coalesce(p_cargo, ''))) not between 2 and 80 then raise exception 'Escreva o seu cargo.'; end if;
-    if coalesce(p_email, '') !~ '^[^@\s]+@[^@\s]+\.[^@\s]+$' or length(p_email) > 120 then raise exception 'E-mail inválido.'; end if;
-    update public.propostas set status = 'aceita', aceita_em = now(),
-        aceite = jsonb_build_object('nome', btrim(p_nome), 'cargo', btrim(p_cargo), 'email', lower(btrim(p_email)), 'revisao', p.revisao, 'numero', p.numero)
-    where id = p.id returning * into p;
-    update public.prospects set atualizado_em = now(), rev = rev + 1 where id = p.prospect_id;
-    perform public.avisar_aceite_proposta(p.id);
-    return jsonb_build_object('status', p.status, 'em', p.aceita_em, 'nome', p.aceite ->> 'nome');
-end $$;
-
-revoke all on function public.emitir_proposta(uuid, jsonb, text), public.cancelar_proposta(uuid), public.criar_link_proposta(uuid, integer),
-    public.ler_proposta_prospect(text), public.avisar_aceite_proposta(uuid), public.aceitar_proposta(text, text, text, text) from public, anon;
-grant execute on function public.emitir_proposta(uuid, jsonb, text), public.cancelar_proposta(uuid), public.criar_link_proposta(uuid, integer) to authenticated;
-grant execute on function public.ler_proposta_prospect(text), public.aceitar_proposta(text, text, text, text) to anon, authenticated;
-
+-- (0.36: os estudos de prospects, a Tabela da E4M e as propostas — 0.22 e
+-- 0.23 — foram para o 06_e4m.sql, que só roda no Supabase da E4M)
 
 -- ============================================================
 -- 0.23: BATERIAS
@@ -3425,7 +3027,7 @@ declare
     v public.integracoes%rowtype;
 begin
     if not public.pode(p_empresa, 'administrar') then raise exception 'Só o administrador cria integrações.'; end if;
-    if not public.tem_funcao(p_empresa, 'api_mes') then raise exception 'A integração com MES/ERP é do pacote Fábrica. Fale com a E4M.'; end if;
+    if not public.tem_funcao(p_empresa, 'api_mes') then raise exception 'A integração com MES/ERP é do plano Platinum. Fale com a E4M.'; end if;
     if (select count(*) from public.integracoes where empresa_id = p_empresa) >= 10 then raise exception 'No máximo 10 integrações.'; end if;
     if nullif(btrim(p_webhook_url), '') is not null and btrim(p_webhook_url) !~ '^https://[^/\s]+' then
         raise exception 'O endereço do aviso precisa começar com https://';
@@ -3498,7 +3100,7 @@ begin
      where i.chave_resumo = encode(sha256(convert_to(v_chave, 'UTF8')), 'hex') and i.ativo and e.ativa;
     if v.id is null then raise exception 'Chave da integração ausente ou inválida.' using errcode = '28000'; end if;
     -- a API do MES é do pacote Fábrica (tabela planos › api_mes)
-    if not public.tem_funcao(v.empresa_id, 'api_mes') then raise exception 'A integração com MES/ERP não está no pacote desta empresa.' using errcode = '28000'; end if;
+    if not public.tem_funcao(v.empresa_id, 'api_mes') then raise exception 'A integração com MES/ERP não está no plano desta empresa (é do Platinum).' using errcode = '28000'; end if;
     if v.janela_em is null or v.janela_em < now() - interval '1 minute' then
         update public.integracoes set janela_em = now(), janela_n = 1, ultimo_uso = now() where id = v.id;
     elsif v.janela_n >= 120 then
@@ -3672,3 +3274,415 @@ grant execute on function public.criar_integracao(uuid, text, text, boolean), pu
 grant execute on function public.mes_criar_pedido(text, text, text, text, text, integer, text, text), public.mes_consultar_pedido(bigint, text, text),
     public.mes_listar_pedidos(text, text, timestamptz, integer, text), public.mes_cancelar_pedido(bigint, text, text, text),
     public.mes_cadastro(text) to anon, authenticated;
+
+
+-- ============================================================
+-- 0.37: CÓPIA DOS DADOS DA EMPRESA (exportar e importar)
+-- ============================================================
+-- O administrador baixa um arquivo com a configuração da empresa (frota,
+-- planta, missões, postos, programação, calendário, sinalização, baterias,
+-- tráfego, aparência, alertas) e, se quiser, o histórico. O mesmo arquivo
+-- volta em outra empresa ou em outro Eciton (da nuvem para o servidor da
+-- fábrica, por exemplo). Senhas (MQTT, integrações, PIN) não vão no arquivo.
+-- A planta volta pelo site (para o rascunho), o resto por importar_empresa.
+create or replace function public.exportar_empresa(p_empresa uuid, p_historico_dias integer default 0) returns jsonb
+language plpgsql stable security definer set search_path = public, pg_temp as $$
+declare
+    r jsonb;
+    v_dias integer := greatest(0, least(coalesce(p_historico_dias, 0), 400));
+    v_desde timestamptz := now() - make_interval(days => greatest(0, least(coalesce(p_historico_dias, 0), 400)));
+    tira constant text[] := array['empresa_id', 'atualizado_por', 'usuarios'];
+begin
+    if not public.pode(p_empresa, 'administrar') then raise exception 'Só o administrador exporta os dados da empresa.'; end if;
+    r := jsonb_build_object(
+        'formato', 'eciton-copia', 'versao', 1, 'gerado_em', now(),
+        'empresa', (select jsonb_build_object('nome', nome, 'codigo', codigo, 'plano', plano) from public.empresas where id = p_empresa),
+        'agvs', coalesce((select jsonb_agg((to_jsonb(a) - tira) order by a.id) from public.agvs a where a.empresa_id = p_empresa), '[]'::jsonb),
+        'planta', (select jsonb_build_object('rascunho', rascunho, 'publicada', publicada, 'revisao', revisao) from public.plantas where empresa_id = p_empresa),
+        'missoes', coalesce((select jsonb_agg((to_jsonb(m) - tira) order by m.id) from public.missoes m where m.empresa_id = p_empresa), '[]'::jsonb),
+        'postos', coalesce((select jsonb_agg((to_jsonb(x) - tira) order by x.id) from public.postos x where x.empresa_id = p_empresa), '[]'::jsonb),
+        'programacoes', coalesce((select jsonb_agg((to_jsonb(x) - tira) order by x.posto, x.missao) from public.programacoes x where x.empresa_id = p_empresa), '[]'::jsonb),
+        'calendario', (select to_jsonb(x) - tira from public.calendarios x where x.empresa_id = p_empresa),
+        'sinalizacao', (select to_jsonb(x) - tira from public.sinalizacao x where x.empresa_id = p_empresa),
+        'bateria', (select (to_jsonb(x) - tira) - 'agora' from public.bateria_config x where x.empresa_id = p_empresa),
+        'trafego', (select to_jsonb(x) - tira from public.trafego_config x where x.empresa_id = p_empresa),
+        'ambiente', (select to_jsonb(x) - tira from public.ambiente_config x where x.empresa_id = p_empresa),
+        'alertas', (select to_jsonb(x) - tira from public.alertas_config x where x.empresa_id = p_empresa)
+    );
+    if v_dias > 0 then
+        r := r || jsonb_build_object('historico', jsonb_build_object('desde', v_desde, 'dias', v_dias,
+            'pedidos', coalesce((select jsonb_agg(to_jsonb(x) - 'empresa_id') from (select * from public.pedidos where empresa_id = p_empresa and criado_em >= v_desde order by criado_em limit 50000) x), '[]'::jsonb),
+            'alarmes', coalesce((select jsonb_agg(to_jsonb(x) - 'empresa_id') from (select * from public.alarmes where empresa_id = p_empresa and inicio >= v_desde order by inicio limit 20000) x), '[]'::jsonb),
+            'acoes', coalesce((select jsonb_agg(to_jsonb(x) - 'empresa_id') from (select * from public.acoes where empresa_id = p_empresa and em >= v_desde order by em limit 50000) x), '[]'::jsonb),
+            'manutencoes', coalesce((select jsonb_agg(to_jsonb(x) - 'empresa_id') from (select * from public.manutencoes where empresa_id = p_empresa and inicio >= v_desde order by inicio limit 10000) x), '[]'::jsonb),
+            'eventos_frota', coalesce((select jsonb_agg(to_jsonb(x) - 'empresa_id') from (select * from public.eventos_frota where empresa_id = p_empresa and em >= v_desde order by em limit 50000) x), '[]'::jsonb)));
+    end if;
+    return r;
+end $$;
+
+-- grava uma linha de cópia numa tabela da empresa (só as colunas que existem;
+-- a chave decide se troca ou cria). Interna: só importar_empresa chama.
+create or replace function public.copia_gravar(p_tabela text, p_empresa uuid, p_linha jsonb, p_chave text[]) returns void
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare v_cols text; v_upd text; v_linha jsonb := (p_linha - 'empresa_id' - 'atualizado_por' - 'atualizado_em' - 'criado_em' - 'usuarios') || jsonb_build_object('empresa_id', p_empresa);
+begin
+    select string_agg(quote_ident(c.column_name), ', ' order by c.ordinal_position),
+           string_agg(format('%1$I = excluded.%1$I', c.column_name), ', ' order by c.ordinal_position) filter (where not c.column_name = any(p_chave))
+      into v_cols, v_upd
+      from information_schema.columns c
+     where c.table_schema = 'public' and c.table_name = p_tabela and v_linha ? c.column_name and c.is_generated = 'NEVER' and c.is_identity = 'NO';
+    if v_cols is null then return; end if;
+    execute format('insert into public.%I (%s) select %s from jsonb_populate_record(null::public.%I, $1) on conflict (%s) do %s',
+        p_tabela, v_cols, v_cols, p_tabela, array_to_string(p_chave, ', '), coalesce('update set ' || v_upd, 'nothing')) using v_linha;
+end $$;
+revoke all on function public.copia_gravar(text, uuid, jsonb, text[]) from public, anon, authenticated;
+
+-- partes: agvs, missoes, postos, programacoes, calendario, sinalizacao, bateria, trafego, ambiente, alertas
+create or replace function public.importar_empresa(p_empresa uuid, p_dados jsonb, p_partes text[]) returns jsonb
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare x jsonb; n jsonb := '{}'::jsonb; k integer;
+begin
+    if not public.pode(p_empresa, 'administrar') then raise exception 'Só o administrador importa dados para a empresa.'; end if;
+    if coalesce(p_dados ->> 'formato', '') <> 'eciton-copia' then raise exception 'Este arquivo não é uma cópia do Eciton.'; end if;
+    if 'agvs' = any(p_partes) then
+        k := 0;
+        for x in select * from jsonb_array_elements(coalesce(p_dados -> 'agvs', '[]'::jsonb)) loop
+            if x ->> 'modelo' is not null and not exists (select 1 from public.modelos where id = x ->> 'modelo') then x := x - 'modelo'; end if;
+            perform public.copia_gravar('agvs', p_empresa, x, array['empresa_id', 'id']); k := k + 1;
+        end loop;
+        n := n || jsonb_build_object('agvs', k);
+    end if;
+    if 'missoes' = any(p_partes) then
+        k := 0;
+        for x in select * from jsonb_array_elements(coalesce(p_dados -> 'missoes', '[]'::jsonb)) loop
+            perform public.copia_gravar('missoes', p_empresa, x, array['empresa_id', 'id']); k := k + 1;
+        end loop;
+        n := n || jsonb_build_object('missoes', k);
+    end if;
+    if 'postos' = any(p_partes) then
+        k := 0;
+        for x in select * from jsonb_array_elements(coalesce(p_dados -> 'postos', '[]'::jsonb)) loop
+            perform public.copia_gravar('postos', p_empresa, x, array['empresa_id', 'id']); k := k + 1;
+        end loop;
+        n := n || jsonb_build_object('postos', k);
+    end if;
+    if 'programacoes' = any(p_partes) then
+        k := 0;
+        for x in select * from jsonb_array_elements(coalesce(p_dados -> 'programacoes', '[]'::jsonb)) loop
+            perform public.copia_gravar('programacoes', p_empresa, x - 'id', array['empresa_id', 'posto', 'missao']); k := k + 1;
+        end loop;
+        n := n || jsonb_build_object('programacoes', k);
+    end if;
+    if 'calendario' = any(p_partes) and jsonb_typeof(p_dados -> 'calendario') = 'object' then perform public.copia_gravar('calendarios', p_empresa, (p_dados -> 'calendario') - 'rev' - 'por_nome', array['empresa_id']); n := n || '{"calendario": 1}'; end if;
+    if 'sinalizacao' = any(p_partes) and jsonb_typeof(p_dados -> 'sinalizacao') = 'object' then perform public.copia_gravar('sinalizacao', p_empresa, (p_dados -> 'sinalizacao') - 'rev' - 'por_nome', array['empresa_id']); n := n || '{"sinalizacao": 1}'; end if;
+    if 'bateria' = any(p_partes) and jsonb_typeof(p_dados -> 'bateria') = 'object' then perform public.copia_gravar('bateria_config', p_empresa, p_dados -> 'bateria', array['empresa_id']); n := n || '{"bateria": 1}'; end if;
+    if 'trafego' = any(p_partes) and jsonb_typeof(p_dados -> 'trafego') = 'object' then perform public.copia_gravar('trafego_config', p_empresa, p_dados -> 'trafego', array['empresa_id']); n := n || '{"trafego": 1}'; end if;
+    if 'ambiente' = any(p_partes) and jsonb_typeof(p_dados -> 'ambiente') = 'object' then perform public.copia_gravar('ambiente_config', p_empresa, p_dados -> 'ambiente', array['empresa_id']); n := n || '{"ambiente": 1}'; end if;
+    if 'alertas' = any(p_partes) and jsonb_typeof(p_dados -> 'alertas') = 'object' then perform public.copia_gravar('alertas_config', p_empresa, p_dados -> 'alertas', array['empresa_id']); n := n || '{"alertas": 1}'; end if;
+    return n;
+end $$;
+revoke all on function public.exportar_empresa(uuid, integer), public.importar_empresa(uuid, jsonb, text[]) from public, anon;
+grant execute on function public.exportar_empresa(uuid, integer), public.importar_empresa(uuid, jsonb, text[]) to authenticated;
+
+
+-- ============================================================
+-- LICENÇA (0.35)
+-- ============================================================
+-- Cada Eciton (na nuvem da E4M ou no servidor do cliente) sabe a situação da
+-- própria licença:
+--  - nuvem da E4M: a empresa tem um contrato em lic_contratos (05_licencas.sql),
+--    lido direto do banco;
+--  - servidor do cliente: o agente de licença guarda aqui o "crachá" assinado
+--    pela E4M (licenca_local), renovado pela internet ou por código de ativação;
+--  - sem contrato nem crachá: livre (teste, demonstração, piloto sem contrato),
+--    a não ser que instalacao_config diga que a licença é obrigatória (on-prem).
+-- Situação: ok › aviso (15 dias antes de vencer) › carência (os dias depois do
+-- vencimento, 5 por padrão) › restrito. Restrito: os Atta terminam o que estão
+-- fazendo; missão, pedido, planta e Mira ficam bloqueados. Frota, emergência e
+-- controle manual continuam. O mês pago segue o calendário do contrato: pagar
+-- atrasado não empurra o vencimento.
+
+create table if not exists public.instalacao_config (
+    chave  text primary key check (chave ~ '^[a-z_]{2,40}$'),
+    valor  jsonb not null
+);
+alter table public.instalacao_config enable row level security;
+drop policy if exists "instalacao_config: ler" on public.instalacao_config;
+create policy "instalacao_config: ler" on public.instalacao_config for select to authenticated using (true);
+
+create table if not exists public.licenca_local (
+    empresa_id        uuid primary key references public.empresas (id) on delete cascade,
+    instalacao        text,                 -- id da instalação na E4M
+    token             text,                 -- o crachá: E4M1.<dados>.<assinatura>
+    payload           jsonb,                -- os dados do crachá (conferidos pelo agente)
+    origem            text check (origem in ('agente', 'codigo')),
+    conferida_em      timestamptz,          -- última conversa com a E4M (ou o código aplicado)
+    erro              text,                 -- última falha do agente (sem internet, chave errada...)
+    pedido_conferir   timestamptz,          -- "Conferir licença agora" (o agente atende em segundos)
+    codigo_pendente   text,                 -- código de ativação colado pelo administrador
+    codigo_pedido_em  timestamptz,
+    codigo_resultado  text,                 -- 'ok' ou o motivo da recusa
+    agente_visto_em   timestamptz           -- o agente passa por aqui a cada poucos segundos
+);
+alter table public.licenca_local enable row level security;
+drop policy if exists "licenca_local: ver" on public.licenca_local;
+create policy "licenca_local: ver" on public.licenca_local for select to authenticated using (public.pode(empresa_id, 'ver'));
+-- ninguém do site grava direto: só o agente (chave de serviço) e as funções abaixo
+revoke insert, update, delete on public.licenca_local from anon, authenticated;
+
+-- A situação pelo calendário (hoje no horário de Brasília)
+create or replace function public.licenca_situacao(p_pago_ate date, p_carencia integer, p_suspenso boolean,
+                                                   p_hoje date default (now() at time zone 'America/Sao_Paulo')::date) returns text
+language sql immutable as $$
+    select case
+        when p_suspenso then 'restrito'
+        when p_pago_ate is null then 'restrito'
+        when p_hoje <= p_pago_ate - 15 then 'ok'
+        when p_hoje <= p_pago_ate then 'aviso'
+        when p_hoje <= p_pago_ate + greatest(0, coalesce(p_carencia, 5)) then 'carencia'
+        else 'restrito' end
+$$;
+
+create or replace function public.licenca_estado(p_empresa uuid) returns jsonb
+language plpgsql stable security definer set search_path = public, pg_temp as $$
+declare
+    v_hoje date := (now() at time zone 'America/Sao_Paulo')::date;
+    v_c jsonb;
+    v_l public.licenca_local%rowtype;
+    v_p jsonb;
+    v_pago date; v_car integer; v_susp boolean; v_sit text;
+    v_em_uso integer := (select count(*) from public.agvs a where a.empresa_id = p_empresa);
+    v_obrig boolean := coalesce((select (valor)::text::boolean from public.instalacao_config where chave = 'licenca_obrigatoria'), false);
+    v_plano text; v_base jsonb;
+begin
+    if p_empresa is null then return null; end if;
+    -- 1) contrato na mesma base (nuvem da E4M)
+    if to_regclass('public.lic_contratos') is not null then
+        execute $q$
+            select jsonb_build_object('contrato', c.id, 'cliente', cl.nome, 'plano', c.plano, 'adicionais', c.adicionais, 'atta', c.atta,
+                                      'pago_ate', c.pago_ate, 'carencia_dias', c.carencia_dias, 'suspenso', c.status <> 'ativo')
+              from public.lic_contratos c join public.lic_clientes cl on cl.id = c.cliente_id
+             where c.empresa_id = $1 and c.status <> 'cancelado'
+             order by c.criado_em desc limit 1 $q$ into v_c using p_empresa;
+    end if;
+    if v_c is not null then
+        v_pago := (v_c ->> 'pago_ate')::date; v_car := (v_c ->> 'carencia_dias')::integer; v_susp := (v_c ->> 'suspenso')::boolean;
+        v_plano := v_c ->> 'plano';
+        v_base := jsonb_build_object('modo', 'contrato', 'cliente', v_c ->> 'cliente', 'adicionais', v_c -> 'adicionais', 'atta', (v_c ->> 'atta')::integer);
+    else
+        select * into v_l from public.licenca_local where empresa_id = p_empresa;
+        v_p := v_l.payload;
+        if v_p is not null then
+            v_pago := (v_p ->> 'pago_ate')::date; v_car := (v_p ->> 'carencia_dias')::integer; v_susp := coalesce((v_p ->> 'suspenso')::boolean, false);
+            v_plano := v_p ->> 'plano';
+            v_base := jsonb_build_object('modo', 'token', 'cliente', v_p ->> 'cliente', 'adicionais', coalesce(v_p -> 'adicionais', '{}'::jsonb),
+                'atta', (v_p ->> 'atta')::integer, 'token', v_l.token, 'instalacao', v_l.instalacao, 'origem', v_l.origem,
+                'conferida_em', v_l.conferida_em, 'erro', v_l.erro, 'agente_visto_em', v_l.agente_visto_em,
+                'pedido_conferir', v_l.pedido_conferir, 'codigo_resultado', v_l.codigo_resultado, 'codigo_pedido_em', v_l.codigo_pedido_em);
+        elsif v_obrig then
+            return jsonb_build_object('modo', 'token', 'situacao', 'nao_ativada', 'atta_em_uso', v_em_uso,
+                'instalacao', v_l.instalacao, 'erro', v_l.erro, 'agente_visto_em', v_l.agente_visto_em, 'pedido_conferir', v_l.pedido_conferir,
+                'codigo_resultado', v_l.codigo_resultado, 'codigo_pedido_em', v_l.codigo_pedido_em, 'conferida_em', v_l.conferida_em);
+        else
+            return jsonb_build_object('modo', 'livre', 'situacao', 'ok', 'atta_em_uso', v_em_uso);
+        end if;
+    end if;
+    v_sit := public.licenca_situacao(v_pago, v_car, v_susp, v_hoje);
+    return v_base || jsonb_build_object(
+        'situacao', v_sit, 'plano', v_plano, 'plano_nome', (select nome from public.planos where id = v_plano),
+        'pago_ate', v_pago, 'carencia_dias', coalesce(v_car, 5), 'valido_ate', v_pago + coalesce(v_car, 5), 'suspenso', coalesce(v_susp, false),
+        'dias_para_vencer', v_pago - v_hoje, 'atta_em_uso', v_em_uso, 'hoje', v_hoje);
+end $$;
+
+create or replace function public.licenca_permite(p_empresa uuid) returns boolean
+language sql stable security definer set search_path = public, pg_temp as $$
+    select coalesce(public.licenca_estado(p_empresa) ->> 'situacao', 'ok') not in ('restrito', 'nao_ativada')
+$$;
+
+-- O que o site mostra (qualquer pessoa da empresa)
+create or replace function public.minha_licenca() returns jsonb
+language plpgsql stable security definer set search_path = public, pg_temp as $$
+declare v_empresa uuid := public.minha_empresa();
+begin
+    if v_empresa is null or not public.pode(v_empresa, 'ver') then return null; end if;
+    return public.licenca_estado(v_empresa);
+end $$;
+
+-- "Conferir licença agora" (administrador): o agente vê em segundos e chama a E4M
+create or replace function public.licenca_conferir_agora() returns jsonb
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare v_empresa uuid := public.minha_empresa();
+begin
+    if not public.pode(v_empresa, 'administrar') then raise exception 'Só o administrador confere a licença.'; end if;
+    insert into public.licenca_local (empresa_id, pedido_conferir) values (v_empresa, now())
+    on conflict (empresa_id) do update set pedido_conferir = now();
+    return jsonb_build_object('pedido_em', now());
+end $$;
+
+-- Código de ativação colado pelo administrador (o agente confere a assinatura e aplica)
+create or replace function public.licenca_registrar_codigo(p_codigo text) returns jsonb
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare v_empresa uuid := public.minha_empresa(); v_c text := regexp_replace(coalesce(p_codigo, ''), '\s+', '', 'g');
+begin
+    if not public.pode(v_empresa, 'administrar') then raise exception 'Só o administrador ativa a licença.'; end if;
+    if v_c !~ '^E4M1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$' or length(v_c) > 4000 then raise exception 'Esse código não parece um código de ativação da E4M (começa com E4M1.).'; end if;
+    insert into public.licenca_local (empresa_id, codigo_pendente, codigo_pedido_em, codigo_resultado) values (v_empresa, v_c, now(), null)
+    on conflict (empresa_id) do update set codigo_pendente = v_c, codigo_pedido_em = now(), codigo_resultado = null;
+    return jsonb_build_object('pedido_em', now());
+end $$;
+
+-- Bloqueios no banco (o site também bloqueia, com explicação): quem grava com a
+-- chave de serviço (agente, E4M) passa; o resto não muda missão, pedido nem planta
+create or replace function public.licenca_chamador_servico() returns boolean
+language sql stable as $$
+    select coalesce(nullif(current_setting('request.jwt.claims', true), '')::jsonb ->> 'role', '') = 'service_role'
+        or nullif(current_setting('request.jwt.claims', true), '') is null
+$$;
+
+create or replace function public.licenca_barrar() returns trigger
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare v_empresa uuid;
+begin
+    if public.licenca_chamador_servico() then return coalesce(new, old); end if;
+    v_empresa := case when tg_op = 'DELETE' then old.empresa_id else new.empresa_id end;
+    if not public.licenca_permite(v_empresa) then
+        raise exception 'Licença do Eciton vencida: % bloqueado até a licença ser renovada. A frota, a emergência e o controle manual continuam.',
+            case tg_table_name when 'missoes' then 'mudar missões fica' when 'pedidos' then 'pedir entrega fica' when 'plantas' then 'mudar a planta fica' else 'isto fica' end
+            using errcode = 'P0001', hint = 'licenca';
+    end if;
+    return coalesce(new, old);
+end $$;
+
+drop trigger if exists licenca_missoes on public.missoes;
+create trigger licenca_missoes before insert or update or delete on public.missoes for each row execute function public.licenca_barrar();
+drop trigger if exists licenca_pedidos on public.pedidos;
+create trigger licenca_pedidos before insert on public.pedidos for each row execute function public.licenca_barrar();
+drop trigger if exists licenca_plantas on public.plantas;
+create trigger licenca_plantas before insert or update on public.plantas for each row execute function public.licenca_barrar();
+
+-- Atta além do contratado: o cadastro para no limite da licença
+create or replace function public.licenca_limite_agvs() returns trigger
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare v_l jsonb; v_max integer;
+begin
+    if public.licenca_chamador_servico() then return new; end if;
+    if tg_op = 'UPDATE' and new.id = old.id then return new; end if;   -- renomear não conta
+    v_l := public.licenca_estado(new.empresa_id);
+    if coalesce(v_l ->> 'modo', 'livre') = 'livre' then return new; end if;
+    v_max := coalesce((v_l ->> 'atta')::integer, 0);
+    if v_max > 0 and (select count(*) from public.agvs where empresa_id = new.empresa_id and id <> new.id) >= v_max then
+        raise exception 'A licença cobre % Atta e todos já estão cadastrados. Para mais um, fale com a E4M.', v_max using errcode = 'P0001', hint = 'licenca';
+    end if;
+    return new;
+end $$;
+drop trigger if exists licenca_agvs on public.agvs;
+create trigger licenca_agvs before insert or update on public.agvs for each row execute function public.licenca_limite_agvs();
+
+revoke execute on function public.licenca_estado(uuid), public.licenca_barrar(), public.licenca_limite_agvs(), public.licenca_chamador_servico() from public, anon;
+grant execute on function public.minha_licenca(), public.licenca_conferir_agora(), public.licenca_registrar_codigo(text), public.licenca_permite(uuid) to authenticated;
+
+-- A Mira também respeita a licença (o site já esconde; aqui é a garantia)
+create or replace function public.mira_licenca_ok() returns boolean
+language sql stable security definer set search_path = public, pg_temp as $$
+    select public.licenca_permite(public.minha_empresa())
+$$;
+
+-- ------------------------------------------------------------
+-- 0.38: TIPOS DE POSTO, CARRINHOS DA TROCA E A PROGRAMAÇÃO ALTERNADA
+-- ------------------------------------------------------------
+-- tipo: chamada (botões que chamam missões), transferencia (o carrinho do posto recebe
+-- as caixas do carrinho geral) ou troca (dois carrinhos que o Atta reveza).
+-- carrinhos (troca): [{ "id": "C1", "nome": "Carrinho 1", "tag": "0C00000001", "vaga": "P14A",
+--   "missao": "M201" (buscar o vazio), "devolver": "M202" (trazer cheio) }]
+alter table public.postos add column if not exists tipo text not null default 'chamada';
+alter table public.postos drop constraint if exists postos_tipo_check;
+alter table public.postos add constraint postos_tipo_check check (tipo in ('chamada', 'transferencia', 'troca'));
+alter table public.postos add column if not exists carrinhos jsonb not null default '[]'::jsonb;
+alter table public.postos drop constraint if exists postos_carrinhos_check;
+alter table public.postos add constraint postos_carrinhos_check check (jsonb_typeof(carrinhos) = 'array' and jsonb_array_length(carrinhos) <= 4);
+
+-- Missões: grupo (para a lista não virar uma parede com 100 missões) e o modelo de que nasceram
+alter table public.missoes add column if not exists grupo text not null default '';
+alter table public.missoes drop constraint if exists missoes_grupo_check;
+alter table public.missoes add constraint missoes_grupo_check check (length(grupo) <= 40);
+alter table public.missoes add column if not exists modelo text not null default '';
+alter table public.missoes drop constraint if exists missoes_modelo_check;
+alter table public.missoes add constraint missoes_modelo_check check (modelo in ('', 'transferencia', 'troca'));
+
+-- A troca é programada para o posto (missao = 'TROCA'); cada pedido vai para o carrinho da vez.
+-- carrinho_atual = o carrinho em uso (o próximo a ser trocado).
+alter table public.programacoes add column if not exists carrinho_atual text not null default '';
+alter table public.programacao_eventos drop constraint if exists programacao_eventos_tipo_check;
+alter table public.programacao_eventos add constraint programacao_eventos_tipo_check check (tipo in ('criada', 'editada', 'desligada', 'pausada', 'retomada', 'pulada',
+    'pulou', 'adiantada', 'pedido', 'carrinho'));
+
+drop function if exists public.criar_pedido_programado(uuid, text, text, text, timestamptz, timestamptz);
+create or replace function public.criar_pedido_programado(p_empresa uuid, p_sessao text, p_posto text, p_missao text,
+        p_devido timestamptz, p_acaba timestamptz default null, p_missao_pedido text default null, p_proximo text default null) returns jsonb
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+    g public.programacoes%rowtype;
+    v_prio smallint;
+    v_novo public.pedidos%rowtype;
+    v_missao text := coalesce(nullif(p_missao_pedido, ''), p_missao);
+    v_dos_carrinhos text[];
+begin
+    if not public.pode(p_empresa, 'despachar') then raise exception 'Sem permissão para despachar.'; end if;
+    if not public.e_lider_despacho(p_empresa, p_sessao) then raise exception 'Outra aba está despachando.'; end if;
+    select * into g from public.programacoes where empresa_id = p_empresa and posto = p_posto and missao = p_missao for update;
+    if g.posto is null or not g.ativo or g.pausado then return jsonb_build_object('criado', false, 'motivo', 'programação desligada ou pausada'); end if;
+    -- troca: nunca mais de uma troca em aberto no posto (qualquer carrinho)
+    select coalesce(array_agg(c ->> 'missao'), '{}') into v_dos_carrinhos
+      from public.postos x, jsonb_array_elements(x.carrinhos) c where x.empresa_id = p_empresa and x.id = p_posto;
+    if exists (select 1 from public.pedidos where empresa_id = p_empresa and posto = p_posto
+                 and (missao = v_missao or (p_missao = 'TROCA' and missao = any(v_dos_carrinhos)))
+                 and estado in ('pendente', 'atribuido', 'em_execucao')) then
+        return jsonb_build_object('criado', false, 'motivo', 'já tem pedido em aberto');
+    end if;
+    if g.pular_proximo then
+        update public.programacoes set pular_proximo = false, pulado_em = now() where empresa_id = p_empresa and posto = p_posto and missao = p_missao;
+        insert into public.programacao_eventos (empresa_id, posto, missao, tipo, por_nome) values (p_empresa, p_posto, p_missao, 'pulou', 'Programação');
+        return jsonb_build_object('criado', false, 'pulou', true);
+    end if;
+    select prioridade into v_prio from public.missoes where empresa_id = p_empresa and id = v_missao;
+    if v_prio is null then return jsonb_build_object('criado', false, 'motivo', 'a missão não existe mais'); end if;
+    insert into public.pedidos (empresa_id, missao, posto, prioridade, criado_por, criado_por_nome, origem, devido_em, acaba_em)
+    values (p_empresa, v_missao, p_posto, least(v_prio, 2), auth.uid(), 'Programação do posto ' || p_posto, 'programado', p_devido, p_acaba)
+    returning * into v_novo;
+    if p_proximo is not null then
+        update public.programacoes set carrinho_atual = left(p_proximo, 16) where empresa_id = p_empresa and posto = p_posto and missao = p_missao;
+    end if;
+    insert into public.programacao_eventos (empresa_id, posto, missao, tipo, pedido, por_nome)
+    values (p_empresa, p_posto, p_missao, 'pedido', v_novo.id, 'Programação');
+    return jsonb_build_object('criado', true, 'pedido', to_jsonb(v_novo));
+end $$;
+
+-- "Estou usando o carrinho 2": corrige a vez da troca (quem pode pausar o posto pode)
+create or replace function public.definir_carrinho_em_uso(p_empresa uuid, p_posto text, p_carrinho text, p_pin text default null) returns jsonb
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+    v_pessoa text := '';
+begin
+    if not public.pode_pausar_programacao(p_empresa, p_posto) then raise exception 'Sem permissão para este posto.'; end if;
+    if not exists (select 1 from public.postos x, jsonb_array_elements(x.carrinhos) c
+                    where x.empresa_id = p_empresa and x.id = p_posto and c ->> 'id' = p_carrinho) then
+        raise exception 'Este posto não tem o carrinho %.', p_carrinho;
+    end if;
+    if public.meu_perfil_papel() = 'posto' and coalesce((select pin_pessoal from public.postos where empresa_id = p_empresa and id = p_posto), false) then
+        v_pessoa := public.conferir_pin_pessoa(p_empresa, p_posto, p_pin);
+        if v_pessoa is null then return jsonb_build_object('erro', 'PIN não confere.'); end if;
+    end if;
+    update public.programacoes set carrinho_atual = p_carrinho, atualizado_em = now()
+     where empresa_id = p_empresa and posto = p_posto and missao = 'TROCA';
+    insert into public.programacao_eventos (empresa_id, posto, missao, tipo, motivo, por, por_nome, pessoa)
+    values (p_empresa, p_posto, 'TROCA', 'carrinho', left(p_carrinho, 16), auth.uid(), public.nome_de_quem(), coalesce(v_pessoa, ''));
+    return jsonb_build_object('ok', true, 'pessoa', v_pessoa);
+end $$;
+
+revoke all on function public.criar_pedido_programado(uuid, text, text, text, timestamptz, timestamptz, text, text),
+    public.definir_carrinho_em_uso(uuid, text, text, text) from public, anon;
+grant execute on function public.criar_pedido_programado(uuid, text, text, text, timestamptz, timestamptz, text, text),
+    public.definir_carrinho_em_uso(uuid, text, text, text) to authenticated;
+
+-- o PostgREST relê as funções novas (no Supabase isso já é automático)
+notify pgrst, 'reload schema';

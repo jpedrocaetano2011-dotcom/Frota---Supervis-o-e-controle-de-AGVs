@@ -3,7 +3,8 @@ import { createClient } from "jsr:@supabase/supabase-js@2";
 // tela e um retrato do estado; aqui conferimos quem é (com o login da
 // pessoa), reservamos o uso no banco (pacote e limites), chamamos o Claude
 // e guardamos o registro. A chave da Anthropic fica SÓ nos segredos do
-// Supabase (ANTHROPIC_API_KEY), nunca no site.
+// Supabase (ANTHROPIC_API_KEY), nunca no site. No servidor do cliente (0.36)
+// não há chave: com MIRA_CENTRAL_URL o pedido vai para a central da E4M.
 
 const CORS = {
     "Access-Control-Allow-Origin": "*",
@@ -18,7 +19,12 @@ Deno.serve(async (req: Request) => {
     const auth = req.headers.get("Authorization") || "";
     if (!auth.startsWith("Bearer ")) return resposta(401, { erro: "Entre no Eciton para falar com a Mira." });
     const chave = Deno.env.get("ANTHROPIC_API_KEY");
-    if (!chave) return resposta(503, { erro: "A Mira ainda não foi ligada: falta a chave da Anthropic nos segredos do Supabase." });
+    // 0.36: no servidor do cliente não há chave da Anthropic; a Mira passa pela central da E4M
+    const central = Deno.env.get("MIRA_CENTRAL_URL") ? {
+        url: Deno.env.get("MIRA_CENTRAL_URL")!, chave: Deno.env.get("MIRA_CENTRAL_CHAVE") || "",
+        instalacao: Deno.env.get("MIRA_INSTALACAO_ID") || "", chaveInstalacao: Deno.env.get("MIRA_INSTALACAO_CHAVE") || ""
+    } : null;
+    if (!chave && !central) return resposta(503, { erro: "A Mira ainda não foi ligada: falta a chave da Anthropic nos segredos do Supabase." });
     const URL = Deno.env.get("SUPABASE_URL")!, ANON = Deno.env.get("SUPABASE_ANON_KEY")!, SERVICO = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
     const usuario = createClient(URL, ANON, { global: { headers: { Authorization: auth } }, auth: { persistSession: false } });
     const servico = createClient(URL, SERVICO, { auth: { persistSession: false } });
@@ -46,6 +52,7 @@ Deno.serve(async (req: Request) => {
             return { alarmes: al.data || [], acoes: ac.data || [], pedidos: pe.data || [], programacao: pr.data || [], eventos: ev.data || [] };
         },
         async claude(pedido: unknown) {
+            if (central) return await claudePelaCentral(central, pedido);
             const r = await fetch("https://api.anthropic.com/v1/messages", {
                 method: "POST",
                 headers: { "x-api-key": chave, "anthropic-version": "2023-06-01", "content-type": "application/json" },

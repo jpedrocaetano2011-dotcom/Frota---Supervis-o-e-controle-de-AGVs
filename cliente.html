@@ -6,10 +6,12 @@
 <meta name="robots" content="noindex, nofollow">
 <title>E4M · Estudo de frota</title>
 <link rel="icon" type="image/png" href="img/favicon.png">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+<!-- 0.37: fontes e bibliotecas locais (vendor/): o Eciton abre sem internet no servidor da fábrica -->
+<link rel="stylesheet" href="vendor/fontes/plex.css">
 <link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="style-operacao.css">
+<link rel="stylesheet" href="style-estudos.css">
+<link rel="stylesheet" href="style-e4m.css">
 <style>
     @media print {
         .cliente-topo, .cliente-intro, .cliente-acoes, #avisos { display: none !important; }
@@ -64,7 +66,7 @@
         .replace(/^https?:\/\/(?:app\.)?supabase\.com\/dashboard\/project\/([a-z0-9]+).*$/i, "https://$1.supabase.co");
     if (!url || !cfg.chave) { erro("Esta página ainda não está ligada ao banco (config.js). Avise a E4M."); return; }
     const carregar = src => new Promise((ok, falha) => { const s = document.createElement("script"); s.src = src; s.onload = ok; s.onerror = () => falha(new Error("Sem internet ou bloqueado: " + src)); document.head.appendChild(s); });
-    try { if (!window.supabase) await carregar(cfg.biblioteca || "https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.117.3/dist/umd/supabase.js"); }
+    try { if (!window.supabase) await carregar(cfg.biblioteca || "vendor/supabase.js"); }
     catch (e) { erro(e.message); return; }
     const db = window.supabase.createClient(url, cfg.chave, { auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false } });
     const rpc = async (nome, args) => { const r = await db.rpc(nome, args); if (r.error) throw new Error(r.error.message || "Erro no banco."); return r.data; };
