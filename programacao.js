@@ -308,12 +308,30 @@
     }
 
     const programa = (posto, missao) => programas.find(p => p.posto === posto && p.missao === missao) || null;
+    // 0.38: troca alternada. A programação "TROCA" de um posto de troca pede, a cada vez,
+    // a missão de levar o carrinho em uso; depois, o outro passa a ser o da vez.
+    const TROCA = "TROCA";
+    const postoPorId = id => (typeof Despacho !== "undefined" ? Despacho.postos() : []).find(p => p.id === id) || null;
+    const missoesDaTroca = posto => (posto?.carrinhos || []).map(c => c.missao).filter(Boolean);
+    const ehTroca = posto => Boolean(posto && posto.tipo === "troca" && (posto.carrinhos || []).length >= 2);
+    function carrinhoDaVez(posto) {
+        if (!ehTroca(posto)) return null;
+        const id = programa(posto.id, TROCA)?.carrinho_atual || "";
+        return posto.carrinhos.find(c => c.id === id) || posto.carrinhos[0];
+    }
+    function missaoReal(posto, missao) {
+        if (missao !== TROCA) return missao;
+        return carrinhoDaVez(postoPorId(posto))?.missao || null;
+    }
     function pedidosDoBotao(posto, missao) {
-        return (typeof Despacho !== "undefined" ? Despacho.lista() : []).filter(p => p.posto === posto && p.missao === missao);
+        const lista = typeof Despacho !== "undefined" ? Despacho.lista() : [];
+        if (missao === TROCA) { const ms = missoesDaTroca(postoPorId(posto)); return lista.filter(p => p.posto === posto && ms.includes(p.missao)); }
+        return lista.filter(p => p.posto === posto && p.missao === missao);
     }
     // 0.20: a viagem estimada usa a velocidade do primeiro modelo que atende o botão
     function agvDoBotao(missao, posto) {
         if (typeof Modelos === "undefined" || typeof Despacho === "undefined") return null;
+        if (missao === TROCA) missao = missaoReal(posto, missao);
         const ps = (Despacho.postos() || []).filter(p => !posto || p.id === posto);
         for (const p of ps) {
             const b = (p.botoes || []).find(x => x.missao === missao);
@@ -325,7 +343,7 @@
     }
     function viagemPadrao(missao, posto) {
         try {
-            const m = typeof obterMissaoPorId === "function" ? obterMissaoPorId(missao) : null;
+            const m = typeof obterMissaoPorId === "function" ? obterMissaoPorId(missaoReal(posto, missao)) : null;
             const r = m && typeof Despachante !== "undefined" ? Despachante.prever(plantaPublicada(), m, null, null, agvDoBotao(missao, posto)) : null;
             if (r && r.ok && r.tempo > 0) return Math.round(r.tempo + 60);   // + a ida de um AGV livre até o começo
         } catch (e) { /* sem planta */ }
@@ -356,6 +374,16 @@
     const pedePin = posto => naNuvem() && Nuvem.papel() === "posto" && Boolean(posto.pinPessoal);
 
     async function salvar(posto, missao, cfg) {
+        const r = await salvarCfg(posto, missao, cfg);
+        // troca alternada nova: começa pelo carrinho que o tablet marcou como em uso
+        if (r.ok && missao === TROCA && !programa(posto, TROCA)?.carrinho_atual) {
+            let emUso = "";
+            try { emUso = JSON.parse(localStorage.getItem("trocaEmUso") || "{}")[posto] || ""; } catch (e) { /* ignora */ }
+            if (emUso) await definirCarrinho(posto, emUso);
+        }
+        return r;
+    }
+    async function salvarCfg(posto, missao, cfg) {
         if (!podeProgramar()) return { ok: false, erro: "Só operador e administrador programam pedidos." };
         if (naNuvem()) {
             const { error } = await Nuvem.cliente().rpc("salvar_programacao", { p_empresa: Nuvem.empresa().id, p_posto: posto, p_missao: missao, p_cfg: cfg });
@@ -438,6 +466,7 @@
     }
     // Sem nuvem: pedido à mão num botão programado (Despacho.criar chama)
     function aoPedidoManual(posto, missao, pedidoId) {
+        if (missoesDaTroca(postoPorId(posto)).includes(missao) && programa(posto, TROCA)) missao = TROCA;
         const p = programa(posto, missao);
         if (!p || !p.ativo || p.pausado) return false;
         if (!naNuvem()) anotarLocal({ posto, missao, tipo: "adiantada", pedido: pedidoId });
@@ -531,16 +560,25 @@
         const postos = typeof Despacho !== "undefined" ? Despacho.postos() : [];
         for (const prog of programas) {
             const posto = postos.find(p => p.id === prog.posto);
-            if (!posto || !(posto.botoes || []).some(b => b.missao === prog.missao)) continue;   // botão tirado do posto
+            if (!posto) continue;
+            if (prog.missao === TROCA ? !ehTroca(posto) : !(posto.botoes || []).some(b => b.missao === prog.missao)) continue;   // botão tirado do posto
             const k = chave(prog.posto, prog.missao);
             if (tentando[k] > agora()) continue;
             const s = situacao(prog, pedidosDoBotao(prog.posto, prog.missao), agora(), opcoesCalendario(prog.posto, { viagemPadraoS: viagemPadrao(prog.missao, prog.posto) }));
             if (s.situacao !== "devido") continue;
             tentando[k] = agora() + 8000;
             if (!naNuvem() && consumirPuloLocal(prog.posto, prog.missao)) { avisar(); continue; }
-            const r = await Despacho.criarProgramado({ posto: prog.posto, missao: prog.missao, devidoEm: s.devidoEm, acabaEm: s.acabaEm });
+            let extra = {};
+            if (prog.missao === TROCA) {
+                const c = carrinhoDaVez(posto), outro = posto.carrinhos.find(x => x.id !== c.id);
+                extra = { missaoPedido: c.missao, proximo: outro?.id || "", mesmas: missoesDaTroca(posto) };
+            }
+            const r = await Despacho.criarProgramado(Object.assign({ posto: prog.posto, missao: prog.missao, devidoEm: s.devidoEm, acabaEm: s.acabaEm }, extra));
             if (r.pulou) await carregar();
-            if (r.ok && !naNuvem()) anotarLocal({ posto: prog.posto, missao: prog.missao, tipo: "pedido", pedido: r.pedido?.id, por_nome: "Programação" });
+            if (r.ok && !naNuvem()) {
+                if (extra.proximo) gravarCarrinhoLocal(prog.posto, extra.proximo, false);
+                anotarLocal({ posto: prog.posto, missao: prog.missao, tipo: "pedido", pedido: r.pedido?.id, por_nome: "Programação" });
+            }
         }
     }
 
@@ -592,50 +630,151 @@
     }
 
     /* ========================================================
+       TROCA ALTERNADA: o carrinho da vez
+       ======================================================== */
+
+    const carrinhoAtual = postoId => programa(postoId, TROCA)?.carrinho_atual || "";
+    function gravarCarrinhoLocal(posto, carrinho, anotar = true) {
+        const lista = lerLocal("programacoesFrota", []);
+        const p = lista.find(x => x.posto === posto && x.missao === TROCA);
+        if (!p) return false;
+        p.carrinho_atual = carrinho;
+        gravarLocal("programacoesFrota", lista);
+        if (anotar) anotarLocal({ posto, missao: TROCA, tipo: "carrinho", motivo: carrinho });
+        programas = lista.map(normalizar);
+        return true;
+    }
+    // "Estou usando o carrinho 2" (tablet): corrige a vez da troca
+    async function definirCarrinho(posto, carrinho, pin = null) {
+        if (!programa(posto, TROCA)) return { ok: true };
+        if (naNuvem()) {
+            const { data, error } = await Nuvem.cliente().rpc("definir_carrinho_em_uso", { p_empresa: Nuvem.empresa().id, p_posto: posto, p_carrinho: carrinho, p_pin: pin });
+            if (error) return { ok: false, erro: erroDe(error) };
+            if (data?.erro) return { ok: false, erro: data.erro };
+            await carregar();
+            return { ok: true };
+        }
+        gravarCarrinhoLocal(posto, carrinho);
+        avisar();
+        return { ok: true };
+    }
+
+    /* ========================================================
        TABLET (TelaPosto chama)
        ======================================================== */
 
-    // Linha embaixo do botão do tablet (sem pedido em aberto)
+    // Linha curta embaixo do botão do tablet (as ações ficam no "mais")
     function htmlTablet(posto, b, i) {
         const s = situacaoDe(posto.id, b.missao);
         if (!s || s.situacao === "desligado") return "";
-        const pode = podePausar(posto);
-        const acoes = [];
-        if (pode && s.situacao === "pausado") acoes.push(`<button type="button" class="btn btn-mini" data-prog-tablet="retomar" data-posto-id="${esc(posto.id)}" data-botao="${i}">Retomar</button>`);
-        else if (pode) {
-            if (["aguardando", "devido"].includes(s.situacao) && !s.pular) acoes.push(`<button type="button" class="btn btn-mini" data-prog-tablet="pular" data-posto-id="${esc(posto.id)}" data-botao="${i}">Pular este</button>`);
-            acoes.push(`<button type="button" class="btn btn-mini" data-prog-tablet="pausar" data-posto-id="${esc(posto.id)}" data-botao="${i}">Pausar</button>`);
-        }
-        return `<div class="posto-auto ${s.situacao}"><span class="posto-auto-txt"><b>automático</b> · ${esc(textoAgora(s))}</span>${acoes.length ? `<span class="posto-auto-acoes">${acoes.join("")}</span>` : ""}</div>`;
+        return `<div class="posto-auto ${s.situacao}"><span class="posto-auto-txt"><b>automático</b> · ${esc(textoAgora(s))}</span></div>`;
+    }
+    function acoesTablet(posto, b, i, missao = null) {
+        const m = missao || b?.missao;
+        const s = m ? situacaoDe(posto.id, m) : null;
+        if (!s || s.situacao === "desligado" || !podePausar(posto)) return [];
+        const dados = `data-posto-id="${esc(posto.id)}" data-botao="${i}" ${missao ? `data-missao="${esc(missao)}"` : ""}`;
+        if (s.situacao === "pausado") return [`<button type="button" data-prog-tablet="retomar" ${dados}>Retomar o automático</button>`];
+        const r = [];
+        if (["aguardando", "devido"].includes(s.situacao) && !s.pular) r.push(`<button type="button" data-prog-tablet="pular" ${dados}>Pular o próximo automático</button>`);
+        r.push(`<button type="button" data-prog-tablet="pausar" ${dados}>Pausar o automático</button>`);
+        return r;
+    }
+    // troca alternada: uma linha para o posto todo
+    function htmlTabletTroca(posto) {
+        const s = situacaoDe(posto.id, TROCA);
+        if (!s || s.situacao === "desligado") return "";
+        const c = carrinhoDaVez(posto);
+        const acoes = acoesTablet(posto, null, -1, TROCA);
+        return `<div class="posto-auto tp-auto-troca ${s.situacao}"><span class="posto-auto-txt"><b>troca automática</b> · ${esc(textoAgora(s))}${c ? ` · a próxima leva o ${esc(c.nome)}` : ""}</span>
+            ${acoes.length ? `<details class="tp-mais"><summary aria-label="Mais" title="Mais"><svg class="icone" viewBox="0 0 24 24"><path d="M5 12h.01M12 12h.01M19 12h.01"/></svg></summary><div class="tp-mais-menu">${acoes.join("")}</div></details>` : ""}</div>`;
+    }
+    // transferência: quando sai a próxima rota programada que passa neste posto
+    function proximaRotaDoPosto(posto) {
+        if (!posto?.ponto || typeof obterMissaoPorId !== "function") return null;
+        let melhor = null;
+        programas.forEach(p => {
+            if (!p.ativo || p.pausado || p.missao === TROCA) return;
+            const m = obterMissaoPorId(p.missao);
+            if (!m || !(m.etapas || []).some(e => e.tipo === "IR_PARA" && e.destino === posto.ponto)) return;
+            const s = situacaoDe(p.posto, p.missao);
+            const t = s?.devidoEm || s?.proximoEm;
+            if (t && (!melhor || t < melhor)) melhor = t;
+        });
+        return melhor ? (melhor - agora() < 60000 ? "agora" : emQuanto(melhor).startsWith("às") ? emQuanto(melhor) : "em " + emQuanto(melhor)) : null;
     }
 
     const MOTIVOS = [["linha parada", "Linha parada"], ["troca de ferramenta", "Troca de ferramenta"], ["sem operador", "Sem operador"], ["outro", "Outro"]];
     async function acaoTablet(botao) {
         const posto = (Despacho.postos() || []).find(p => p.id === botao.dataset.postoId);
-        const b = posto?.botoes?.[Number(botao.dataset.botao)];
-        if (!posto || !b) return;
+        const missao = botao.dataset.missao || posto?.botoes?.[Number(botao.dataset.botao)]?.missao;
+        if (!posto || !missao) return;
+        const rotulo = missao === TROCA ? "Troca automática" : (posto.botoes.find(b => b.missao === missao)?.rotulo || missao);
+        botao.closest("details")?.removeAttribute("open");
         const acao = botao.dataset.progTablet;
         let motivo = "";
         if (acao === "pausar") {
-            const v = await ui.formulario({ titulo: `Pausar · ${b.rotulo}`, texto: "O pedido automático para até alguém retomar. Pedir à mão continua funcionando.", confirmar: "Pausar",
+            const v = await ui.formulario({ titulo: `Pausar · ${rotulo}`, texto: "O pedido automático para até alguém retomar. Pedir à mão continua funcionando.", confirmar: "Pausar",
                 campos: [{ nome: "motivo", rotulo: "Por quê?", tipo: "radio", opcoes: MOTIVOS, valor: "linha parada" }] });
             if (!v) return;
             motivo = v.motivo;
         }
         const executar = async pin => {
-            const r = acao === "pular" ? await pular(posto.id, b.missao, pin)
-                : await pausar(posto.id, b.missao, acao === "pausar", motivo, pin);
-            if (r.ok) ui.aviso(acao === "pular" ? `${b.rotulo}: o próximo pedido automático não vai sair.` : acao === "pausar" ? `${b.rotulo}: automático pausado.` : `${b.rotulo}: automático de volta.`, "sucesso");
+            const r = acao === "pular" ? await pular(posto.id, missao, pin)
+                : await pausar(posto.id, missao, acao === "pausar", motivo, pin);
+            if (r.ok) ui.aviso(acao === "pular" ? `${rotulo}: o próximo pedido automático não vai sair.` : acao === "pausar" ? `${rotulo}: automático pausado.` : `${rotulo}: automático de volta.`, "sucesso");
             else ui.aviso(r.erro, "erro");
             if (typeof TelaPosto !== "undefined") TelaPosto.desenhar();
         };
-        if (pedePin(posto) && typeof TelaPosto !== "undefined" && TelaPosto.pedirPin) TelaPosto.pedirPin(`${acao === "pular" ? "Pular" : acao === "pausar" ? "Pausar" : "Retomar"} · ${b.rotulo}`, "Digite o seu PIN.", executar);
+        if (pedePin(posto) && typeof TelaPosto !== "undefined" && TelaPosto.pedirPin) TelaPosto.pedirPin(`${acao === "pular" ? "Pular" : acao === "pausar" ? "Pausar" : "Retomar"} · ${rotulo}`, "Digite o seu PIN.", executar);
         else executar(null);
     }
     document.addEventListener("click", e => {
         const b = e.target.closest("[data-prog-tablet]");
         if (b) acaoTablet(b);
     });
+
+    /* ========================================================
+       O DIA: marcas de cada programação (para a linha do tempo)
+       ======================================================== */
+
+    const minDe = t => { const m = minutos(t); return m == null ? null : m; };
+    // janelas de hoje (minutos do dia), pelos turnos marcados ou pelo horário/dias
+    function janelasHoje(p, hoje) {
+        const cal = typeof Calendario !== "undefined" ? Calendario.atual() : null;
+        if (p.turnos?.length && cal) {
+            const ts = cal.turnos.filter(t => p.turnos.includes(t.id) && (!(t.dias || []).length || t.dias.includes(hoje)));
+            if (ts.length) return ts.map(t => { const a = minDe(t.inicio), b = minDe(t.fim); return { ini: a, fim: b > a ? b : 24 * 60 }; });
+            if (cal.turnos.some(t => p.turnos.includes(t.id))) return [];
+        }
+        if (!p.dias.includes(hoje)) return [];
+        if (p.modo === "horarios") return [];
+        const a = minDe(p.inicio), b = minDe(p.fim);
+        return [{ ini: a, fim: b > a ? b : 24 * 60 }];
+    }
+    function pausasHoje(p, postoId, hoje) {
+        const cal = typeof Calendario !== "undefined" ? Calendario.atual() : null;
+        if (!cal || !p.pausar_intervalos) return [];
+        return cal.intervalos.filter(i => (!(i.dias || []).length || i.dias.includes(hoje)) && (!i.postos.length || i.postos.includes(postoId)))
+            .map(i => ({ ini: minDe(i.inicio), fim: minDe(i.fim), nome: i.nome })).filter(x => x.ini != null && x.fim > x.ini);
+    }
+    // minutos do dia em que a programação deve pedir hoje
+    function marcasHoje(prog, postoId) {
+        const p = normalizar(prog);
+        const hoje = local(agora(), p.fuso).dia;
+        if (p.modo === "horarios") return { janelas: [], pausas: [], marcas: p.dias.includes(hoje) ? p.horarios.map(minDe) : [] };
+        const janelas = janelasHoje(p, hoje), pausas = pausasHoje(p, postoId, hoje);
+        const passo = p.modo === "intervalo" ? p.intervalo_min : p.dura_min;
+        const marcas = [];
+        if (passo > 0) janelas.forEach(j => {
+            for (let t = j.ini; t < j.fim && marcas.length < 400; t += passo) {
+                const pausa = pausas.find(x => t >= x.ini && t < x.fim);
+                if (pausa) { t = pausa.fim - passo; if (p.abastecer_min > 0) marcas.push(Math.max(pausa.ini, pausa.fim - p.abastecer_min)); continue; }
+                marcas.push(t);
+            }
+        });
+        return { janelas, pausas, marcas: [...new Set(marcas)].sort((a, b) => a - b) };
+    }
 
     /* ========================================================
        TELA OPERAÇÃO › PROGRAMAÇÃO
@@ -650,7 +789,8 @@
         let viagensH = 0, ocupS = [], n = 0;
         programas.forEach(p => {
             if (!p.ativo || p.pausado) return;
-            if (!postos.some(x => x.id === p.posto && (x.botoes || []).some(b => b.missao === p.missao))) return;
+            const posto = postos.find(x => x.id === p.posto);
+            if (!posto || (p.missao === TROCA ? !ehTroca(posto) : !(posto.botoes || []).some(b => b.missao === p.missao))) return;
             const v = viagensPorHora(p);
             if (!v) return;
             n++;
@@ -663,16 +803,118 @@
         return { n, viagensH, frota: frota.length, ocupMedia, capH, uso: capH ? viagensH / capH : null };
     }
 
-    function htmlCapacidade() {
+    // as linhas da tela: cada botão programado (e a troca alternada de cada posto de troca)
+    function linhas() {
+        const r = [];
+        Despacho.postos().forEach(posto => {
+            if (ehTroca(posto)) r.push({ posto, missao: TROCA, rotulo: "Troca alternada", sub: (posto.carrinhos || []).map(c => c.nome).join(", ") + ", …", troca: true });
+            (posto.botoes || []).filter(b => b.missao).forEach(b => {
+                if (ehTroca(posto) && missoesDaTroca(posto).includes(b.missao)) return;   // a troca de cada carrinho vai pela alternada
+                r.push({ posto, missao: b.missao, rotulo: b.rotulo || Despacho.nomeMissao(b.missao), sub: `${b.missao} · ${Despacho.nomeMissao(b.missao)}`, b });
+            });
+        });
+        return r.map(x => Object.assign(x, { k: chave(x.posto.id, x.missao), p: programa(x.posto.id, x.missao) }));
+    }
+
+    const pct = (m, ini, fim) => Math.max(0, Math.min(100, (m - ini) / (fim - ini) * 100));
+    const hhmmDe = m => `${String(Math.floor(m / 60) % 24).padStart(2, "0")}:${String(Math.round(m % 60)).padStart(2, "0")}`;
+
+    function faixaDoDia(ativas) {
+        let ini = 6 * 60, fim = 22 * 60;
+        ativas.forEach(x => {
+            const d = marcasHoje(x.p, x.posto.id);
+            d.janelas.forEach(j => { ini = Math.min(ini, j.ini); fim = Math.max(fim, j.fim); });
+            d.marcas.forEach(m => { ini = Math.min(ini, m); fim = Math.max(fim, m + 30); });
+        });
+        return { ini: Math.max(0, Math.floor(ini / 60) * 60), fim: Math.min(24 * 60, Math.ceil(fim / 60) * 60) };
+    }
+
+    function htmlPista(x, faixa, agoraMin) {
+        const d = marcasHoje(x.p, x.posto.id);
+        const { ini, fim } = faixa;
+        return `<div class="pg-pista">
+            ${d.janelas.map(j => `<i class="pg-janela" style="left:${pct(j.ini, ini, fim)}%;width:${pct(j.fim, ini, fim) - pct(j.ini, ini, fim)}%"></i>`).join("")}
+            ${d.pausas.map(j => `<i class="pg-pausa" style="left:${pct(j.ini, ini, fim)}%;width:${pct(j.fim, ini, fim) - pct(j.ini, ini, fim)}%" title="${esc(j.nome)} ${hhmmDe(j.ini)}–${hhmmDe(j.fim)}"></i>`).join("")}
+            ${d.marcas.filter(m => m >= ini && m <= fim).map(m => `<i class="pg-marca ${m < agoraMin ? "passou" : ""}" style="left:${pct(m, ini, fim)}%" title="${hhmmDe(m)}"></i>`).join("")}
+            ${agoraMin >= ini && agoraMin <= fim ? `<i class="pg-agora" style="left:${pct(agoraMin, ini, fim)}%"></i>` : ""}
+        </div>`;
+    }
+
+    // carga da frota por hora: viagens programadas x o que a frota dá conta
+    function htmlCarga(ativas, faixa, c, agoraMin) {
+        const porHora = new Array(24).fill(0);
+        ativas.forEach(x => marcasHoje(x.p, x.posto.id).marcas.forEach(m => { porHora[Math.floor(m / 60) % 24]++; }));
+        const horas = [];
+        for (let h = faixa.ini / 60; h < faixa.fim / 60; h++) horas.push(h);
+        const cap = c.capH || 0;
+        const max = Math.max(1, cap * 1.15, ...horas.map(h => porHora[h]));
+        const hAgora = Math.floor(agoraMin / 60);
+        return `<div class="pg-carga" role="img" aria-label="Viagens programadas por hora hoje${cap ? `; a frota faz cerca de ${Math.round(cap)} por hora` : ""}">
+            ${cap ? `<i class="pg-carga-cap" style="bottom:${cap / max * 100}%"><span>a frota faz ~${Math.round(cap)}/h</span></i>` : ""}
+            ${horas.map(h => { const v = porHora[h], u = cap ? v / cap : 0;
+                return `<div class="pg-carga-col ${h === hAgora ? "agora" : ""}" title="${String(h).padStart(2, "0")}h: ${v} viage${v === 1 ? "m" : "ns"}${cap ? ` · ${Math.round(u * 100)}% da frota` : ""}"><i class="${u > 1 ? "vermelho" : u > 0.75 ? "ambar" : "verde"}" style="height:${v / max * 100}%"></i><span>${h}</span></div>`; }).join("")}
+        </div>`;
+    }
+
+    function htmlResumo(ativas, faixa, agoraMin) {
         const c = capacidade();
-        if (!c.n) return `<section class="card prog-capacidade"><div><h2>Capacidade</h2><p class="suave">Nenhum botão pede sozinho ainda. Escolha um botão abaixo e clique em <b>Programar</b>.</p></div></section>`;
-        const pct = c.uso != null ? Math.round(c.uso * 100) : null;
-        const cor = pct == null ? "" : pct > 100 ? "vermelho" : pct > 75 ? "ambar" : "verde";
-        return `<section class="card prog-capacidade">
-            <div><h2>Capacidade</h2>
-            <p class="prog-cap-linha"><b>${c.n}</b> programaç${c.n === 1 ? "ão ativa" : "ões ativas"} · <b>~${Math.round(c.viagensH)}</b> viagens/h programadas · ${c.capH != null ? `a frota faz <b>~${Math.round(c.capH)}</b>/h` : "sem AGVs na frota"}</p></div>
-            ${pct != null ? `<div class="prog-cap-barra ${cor}" role="img" aria-label="Frota ocupada ${pct}% pela programação"><i style="width:${Math.min(100, pct)}%"></i><span>${pct}% da frota</span></div>` : ""}
-            ${pct != null && pct > 75 ? `<p class="prog-cap-aviso">${pct > 100 ? "A programação pede mais viagens do que a frota dá conta: os pedidos vão atrasar." : "Acima de 75%: sobra pouco para os pedidos à mão e para os atrasos."} Conta com ${c.frota} AGV${c.frota === 1 ? "" : "s"} fora de manutenção, ~${Math.round(c.ocupMedia / 60 * 10) / 10} min ocupado por viagem e 75% de ocupação máxima.</p>` : ""}
+        const p = c.uso != null ? Math.round(c.uso * 100) : null;
+        const cor = p == null ? "" : p > 100 ? "vermelho" : p > 75 ? "ambar" : "verde";
+        return `<section class="card pg-resumo">
+            <div class="pg-resumo-txt">
+                <h2>Hoje</h2>
+                <div class="pg-numeros">
+                    <span><b>${c.n}</b> pede${c.n === 1 ? "" : "m"} sozinho${c.n === 1 ? "" : "s"}</span>
+                    <span><b>~${Math.round(c.viagensH)}</b> viagens/h</span>
+                    ${p != null ? `<span class="pilula ${cor}"><b>${p}%</b> da frota</span>` : `<span class="suave">${c.frota ? "" : "sem Atta na frota"}</span>`}
+                </div>
+                ${p != null && p > 75 ? `<p class="prog-cap-aviso">${p > 100 ? "A programação pede mais viagens do que a frota dá conta: os pedidos vão atrasar." : "Acima de 75%: sobra pouco para os pedidos à mão e para os atrasos."} Conta com ${c.frota} Atta fora de manutenção e ~${Math.round(c.ocupMedia / 60 * 10) / 10} min por viagem.</p>` : ""}
+                ${Despacho.lider().eu || Despacho.lider().nome ? "" : `<p class="alerta-faixa">Ninguém está despachando agora: a programação só cria pedidos enquanto alguma tela ou tablet estiver despachando.</p>`}
+            </div>
+            ${ativas.length ? htmlCarga(ativas, faixa, c, agoraMin) : `<p class="suave pg-carga-vazia">Quando um botão pedir sozinho, as viagens de cada hora aparecem aqui.</p>`}
+        </section>`;
+    }
+
+    function htmlLinha(x, faixa, agoraMin) {
+        const p = x.p;
+        const s = situacaoDe(x.posto.id, x.missao);
+        const sug = p.ativo ? sugestaoConsumo(p, pedidosDoBotao(x.posto.id, x.missao), agora()) : null;
+        const pode = podePausar(x.posto);
+        const acoes = [];
+        if (podeProgramar()) acoes.push(`<button type="button" class="btn btn-mini" data-prog="editar" data-k="${esc(x.k)}">Editar</button>`);
+        if (p.ativo && pode) {
+            if (p.pausado) acoes.push(`<button type="button" class="btn btn-mini btn-primario" data-prog="retomar" data-k="${esc(x.k)}">Retomar</button>`);
+            else acoes.push(`<button type="button" class="btn btn-mini" data-prog="pausar" data-k="${esc(x.k)}">Pausar</button>`);
+        }
+        const mais = [];
+        if (p.ativo && pode && s && ["aguardando", "devido"].includes(s.situacao) && !s.pular) mais.push(`<button type="button" data-prog="pular" data-k="${esc(x.k)}">Pular o próximo</button>`);
+        if (podeProgramar() && p.ativo) mais.push(`<button type="button" class="perigo" data-prog="desligarLinha" data-k="${esc(x.k)}">Desligar</button>`);
+        const cor = !s ? "" : s.situacao === "pausado" ? "ambar" : ["fora", "manual"].includes(s.situacao) ? "" : "verde";
+        return `<div class="pg-linha ${p.pausado ? "pausada" : ""} ${editando === x.k ? "editando" : ""}" data-k="${esc(x.k)}">
+            <div class="pg-rot"><b>${esc(x.rotulo)}</b><small>${esc(x.posto.nome || x.posto.id)} · ${esc(comoPede(p))}</small>
+                ${sug ? `<small class="pg-sug">${esc(sug.texto)}.${sug.dura && podeProgramar() ? ` <button type="button" class="btn-link" data-prog="ajustar" data-k="${esc(x.k)}" data-dura="${sug.dura}">Ajustar para ${num(sug.dura)} min</button>` : ""}</small>` : ""}</div>
+            ${htmlPista(x, faixa, agoraMin)}
+            <div class="pg-agora-txt"><span class="pilula ${cor}">${esc(textoAgora(s))}</span></div>
+            <div class="pg-acoes">${acoes.join("")}${mais.length ? `<details class="mt-mais"><summary class="btn btn-icone btn-mini" aria-label="Mais" title="Mais"><svg class="icone" viewBox="0 0 24 24"><path d="M5 12h.01M12 12h.01M19 12h.01"/></svg></summary><div class="mt-mais-menu">${mais.join("")}</div></details>` : ""}</div>
+        </div>`;
+    }
+
+    function htmlDia(todas, faixa, agoraMin) {
+        const ativas = todas.filter(x => x.p && x.p.ativo);
+        const sem = todas.filter(x => !x.p || !x.p.ativo);
+        const horas = [];
+        for (let h = faixa.ini; h <= faixa.fim; h += 60) horas.push(h);
+        const passoH = (faixa.fim - faixa.ini) / 60 > 14 ? 2 : 1;
+        const cabeca = `<div class="pg-cabeca"><div></div><div class="pg-horas">${horas.filter((h, i) => i % passoH === 0).map(h => `<span style="left:${pct(h, faixa.ini, faixa.fim)}%">${hhmmDe(h).slice(0, 2)}h</span>`).join("")}</div><div></div><div></div></div>`;
+        // por posto
+        const porPosto = new Map();
+        ativas.forEach(x => { if (!porPosto.has(x.posto.id)) porPosto.set(x.posto.id, []); porPosto.get(x.posto.id).push(x); });
+        return `<section class="card pg-dia">
+            <div class="card-barra"><div><h2>O dia de cada botão</h2><div class="card-sub">Cada traço é um pedido que sai sozinho. Faixa clara: o horário em que vale; listrado: intervalo do calendário.</div></div></div>
+            ${ativas.length ? cabeca + [...porPosto.values()].map(l => l.map(x => htmlLinha(x, faixa, agoraMin)).join("")).join("") : `<p class="suave pg-nada">Nenhum botão pede sozinho ainda. Escolha um abaixo e clique em <b>Programar</b>.</p>`}
+            ${sem.length ? `<details class="pg-sem" ${ativas.length ? "" : "open"}><summary>${sem.length} botõ${sem.length === 1 ? "ão" : "es"} ainda não pede${sem.length === 1 ? "" : "m"} sozinho${sem.length === 1 ? "" : "s"}</summary>
+                <div class="pg-sem-lista">${sem.map(x => `<div class="pg-sem-item ${x.troca ? "troca" : ""}"><span><b>${esc(x.rotulo)}</b><small>${esc(x.posto.nome || x.posto.id)} · ${esc(x.troca ? "Carrinho 1, 2, 1, 2… (corrige no tablet)" : x.sub)}</small></span>
+                    ${podeProgramar() ? `<button type="button" class="btn btn-mini" data-prog="editar" data-k="${esc(x.k)}">Programar</button>` : ""}</div>`).join("")}</div></details>` : ""}
         </section>`;
     }
 
@@ -685,13 +927,15 @@
         const turnosCal = typeof Calendario !== "undefined" ? Calendario.atual().turnos : [];
         const temIntervalos = typeof Calendario !== "undefined" && Calendario.atual().intervalos.some(i => !i.postos.length || i.postos.includes(posto.id));
         const pode = podeProgramar();
+        const troca = b.missao === TROCA;
         const campo = (nome, rot, valor, extra = "") => `<label class="campo"><span>${rot}</span><input type="number" data-prog-campo="${nome}" value="${esc(valor ?? "")}" ${extra} ${pode ? "" : "disabled"}></label>`;
         return `<div class="prog-editor" data-prog-editor="${esc(posto.id)}|${esc(b.missao)}">
+            ${troca ? `<p class="mt-nota">A cada pedido, o Atta leva o carrinho em uso; o outro passa a ser o da vez (${esc((posto.carrinhos || []).map(c => c.nome).join(", "))}, …). No tablet, “Estou usando este” corrige a vez.</p>` : ""}
             <fieldset class="prog-modos"><legend>Como pedir</legend>
-                ${Object.entries(MODOS).map(([v, t]) => `<label class="prog-modo"><input type="radio" name="progModo" data-prog-campo="modo" value="${v}" ${p.modo === v ? "checked" : ""} ${pode ? "" : "disabled"}><span><b>${t}</b><small class="suave">${v === "consumo" ? "pede de novo para chegar antes do material acabar" : v === "intervalo" ? "conta do último pedido deste botão" : "nas horas que você escolher"}</small></span></label>`).join("")}
+                ${Object.entries(MODOS).map(([v, t]) => `<label class="prog-modo ${p.modo === v ? "ativo" : ""}"><input type="radio" name="progModo" data-prog-campo="modo" value="${v}" ${p.modo === v ? "checked" : ""} ${pode ? "" : "disabled"}><span><b>${t}</b><small class="suave">${v === "consumo" ? (troca ? "troca quando o carrinho acaba" : "pede de novo para chegar antes do material acabar") : v === "intervalo" ? "conta do último pedido" : "nas horas que você escolher"}</small></span></label>`).join("")}
             </fieldset>
             <div class="prog-campos">
-                ${p.modo === "consumo" ? campo("dura_min", "O material dura (min)", p.dura_min, 'min="0.5" step="0.5"') + campo("folga_min", "Chegar com folga de (min)", p.folga_min, 'min="0" step="0.5"') : ""}
+                ${p.modo === "consumo" ? campo("dura_min", troca ? "Um carrinho dura (min)" : "O material dura (min)", p.dura_min, 'min="0.5" step="0.5"') + campo("folga_min", "Chegar com folga de (min)", p.folga_min, 'min="0" step="0.5"') : ""}
                 ${p.modo === "intervalo" ? campo("intervalo_min", "A cada (min)", p.intervalo_min, 'min="1" step="1"') : ""}
                 ${p.modo === "horarios" ? `<div class="campo prog-horarios"><span>Horários</span><div>${p.horarios.map((h, i) => `<span class="pilula prog-hora">${esc(h)}${pode ? `<button type="button" data-prog="tirarHora" data-i="${i}" aria-label="Tirar ${esc(h)}">×</button>` : ""}</span>`).join("")}
                     ${pode ? `<input type="time" data-prog-campo="novaHora" aria-label="Novo horário"><button type="button" class="btn btn-mini" data-prog="maisHora">+ horário</button>` : ""}</div></div>` : ""}
@@ -704,13 +948,21 @@
                     ${p.pausar_intervalos ? campo("abastecer_min", "Abastecer antes da volta (min)", p.abastecer_min || "", 'min="0" max="60" step="1" placeholder="não"') : ""}` : ""}
                 ${p.modo !== "horarios" ? `<label class="campo"><span>Primeiro pedido do dia</span><select data-prog-campo="primeiro" ${pode ? "" : "disabled"}><option value="janela" ${p.primeiro === "janela" ? "selected" : ""}>Assim que o horário começa</option><option value="manual" ${p.primeiro === "manual" ? "selected" : ""}>Só depois que alguém pedir à mão</option></select></label>` : ""}
             </div>
-            <p class="prog-previa" id="progPrevia">${esc(previa(posto, b))}</p>
+            <div class="pg-previa"><div id="progPreviaDia">${htmlPreviaDia(posto)}</div><p class="prog-previa" id="progPrevia">${esc(previa(posto, b))}</p></div>
             <div class="prog-editor-acoes">
                 ${pode ? `<button type="button" class="btn btn-primario" data-prog="salvar">Salvar</button>` : ""}
                 <button type="button" class="btn" data-prog="fechar">${pode ? "Cancelar" : "Fechar"}</button>
                 ${pode && programa(posto.id, b.missao)?.ativo ? `<button type="button" class="btn btn-perigo-suave" data-prog="desligar">Desligar</button>` : ""}
             </div>
         </div>`;
+    }
+    // prévia do dia (a linha do tempo deste rascunho)
+    function htmlPreviaDia(posto) {
+        const x = { p: normalizar(Object.assign({}, rascunho, { ativo: true })), posto };
+        const faixa = faixaDoDia([x]);
+        const n = marcasHoje(x.p, posto.id).marcas.length;
+        const agoraMin = local(agora(), FUSO).min;
+        return `<div class="pg-previa-cab"><span>Hoje</span><b>${n} pedido${n === 1 ? "" : "s"}</b><span class="suave">${hhmmDe(faixa.ini)}–${hhmmDe(faixa.fim)}</span></div>${htmlPista(x, faixa, agoraMin)}`;
     }
 
     // "Com a viagem de hoje (~2 min), pede 2 min depois de cada entrega: ~12 viagens/h. A frota fica em 85%."
@@ -731,7 +983,6 @@
             if (!p.horarios.length) return "Coloque pelo menos um horário.";
             txt = `${p.horarios.length} pedido${p.horarios.length === 1 ? "" : "s"} por dia (${p.horarios.join(", ")}). Horário perdido há mais de 10 min é pulado, não acumula.`;
         }
-        // capacidade com esta programação no lugar da atual
         const antiga = programa(posto.id, b.missao);
         const salvo = programas;
         programas = programas.filter(x => x !== antiga).concat([Object.assign({}, p, { posto: posto.id, missao: b.missao, ativo: true, pausado: false })]);
@@ -758,55 +1009,48 @@
         return r;
     }
 
-    function htmlPosto(posto) {
-        const botoes = (posto.botoes || []).filter(b => b.missao);
-        if (!botoes.length) return "";
-        const linhas = botoes.map(b => {
-            const p = programa(posto.id, b.missao);
-            const s = p ? situacaoDe(posto.id, b.missao) : null;
-            const k = chave(posto.id, b.missao);
-            const sug = p && p.ativo ? sugestaoConsumo(p, pedidosDoBotao(posto.id, b.missao), agora()) : null;
-            const acoes = [];
-            if (podeProgramar()) acoes.push(`<button type="button" class="btn btn-mini" data-prog="editar" data-k="${esc(k)}">${p ? "Editar" : "Programar"}</button>`);
-            if (p && p.ativo && podePausar(posto)) {
-                if (p.pausado) acoes.push(`<button type="button" class="btn btn-mini btn-primario" data-prog="retomar" data-k="${esc(k)}">Retomar</button>`);
-                else acoes.push(`<button type="button" class="btn btn-mini" data-prog="pausar" data-k="${esc(k)}">Pausar</button>`);
-                if (s && ["aguardando", "devido"].includes(s.situacao) && !s.pular) acoes.push(`<button type="button" class="btn btn-mini" data-prog="pular" data-k="${esc(k)}">Pular o próximo</button>`);
-            }
-            return `<div class="prog-linha ${p && p.ativo ? (p.pausado ? "pausada" : "ativa") : "sem"}" data-k="${esc(k)}">
-                <div class="prog-botao"><b>${esc(b.rotulo)}</b><span class="suave">${esc(b.missao)} · ${esc(Despacho.nomeMissao(b.missao))}</span></div>
-                <div class="prog-como">${esc(comoPede(p))}${p && p.ativo ? `<small class="suave">${esc(janelaTexto(p))}</small>` : ""}</div>
-                <div class="prog-agora">${p && p.ativo ? `<span class="pilula ${s.situacao === "pausado" ? "ambar" : s.situacao === "fora" || s.situacao === "manual" ? "" : "verde"}">${esc(textoAgora(s))}</span>` : `<span class="suave">—</span>`}</div>
-                <div class="prog-acoes">${acoes.join("")}</div>
-                ${sug ? `<div class="prog-sugestao">${esc(sug.texto)}.${sug.dura && podeProgramar() ? ` <button type="button" class="btn-link" data-prog="ajustar" data-k="${esc(k)}" data-dura="${sug.dura}">Ajustar para ${num(sug.dura)} min</button>` : ""}</div>` : ""}
-                ${editando === k ? htmlEditor(posto, b) : ""}
-            </div>`;
-        }).join("");
-        return `<section class="card prog-posto"><div class="card-barra"><div><h2>${esc(posto.nome)} <span class="suave">${esc(posto.id)}</span></h2></div></div>
-            <div class="prog-linhas">${linhas}</div></section>`;
-    }
-
     const NOMES_EVENTO = { criada: "programou", editada: "mudou a programação", desligada: "desligou", pausada: "pausou", retomada: "retomou",
-        pulada: "pediu para pular o próximo", pulou: "pulou um pedido", adiantada: "pediu à mão antes da hora", pedido: "criou o pedido" };
+        pulada: "pediu para pular o próximo", pulou: "pulou um pedido", adiantada: "pediu à mão antes da hora", pedido: "criou o pedido", carrinho: "marcou o carrinho em uso" };
     function htmlRegistro() {
         const itens = eventos.slice(0, 40);
-        return `<section class="card prog-registro"><div class="card-barra"><div><h2>Registro</h2><div class="card-sub">Quem programou, pausou, retomou, pulou ou adiantou</div></div></div>
+        return `<details class="card pg-registro"><summary><b>Registro</b><span class="suave">quem programou, pausou, retomou, pulou ou adiantou${itens.length ? ` · ${itens.length} mais recentes` : ""}</span></summary>
             ${itens.length ? `<ul class="prog-eventos">${itens.map(ev => `<li><span class="mono suave">${esc(new Date(ev.em).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }))}</span>
-                <span><b>${esc(ev.pessoa || ev.por_nome || "—")}</b> ${esc(NOMES_EVENTO[ev.tipo] || ev.tipo)} · ${esc(ev.posto)} · ${esc(ev.missao)}${ev.motivo ? ` (${esc(ev.motivo)})` : ""}${ev.pedido ? ` <span class="suave">#${esc(ev.pedido)}</span>` : ""}</span></li>`).join("")}</ul>`
-                : `<p class="suave">Nada ainda.</p>`}</section>`;
+                <span><b>${esc(ev.pessoa || ev.por_nome || "—")}</b> ${esc(NOMES_EVENTO[ev.tipo] || ev.tipo)} · ${esc(ev.posto)} · ${esc(ev.missao === TROCA ? "troca alternada" : ev.missao)}${ev.motivo ? ` (${esc(ev.motivo)})` : ""}${ev.pedido ? ` <span class="suave">#${esc(ev.pedido)}</span>` : ""}</span></li>`).join("")}</ul>`
+                : `<p class="suave">Nada ainda.</p>`}</details>`;
+    }
+
+    function htmlPainelEditor() {
+        if (!editando) return "";
+        const [postoId, missao] = editando.split("|");
+        const posto = Despacho.postos().find(p => p.id === postoId);
+        const b = missao === TROCA ? { missao: TROCA, rotulo: "Troca alternada" } : posto?.botoes.find(x => x.missao === missao);
+        if (!posto || !b) return "";
+        return `<aside class="pg-painel" role="dialog" aria-labelledby="pgPainelTit">
+            <div class="pg-painel-topo"><div><span class="suave">${esc(posto.nome || posto.id)}</span><h2 id="pgPainelTit">${esc(b.rotulo || b.missao)}</h2></div>
+                <button type="button" class="btn btn-icone" data-prog="fechar" aria-label="Fechar">${ui.icone("x")}</button></div>
+            ${htmlEditor(posto, b)}
+        </aside>`;
     }
 
     function desenhar() {
         const caixa = document.getElementById("programacaoConteudo");
         if (!caixa || !document.getElementById("programacao")?.classList.contains("ativa")) return;
-        const postos = Despacho.postos();
-        const corpo = postos.map(htmlPosto).filter(Boolean).join("");
-        const html = htmlCapacidade() + (corpo || `<p class="suave rotina-vazio">Nenhum posto com botões. Cadastre os postos e os botões em Operação › Postos.</p>`) +
-            (Despacho.lider().eu || Despacho.lider().nome ? "" : `<p class="alerta-faixa">Ninguém está despachando agora: a programação só cria pedidos enquanto alguma tela ou tablet estiver despachando.</p>`) + htmlRegistro();
-        // não redesenha por cima de quem está digitando no editor
+        // não redesenha por cima de quem está digitando no editor, nem com um menu aberto
         const foco = document.activeElement;
         if (editando && foco && caixa.contains(foco) && foco.closest(".prog-editor")) return;
+        if (caixa.querySelector(".pg-dia .mt-mais[open]")) return;
+        const todas = linhas();
+        const ativas = todas.filter(x => x.p && x.p.ativo);
+        const faixa = faixaDoDia(ativas);
+        const agoraMin = local(agora(), FUSO).min;
+        const aberto = caixa.querySelector(".pg-sem")?.open;
+        const registroAberto = caixa.querySelector(".pg-registro")?.open;
+        const html = (todas.length ? htmlResumo(ativas, faixa, agoraMin) + htmlDia(todas, faixa, agoraMin)
+            : `<p class="suave rotina-vazio">Nenhum posto com botões. Cadastre os postos e os botões em Operação › Postos.</p>`) + htmlRegistro() + htmlPainelEditor();
         ui.trocarHtml(caixa, html);
+        if (aberto) caixa.querySelector(".pg-sem")?.setAttribute("open", "");
+        if (registroAberto) caixa.querySelector(".pg-registro")?.setAttribute("open", "");
+        document.body.classList.toggle("pg-editando", Boolean(editando));
     }
 
     async function abrir() {
@@ -823,7 +1067,7 @@
         const cal = typeof Calendario !== "undefined" ? Calendario.atual().turnos.map(t => t.id) : [];
         rascunho = p ? { modo: p.modo, dura_min: p.dura_min ?? 5, folga_min: p.folga_min ?? 1, intervalo_min: p.intervalo_min ?? 30, horarios: p.horarios.slice(), inicio: p.inicio, fim: p.fim, dias: p.dias.slice(), primeiro: p.primeiro,
                 turnos: (p.turnos || []).slice(), pausar_intervalos: p.pausar_intervalos !== false, abastecer_min: p.abastecer_min || 0 }
-            : { modo: "consumo", dura_min: 5, folga_min: 1, intervalo_min: 30, horarios: ["07:30"], inicio: "07:00", fim: "17:00", dias: [1, 2, 3, 4, 5], primeiro: "janela",
+            : { modo: "consumo", dura_min: missao === TROCA ? 40 : 5, folga_min: 1, intervalo_min: 30, horarios: ["07:30"], inicio: "07:00", fim: "17:00", dias: [1, 2, 3, 4, 5], primeiro: "janela",
                 turnos: cal, pausar_intervalos: true, abastecer_min: 0 };
     }
 
@@ -838,12 +1082,13 @@
         const b = e.target.closest("[data-prog]");
         if (!b || !b.closest("#programacao")) return;
         const acao = b.dataset.prog;
+        b.closest("details.mt-mais")?.removeAttribute("open");
         const k = b.dataset.k || b.closest("[data-prog-editor]")?.dataset.progEditor || editando;
         const [postoId, missao] = String(k || "").split("|");
         const posto = Despacho.postos().find(p => p.id === postoId);
         const ed = b.closest(".prog-editor");
         if (ed) rascunho = lerEditor(ed);
-        if (acao === "editar") { editando = k; iniciarRascunho(postoId, missao); desenhar(); document.querySelector("#programacao .prog-editor")?.scrollIntoView({ block: "nearest" }); return; }
+        if (acao === "editar") { editando = k; iniciarRascunho(postoId, missao); desenhar(); setTimeout(() => document.querySelector("#programacao .pg-painel input, #programacao .pg-painel select")?.focus(), 30); return; }
         if (acao === "fechar") { editando = null; rascunho = null; desenhar(); return; }
         if (acao === "maisHora") {
             const h = ed.querySelector('[data-prog-campo="novaHora"]').value;
@@ -851,11 +1096,13 @@
             redesenharEditor(); return;
         }
         if (acao === "tirarHora") { rascunho.horarios.splice(Number(b.dataset.i), 1); redesenharEditor(); return; }
-        if (acao === "salvar" || acao === "desligar") {
-            if (acao === "desligar" && !await ui.confirmar({ titulo: "Desligar a programação", texto: "Este botão deixa de pedir sozinho. Os pedidos que já saíram continuam.", confirmar: "Desligar", perigo: true })) return;
-            const r = await salvar(postoId, missao, cfgParaSalvar(rascunho, acao === "salvar"));
+        if (acao === "salvar" || acao === "desligar" || acao === "desligarLinha") {
+            const desligar = acao !== "salvar";
+            if (desligar && !await ui.confirmar({ titulo: "Desligar a programação", texto: "Este botão deixa de pedir sozinho. Os pedidos que já saíram continuam.", confirmar: "Desligar", perigo: true })) return;
+            const base = acao === "desligarLinha" ? (() => { iniciarRascunho(postoId, missao); return rascunho; })() : rascunho;
+            const r = await salvar(postoId, missao, cfgParaSalvar(base, !desligar));
             if (!r.ok) { ui.aviso(r.erro, "erro"); return; }
-            ui.aviso(acao === "salvar" ? "Programação salva." : "Programação desligada.", "sucesso");
+            ui.aviso(desligar ? "Programação desligada." : "Programação salva.", "sucesso");
             editando = null; rascunho = null; desenhar();
             return;
         }
@@ -868,7 +1115,7 @@
         }
         if (!posto) return;
         if (acao === "pausar") {
-            const v = await ui.formulario({ titulo: `Pausar · ${postoId} · ${missao}`, confirmar: "Pausar", campos: [{ nome: "motivo", rotulo: "Por quê?", tipo: "radio", opcoes: MOTIVOS, valor: "linha parada" }] });
+            const v = await ui.formulario({ titulo: `Pausar · ${postoId} · ${missao === TROCA ? "troca alternada" : missao}`, confirmar: "Pausar", campos: [{ nome: "motivo", rotulo: "Por quê?", tipo: "radio", opcoes: MOTIVOS, valor: "linha parada" }] });
             if (!v) return;
             const r = await pausar(postoId, missao, true, v.motivo);
             if (!r.ok) ui.aviso(r.erro, "erro");
@@ -882,7 +1129,7 @@
         if (!el) return;
         const [postoId, missao] = el.dataset.progEditor.split("|");
         const posto = Despacho.postos().find(p => p.id === postoId);
-        const b = posto?.botoes.find(x => x.missao === missao);
+        const b = missao === TROCA ? { missao: TROCA, rotulo: "Troca alternada" } : posto?.botoes.find(x => x.missao === missao);
         if (!b) return;
         const div = document.createElement("div");
         div.innerHTML = htmlEditor(posto, b);
@@ -895,13 +1142,18 @@
         if (["modo", "turno", "pausar_intervalos"].includes(e.target.dataset.progCampo)) return;
         const [postoId, missao] = ed.dataset.progEditor.split("|");
         const posto = Despacho.postos().find(p => p.id === postoId);
-        const b = posto?.botoes.find(x => x.missao === missao);
+        const b = missao === TROCA ? { missao: TROCA } : posto?.botoes.find(x => x.missao === missao);
         const pv = document.getElementById("progPrevia");
         if (pv && b) pv.textContent = previa(posto, b);
+        const dia = document.getElementById("progPreviaDia");
+        if (dia && posto) dia.innerHTML = htmlPreviaDia(posto);
     });
     document.addEventListener("change", e => {
         const ed = e.target.closest("#programacao .prog-editor");
-        if (ed && ["modo", "turno", "pausar_intervalos"].includes(e.target.dataset.progCampo)) { rascunho = lerEditor(ed); redesenharEditor(); }
+        if (ed && ["modo", "turno", "pausar_intervalos", "dia"].includes(e.target.dataset.progCampo)) { rascunho = lerEditor(ed); redesenharEditor(); }
+    });
+    document.addEventListener("keydown", e => {
+        if (e.key === "Escape" && editando && document.getElementById("programacao")?.classList.contains("ativa") && !document.querySelector(".modal-overlay.ativo")) { editando = null; rascunho = null; desenhar(); }
     });
 
     function iniciar() {
@@ -922,6 +1174,7 @@
     raiz.Programacao = Object.assign({}, Nucleo, {
         iniciar, carregar, abrir, desenhar, verificar, salvar, pausar, pular, ajustarConsumo, situacaoDe, programa, textoAgora, comoPede,
         htmlTablet, htmlPessoas, podePausar, podeProgramar, aoPedidoManual, capacidade, ouvir: f => ouvintes.add(f),
+        acoesTablet, htmlTabletTroca, carrinhoAtual, definirCarrinho, proximaRotaDoPosto, marcasHoje, TROCA,
         lista: () => programas.slice(), eventos: () => eventos.slice(), pessoas: () => pessoas.slice()
     });
     setTimeout(iniciar, 0);

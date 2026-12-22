@@ -45,7 +45,7 @@ const Planta3D = (function () {
             leitorGlb = Promise.all([import(base + "loaders/GLTFLoader.js"), import(base + "loaders/DRACOLoader.js")]).then(([g, d]) => {
                 const leitor = new g.GLTFLoader();
                 const draco = new d.DRACOLoader();
-                draco.setDecoderPath(window.ECITON_DRACO_URL || "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/libs/draco/gltf/");
+                draco.setDecoderPath(window.ECITON_DRACO_URL || new URL("vendor/three/addons/libs/draco/gltf/", document.baseURI).href);   // 0.37: cópia local
                 leitor.setDRACOLoader(draco);
                 return leitor;
             }).catch(erro => { leitorGlb = null; throw erro; });
@@ -362,7 +362,25 @@ const Planta3D = (function () {
         }
     };
     // Pisos (altura 0): pintura no chão
-    const PISO = { CORREDOR: 1, DEMARCACAO: 1, ZONA_LENTA: 1, ZONA_PROIBIDA: 1, AREA_LIVRE: 1, FAIXA_PEDESTRE: 1, CRUZAMENTO_EMPILHADEIRA: 1 };
+    const PISO = { CORREDOR: 1, DEMARCACAO: 1, ZONA_LENTA: 1, ZONA_PROIBIDA: 1, AREA_LIVRE: 1, FAIXA_PEDESTRE: 1, CRUZAMENTO_EMPILHADEIRA: 1, AREA_TRABALHO: 1 };
+
+    // 0.37: o nome da área pintado no chão (textura de canvas do tamanho da área)
+    function texturaNome(nome, largura, profundidade) {
+        const escala = 64, W = Math.max(64, Math.min(2048, Math.round(largura * escala))), H = Math.max(64, Math.min(2048, Math.round(profundidade * escala)));
+        const c = document.createElement("canvas");
+        c.width = W; c.height = H;
+        const x = c.getContext("2d");
+        const texto = String(nome).toUpperCase();
+        let tam = Math.min(H * 0.34, W * 0.9 / Math.max(1, texto.length * 0.62));
+        x.font = `700 ${tam}px "IBM Plex Sans", system-ui, sans-serif`;
+        x.fillStyle = "rgba(31, 102, 214, 0.78)";
+        x.textAlign = "center"; x.textBaseline = "middle";
+        x.fillText(texto, W / 2, H / 2);
+        const t = new THREE.CanvasTexture(c);
+        t.colorSpace = THREE.SRGBColorSpace;
+        t.anisotropy = 4;
+        return t;
+    }
 
     function texturaListras(cor1, cor2, n = 8, diagonal = true) {
         const c = document.createElement("canvas");
@@ -673,6 +691,10 @@ const Planta3D = (function () {
                     if (o.tipo === "CORREDOR") g.add(pisoPintado(o, mat(estado.escuro ? COR.corredorEscuro : COR.corredor, { roughness: 0.9 }), 0.003));
                     else if (o.tipo === "DEMARCACAO") g.add(pisoPintado(o, mat(0xF2B705, { roughness: 0.7 }), 0.006));   // 0.33: faixa amarela no chão
                     else if (o.tipo === "ZONA_LENTA") g.add(pisoPintado(o, new THREE.MeshStandardMaterial({ color: 0xF2B705, transparent: true, opacity: 0.22, depthWrite: false })));
+                    else if (o.tipo === "AREA_TRABALHO") {
+                        g.add(pisoPintado(o, new THREE.MeshStandardMaterial({ color: 0x1F66D6, transparent: true, opacity: 0.08, depthWrite: false }), 0.002));
+                        if (o.nome) g.add(pisoPintado(o, new THREE.MeshBasicMaterial({ map: texturaNome(o.nome, o.largura, o.profundidade), transparent: true, depthWrite: false }), 0.007));
+                    }
                     else if (o.tipo === "ZONA_PROIBIDA") { const t = texProib.clone(); t.repeat.set(o.largura / 1.2, o.profundidade / 1.2); t.needsUpdate = true; g.add(pisoPintado(o, new THREE.MeshStandardMaterial({ map: t, transparent: true, depthWrite: false }))); }
                     else if (o.tipo === "AREA_LIVRE") { const t = texLivre.clone(); t.repeat.set(o.largura / 1.2, o.profundidade / 1.2); t.needsUpdate = true; g.add(pisoPintado(o, new THREE.MeshStandardMaterial({ map: t, transparent: true, depthWrite: false }))); }
                     else if (o.tipo === "CRUZAMENTO_EMPILHADEIRA") {

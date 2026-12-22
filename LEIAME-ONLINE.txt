@@ -1,4 +1,4 @@
-ECITON 0.34 — VERSÃO ONLINE (Vercel + Supabase + EMQX na nuvem)
+ECITON 0.37 — VERSÃO ONLINE (Vercel + Supabase + EMQX na nuvem)
 =================================================================
 
 O site inteiro (abra o index.html). O broker é o EMQX na nuvem e o login e os
@@ -6,6 +6,24 @@ dados são do Supabase: o modo de produção normal.
 
 O QUE HÁ DE NOVO
 ----------------
+- 0.37: áreas de trabalho com nome, folga lateral, planta em PDF, replay
+  do turno, modo TV (#tv), instalar como aplicativo, cópia dos dados,
+  planta no celular. O desenho do DXF vai para o Storage (bucket
+  "desenhos", criado pelo 01_esquema.sql). Suba a pasta inteira, com
+  vendor/, manifest.webmanifest e sw.js. Veja LEIAME-0.37.md.
+- 0.36: planos Silver, Gold e Platinum (Base/Pro → Gold, Fábrica →
+  Platinum); a Tabela da E4M edita os planos da licença e do site de
+  vendas. Banco: rode 01_esquema.sql, depois 06_e4m.sql (novo, só na
+  nuvem da E4M) e 05_licencas.sql. Publique de novo as funções mira e
+  licenca. Pacote novo servidor-fabrica (tudo dentro da fábrica).
+  Veja LEIAME-0.36.md (a lista do que fazer está no fim).
+- 0.35 (licença): licença mensal por plano + Atta, com aviso 15 dias
+  antes, 5 dias de carência e modo restrito (os Atta terminam o que
+  estão fazendo e param; frota, emergência e manual sempre liberados).
+  Painel "Clientes e licenças" no menu da E4M (só o fornecedor).
+  Banco: rode 01_esquema.sql e, SÓ na nuvem da E4M, 05_licencas.sql;
+  publique a função banco/licenca (Verify JWT desligado) e ponha a
+  chave privada nos Secrets. Veja LEIAME-0.35.md (passo a passo).
 - 0.34 (nuvem): o Sair fica sempre à vista no pé do menu; a planta se
   atualiza sozinha em todas as telas (publicação para todos, rascunho
   para quem edita), sem recarregar. Só o site muda. Veja LEIAME-0.34.md.

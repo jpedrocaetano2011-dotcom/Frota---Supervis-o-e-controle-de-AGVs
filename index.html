@@ -4,17 +4,27 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>E4M · Supervisão de frota</title>
-<!-- 0.16: a vista 3D baixa a Three.js (MIT) só quando alguém abre o 3D -->
-<script type="importmap">{ "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.min.js", "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/" } }</script>
+<!-- 0.37: instala como aplicativo (PWA) -->
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="theme-color" content="#0B111A">
+<link rel="apple-touch-icon" href="img/icone-apple-180.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<!-- 0.16: a vista 3D carrega a Three.js (MIT) só quando alguém abre o 3D; 0.37: a cópia local, em vendor/ -->
+<script type="importmap">{ "imports": { "three": "./vendor/three/three.module.min.js", "three/addons/": "./vendor/three/addons/" } }</script>
 <link rel="icon" type="image/png" href="data:image/png;base64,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">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+<!-- 0.37: fontes e bibliotecas locais (vendor/): o Eciton abre sem internet no servidor da fábrica -->
+<link rel="stylesheet" href="vendor/fontes/plex.css">
 <link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="style-operacao.css">
+<link rel="stylesheet" href="style-estudos.css">
+<link rel="stylesheet" href="style-e4m.css">
 <link rel="stylesheet" href="eciton-visual.css">
 <link rel="stylesheet" href="supervisao.css">
+<link rel="stylesheet" href="telas-038.css">
 <script src="ui.js"></script>
 <script src="config.js"></script>
+<script src="versao.js"></script>
+<script src="licenca-chave.js"></script>
 <script src="nuvem.js"></script>
 </head>
 <body>
@@ -68,6 +78,8 @@
         <a href="#" class="menu-item" data-tela="postos"><svg class="icone" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21s-7-6.2-7-11.5a7 7 0 0 1 14 0C19 14.8 12 21 12 21zM12 7a2.5 2.5 0 1 0 0 5a2.5 2.5 0 1 0 0-5z"/></svg><span>Postos</span></a>
         <a href="#" class="menu-item" data-tela="missoes"><svg class="icone" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 21V4h11l-2 4 2 4H5"/></svg><span>Missões</span></a>
         <a href="#" class="menu-item" data-tela="indicadores"><svg class="icone" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V4M4 20h16M8 16v-5M12 16V8M16 16v-3M20 16V6"/></svg><span>Indicadores</span></a>
+        <a href="#" class="menu-item" data-tela="replay"><svg class="icone" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12a8 8 0 1 0 2.4-5.7M4 4v4h4M10 9l5 3-5 3z"/></svg><span>Replay do turno</span></a>
+        <a href="#" class="menu-item" data-tela="tv"><svg class="icone" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h18v12H3zM8 21h8M12 17v4"/></svg><span>Modo TV</span></a>
         <a href="#" class="menu-item" data-tela="linhaTempo"><svg class="icone" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3v18M6 7h0M6 12h0M6 17h0M10 7h10M10 12h7M10 17h9"/><circle cx="6" cy="7" r="1.6"/><circle cx="6" cy="12" r="1.6"/><circle cx="6" cy="17" r="1.6"/></svg><span>Histórico da frota</span></a>
 
         <div class="menu-divider"></div>
@@ -81,6 +93,7 @@
         <!-- 0.22: o estudo de frota é da E4M (o fornecedor); o cliente vê o relatório pelo link -->
         <div class="menu-divider so-fornecedor"></div>
         <div class="menu-titulo so-fornecedor">E4M</div>
+        <a href="#" class="menu-item so-fornecedor" data-tela="licencas"><svg class="icone" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3h10l4 4v14H3V3h4zM7 3v5h8V3M8 13h8M8 17h5"/></svg><span>Clientes e licenças</span></a>
         <a href="#" class="menu-item so-fornecedor" data-tela="estudos"><svg class="icone" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h16M6 16l4-5 3 3 5-7M18 7h-3M18 7v3"/></svg><span>Estudos de frota</span></a>
         <a href="#" class="menu-item menu-sub so-fornecedor" data-tela="estudo"><svg class="icone" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3h18v18H3zM8 15l3-4 2 2 3-4"/></svg><span>Estudo desta planta</span></a>
     </nav>
@@ -88,6 +101,7 @@
     <div class="sidebar-footer">
         <div class="sidebar-mqtt"><span class="status-dot vermelho" id="sidebarMqttDot"></span><span id="sidebarMqtt">MQTT desconectado</span></div>
         <button type="button" class="btn-tema" data-acao-tema>Tema escuro</button>
+        <button type="button" class="btn-tema btn-tour" data-acao-tour>Rever o tour</button>
     </div>
 </aside>
 
@@ -147,16 +161,20 @@
          ROTINA: BERÇOS E TURNOS
          ======================================================== -->
     <section id="rotina" class="tela">
-        <section class="card card-sem-padding cal-card" aria-label="Calendário da fábrica">
-            <div class="card-barra"><div><h2>Calendário da fábrica</h2><div class="card-sub">Turnos, intervalos e paradas da planta inteira. Cada AGV escolhe, logo abaixo, em quais turnos trabalha. No intervalo em que a frota vai para o berço, ela termina a entrega, vai e volta sozinha no fim.</div></div></div>
-            <div id="calendarioFabrica" class="cal-conteudo"></div>
+        <section class="card card-sem-padding tb-dia" aria-label="Hoje">
+            <div class="card-barra"><div><h2>Hoje</h2><div class="card-sub">Os turnos, intervalos e paradas da fábrica, e quando cada Atta trabalha.</div></div></div>
+            <div id="rotinaDia" class="tb-dia-conteudo"></div>
         </section>
+        <details class="card card-sem-padding cal-card" id="calDetalhes" aria-label="Calendário da fábrica">
+            <summary class="card-barra tb-cal-resumo"><div><h2>Calendário da fábrica</h2><div class="card-sub">Mudar turnos, intervalos e paradas da planta inteira. No intervalo em que a frota vai para o berço, ela termina a entrega, vai e volta sozinha no fim.</div></div><span class="tb-cal-abrir">mudar</span></summary>
+            <div id="calendarioFabrica" class="cal-conteudo"></div>
+        </details>
         <div class="rotina-grade">
             <section class="card card-sem-padding" aria-label="Turnos dos AGVs">
                 <div class="card-barra">
                     <div><h2>Turno de cada AGV</h2><div class="card-sub">Fim de turno (horário ou botão): termina a missão em andamento, guarda o resto da fila e vai para o berço. Início: a fila volta a andar.</div></div>
                 </div>
-                <div id="rotinaAgvs" class="rotina-agvs"></div>
+                <div id="rotinaAgvs" class="rotina-agvs tb-agvs"></div>
             </section>
             <section class="card card-sem-padding rotina-lado" aria-label="Berços">
                 <div class="card-barra"><div><h2>Berços</h2><div class="card-sub">Casa e carregador dos AGVs. Crie em Planta › Berço.</div></div></div>
@@ -164,6 +182,7 @@
                 <div id="rotinaBercos" class="rotina-bercos"></div>
             </section>
         </div>
+        <div id="rotinaPainel" hidden></div>
     </section>
 
     <!-- ========================================================
@@ -250,6 +269,10 @@
         <div id="estudoConteudo" class="estudo-tela"></div>
     </section>
 
+    <section id="licencas" class="tela">
+        <div id="licencasConteudo" class="licencas-tela"></div>
+    </section>
+
     <section id="estudos" class="tela">
         <div id="estudosConteudo" class="estudo-tela"></div>
     </section>
@@ -258,19 +281,19 @@
         <div id="indicadoresConteudo" class="indicadores"></div>
     </section>
 
+    <!-- 0.37: replay do turno e modo TV -->
+    <section id="replay" class="tela">
+        <div id="replayConteudo" class="replay"></div>
+    </section>
+    <section id="tv" class="tela">
+        <div id="tvConteudo" class="tv"></div>
+    </section>
+
     <!-- ========================================================
          FROTA › POSTOS (cadastro)
          ======================================================== -->
     <section id="postos" class="tela">
-        <div class="barra-acoes">
-            <p class="suave postos-intro">Cada posto pede missões pelos botões da sua tela (tablet). A prioridade do pedido é a da missão; “urgente” passa na frente e precisa do PIN de um líder.</p>
-            <div class="grupo"><button type="button" class="btn" id="btnExemplosDespacho" data-requer="administrar">Adicionar exemplos</button><button type="button" class="btn btn-primario" id="btnNovoPosto">+ Posto</button></div>
-        </div>
-        <div class="card postos-pin" id="postosPinLocal" hidden>
-            <label class="campo"><span>PIN do líder (modo local, só neste navegador)</span><input type="password" inputmode="numeric" id="pinLiderLocal" maxlength="8" autocomplete="off"></label>
-            <p class="suave">Na nuvem, cada líder define o próprio PIN em Usuários.</p>
-        </div>
-        <div id="postosLista" class="postos-lista"></div>
+        <div id="postosLista" class="pc"></div>
     </section>
 
     <!-- ========================================================
@@ -278,13 +301,19 @@
          ======================================================== -->
     <section id="posto" class="tela">
         <div class="posto-topo">
-            <button type="button" class="btn" id="postoSair">← Voltar aos postos</button>
             <span class="pilula ambar" id="postoAvisoDespacho" hidden>Nenhum despachante ativo: o pedido fica na fila até alguém abrir o supervisório.</span>
-            <button type="button" class="btn" id="postoTelaCheia">Tela cheia</button>
-            <button type="button" class="btn" id="postoSairConta" hidden>Sair</button>
+            <details class="tp-mais tp-mais-topo" id="postoMaisMenu">
+                <summary aria-label="Mais" title="Mais"><svg class="icone" viewBox="0 0 24 24"><path d="M5 12h.01M12 12h.01M19 12h.01"/></svg></summary>
+                <div class="tp-mais-menu">
+                    <button type="button" id="postoTelaCheia">Tela cheia</button>
+                    <button type="button" id="postoSair">Voltar aos postos</button>
+                    <button type="button" id="postoSairConta" hidden>Sair da conta</button>
+                </div>
+            </details>
         </div>
         <div class="posto-chegada" id="postoChegada" role="status" hidden></div>
         <div id="postoConteudo" class="posto-conteudo"></div>
+        <div id="postoAtencao" class="tp-atencao-fundo" hidden></div>
         <div id="postoPin" class="posto-pin-fundo" hidden></div>
     </section>
 
@@ -510,75 +539,80 @@
          MISSÕES
          ======================================================== -->
     <section id="missoes" class="tela">
-        <div class="barra-acoes">
-            <span class="suave" id="missoesResumo"></span>
-            <button type="button" class="btn btn-primario" id="btnNovaMissao" data-requer="operar">+ Nova missão</button>
-        </div>
-        <div class="missoes-linha">
-            <section class="card missoes-lista-card" aria-label="Lista de missões" id="painelListaMissoes">
+        <div class="mt">
+            <aside class="card mt-gaveta" aria-label="Lista de missões" id="painelListaMissoes">
+                <div class="mt-gaveta-topo">
+                    <div><h2>Missões</h2><span class="suave" id="missoesResumo"></span></div>
+                    <button type="button" class="btn btn-primario" id="btnNovaMissao" data-requer="operar">+ Nova</button>
+                </div>
                 <label class="busca">
                     <svg class="icone icone-p" viewBox="0 0 24 24" aria-hidden="true"><path d="M11 4a7 7 0 1 0 0 14a7 7 0 1 0 0-14zM20 20l-4-4"/></svg>
-                    <input id="buscaMissoes" placeholder="Buscar missão ou estação" aria-label="Buscar missão">
+                    <input id="buscaMissoes" placeholder="Buscar missão, grupo ou estação" aria-label="Buscar missão">
                 </label>
-                <div id="listaMissoes" class="missoes-lista"></div>
-            </section>
+                <div class="mt-filtros" id="mtFiltros" role="group" aria-label="Filtrar"></div>
+                <div id="listaMissoes" class="missoes-lista mt-lista"></div>
+            </aside>
 
-            <section class="card missoes-editor-card" aria-label="Editar missão">
-                <div id="missaoEditorVazio" class="missao-editor-vazio">
-                    <svg class="icone" style="width:40px;height:40px" viewBox="0 0 24 24"><path d="M5 21V4h11l-2 4 2 4H5"/></svg>
-                    <div><b>Escolha uma missão na lista</b><br>ou crie uma nova para montar a sequência de etapas.</div>
-                    <button type="button" class="btn btn-primario" onclick="abrirNovaMissao()">+ Nova missão</button>
+            <section class="card mt-principal" aria-label="Editar missão">
+                <div id="mtVazio" class="mt-vazio">
+                    <h2>Nenhuma missão aberta</h2>
+                    <p class="suave">Comece por um modelo. Depois, clique nas estações do mapa para montar ou mudar o caminho.</p>
+                    <div class="mt-vazio-modelos">
+                        <button type="button" class="mt-modelo" data-mt-modelo="transferencia" data-requer="operar"><b>Transferência</b><small>O carrinho de rota passa pelos postos e encosta em cada um.</small></button>
+                        <button type="button" class="mt-modelo" data-mt-modelo="troca" data-requer="operar"><b>Troca</b><small>Dois carrinhos por posto: leva o vazio, traz o cheio.</small></button>
+                        <button type="button" class="mt-modelo" data-mt-modelo="branco" data-requer="operar"><b>Em branco</b><small>Etapa por etapa, no mapa.</small></button>
+                    </div>
                 </div>
-                <div id="painelConstrutorMissao" style="display:none;flex-direction:column;gap:18px">
-                    <div class="missao-editor-topo">
-                        <label>Nome da missão<input type="text" id="nomeMissao" placeholder="Ex.: Abastecer montagem"></label>
-                        <label title="Só vale quando dois AGVs disputam um cruzamento ou estação">Prioridade no tráfego
-                            <select id="prioridadeMissao">
-                                <option value="0">Baixa</option>
-                                <option value="1" selected>Normal</option>
-                                <option value="2">Alta</option>
-                                <option value="3">Urgente</option>
-                            </select>
-                        </label>
-                        <div class="grupo" style="display:flex;gap:8px;flex-wrap:wrap">
-                            <button type="button" class="btn" id="btnDuplicarMissaoAtual" data-requer="operar">Duplicar</button>
-                            <button type="button" class="btn btn-perigo" id="btnExcluirMissaoAtual" data-requer="operar">Excluir</button>
-                            <button type="button" class="btn" id="btnEnviarMissaoAGV">Enviar para AGV…</button>
+                <div id="mtEditor" class="mt-editor" hidden>
+                    <div class="mt-topo">
+                        <button type="button" class="btn btn-icone mt-btn-gaveta" id="mtGaveta" aria-label="Lista de missões" title="Lista de missões"><svg class="icone" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>
+                        <div class="mt-titulo">
+                            <input type="text" id="nomeMissao" class="mt-nome" placeholder="Nome da missão" maxlength="60" aria-label="Nome da missão">
+                            <div class="mt-meta">
+                                <span class="pilula mono" id="mtId">M000</span>
+                                <span id="tituloConstrutorMissao" class="mt-estado"></span>
+                                <label class="mt-meta-campo">Grupo <input type="text" id="grupoMissao" list="gruposMissao" maxlength="40" placeholder="sem grupo"></label>
+                                <datalist id="gruposMissao"></datalist>
+                                <label class="mt-meta-campo" title="Só vale quando dois Atta disputam um cruzamento ou estação">Prioridade
+                                    <select id="prioridadeMissao"><option value="0">Baixa</option><option value="1" selected>Normal</option><option value="2">Alta</option><option value="3">Urgente</option></select>
+                                </label>
+                            </div>
+                        </div>
+                        <div class="mt-acoes">
+                            <button type="button" class="btn" id="btnEnviarMissaoAGV">Enviar para um Atta…</button>
+                            <details class="mt-mais" id="mtMais">
+                                <summary class="btn btn-icone" aria-label="Mais ações" title="Mais"><svg class="icone" viewBox="0 0 24 24"><path d="M5 12h.01M12 12h.01M19 12h.01"/></svg></summary>
+                                <div class="mt-mais-menu">
+                                    <button type="button" id="btnDuplicarMissaoAtual" data-requer="operar">Duplicar</button>
+                                    <button type="button" id="btnExcluirMissaoAtual" class="perigo" data-requer="operar">Excluir</button>
+                                </div>
+                            </details>
                             <button type="button" class="btn" id="btnCancelarMissao">Descartar</button>
                             <button type="button" class="btn btn-primario" id="btnSalvarMissao" data-requer="operar">Salvar</button>
                         </div>
                     </div>
-                    <span id="tituloConstrutorMissao" class="suave" style="font-size:13px"></span>
-                    <div class="missao-editor-corpo">
-                        <div style="flex:1 1 320px;min-width:0;display:flex;flex-direction:column">
-                            <ol id="listaEtapasMissao" class="etapas" aria-label="Etapas"></ol>
-                            <div id="estadoVazioMissao" class="vazio" style="margin-bottom:12px">Nenhuma etapa ainda. Adicione a primeira abaixo.</div>
-                            <div class="adicionar-etapa" role="group" aria-label="Adicionar etapa" id="adicionarEtapa" data-requer="operar">
-                                <span>Adicionar etapa</span>
-                                <button type="button" class="btn" data-nova-etapa="IR_PARA">Ir para</button>
-                                <button type="button" class="btn" data-nova-etapa="AGUARDAR">Aguardar</button>
-                                <button type="button" class="btn" data-nova-etapa="AGUARDAR_CONFIRMACAO">Confirmação</button>
-                                <button type="button" class="btn" data-nova-etapa="CARREGAR">Pegar carga</button>
-                                <button type="button" class="btn" data-nova-etapa="DESCARREGAR">Entregar carga</button>
+                    <div class="mt-corpo">
+                        <div class="mt-mapa">
+                            <div id="missaoPreviaMapa" class="mapa-svg-host"></div>
+                            <div class="mt-mapa-legenda">
+                                <span id="missaoPreviaOrigem"></span>
+                                <span class="mt-leg"><i class="mt-leg-num">1</i>parada</span>
+                                <span class="mt-leg"><i class="mt-leg-ponto ambar"></i>atenção</span>
                             </div>
-                            <button type="button" id="btnAdicionarEtapa" hidden></button>
                         </div>
-                        <div class="missao-previa">
-                            <div class="missao-previa-mapa">
-                                <div id="missaoPreviaMapa" class="mapa-svg-host"></div>
-                                <div class="card-rodape legenda" style="font-size:12.5px">
-                                    <span><i class="lg-rota"></i>rota calculada</span>
-                                    <span id="missaoPreviaOrigem"></span>
-                                </div>
+                        <div class="mt-etapas">
+                            <ol id="listaEtapasMissao" class="mt-lista-etapas" aria-label="Etapas"></ol>
+                            <div id="estadoVazioMissao" class="mt-etapas-vazio">Clique numa estação do mapa para o primeiro destino, ou use os botões abaixo.</div>
+                            <ul class="verificacoes mt-conferencia" id="previaVerificacoes"></ul>
+                            <div class="mt-paleta" id="adicionarEtapa" role="group" aria-label="Adicionar etapa" data-requer="operar">
+                                <div class="mt-paleta-grupo"><span>Mover</span><button type="button" class="btn btn-mini" data-nova-etapa="IR_PARA">Ir para</button></div>
+                                <div class="mt-paleta-grupo"><span>Carga</span><button type="button" class="btn btn-mini" data-nova-etapa="CARREGAR">Pegar</button><button type="button" class="btn btn-mini" data-nova-etapa="DESCARREGAR">Entregar</button></div>
+                                <div class="mt-paleta-grupo"><span>Esperar</span><button type="button" class="btn btn-mini" data-nova-etapa="ESPERAR">Esperar</button></div>
+                                <div class="mt-paleta-grupo"><span>Sinais</span><button type="button" class="btn btn-mini" data-nova-etapa="ACIONAR">Acionar saída</button><button type="button" class="btn btn-mini" data-nova-etapa="AVISAR">Avisar o posto</button></div>
                             </div>
-                            <dl class="tiles" style="margin:0">
-                                <div class="tile"><dt>Distância</dt><dd id="previaDistancia">--</dd></div>
-                                <div class="tile"><dt>Tempo est.</dt><dd id="previaTempo">--</dd></div>
-                                <div class="tile"><dt>Manobras</dt><dd id="previaManobras">--</dd></div>
-                            </dl>
-                            <ul class="verificacoes" id="previaVerificacoes"></ul>
                         </div>
                     </div>
+                    <div class="mt-tempo" id="mtTempo"></div>
                 </div>
             </section>
         </div>
@@ -681,6 +715,7 @@
             <span class="suave" id="diagAtualizado"></span>
             <div class="grupo">
                 <button type="button" class="btn" id="diagCopiar">Copiar relatório</button>
+                <button type="button" class="btn" id="diagFicha" title="Identificação, uso, revisões e manutenções deste Atta, para imprimir ou salvar em PDF">Ficha do Atta (PDF)</button>
                 <button type="button" class="btn" id="diagTestarLeds"><svg class="icone icone-p" viewBox="0 0 24 24"><path d="M9 18h6M10 21h4M12 3a6 6 0 0 0-4 10.5c.8.8 1 1.5 1 2.5h6c0-1 .2-1.7 1-2.5A6 6 0 0 0 12 3z"/></svg>Testar LEDs</button>
                 <button type="button" class="btn btn-primario" id="diagAutoteste"><svg class="icone icone-p" viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6zM9 12l2 2 4-4"/></svg>Rodar autoteste</button>
             </div>
@@ -704,6 +739,7 @@
          ======================================================== -->
     <section id="usuarios" class="tela">
         <div id="usuariosConteudo" class="usuarios"></div>
+        <div id="copiaDadosHost"></div>
     </section>
 
     <section id="historico" class="tela">
@@ -784,6 +820,10 @@
                     <div class="card-header"><div><h2>Firmware</h2><span>Atualização pelo Wi-Fi, sem cabo</span></div></div>
                     <div id="otaConteudo" class="ota-conteudo"></div>
                 </section>
+                <section class="card postos-pin" id="postosPinLocal" hidden>
+                    <div class="card-header"><div><h2>PIN do líder</h2><span>Modo local: vale só neste navegador. Na nuvem, cada líder define o próprio PIN em Usuários.</span></div></div>
+                    <label class="campo"><span>PIN (4 a 8 números) para pedido urgente na tela do posto</span><input type="password" inputmode="numeric" id="pinLiderLocal" maxlength="8" autocomplete="off"></label>
+                </section>
             </div>
         </div>
     </section>
@@ -840,7 +880,8 @@
                     <span id="editorStatusBarra" class="editor-status-barra"></span>
                 </div>
             </div>
-            <aside class="editor-lateral">
+            <aside class="editor-lateral" id="editorLateral">
+                <button type="button" class="editor-folha-alca" id="editorFolhaAlca" aria-expanded="false" aria-controls="editorLateral"><span></span><b id="editorFolhaTitulo">Planta</b><small id="editorFolhaResumo"></small></button>
                 <section class="card">
                     <div class="card-header"><h2 id="editorPropTitulo">Planta</h2><span class="card-label">Propriedades</span></div>
                     <div id="editorPropriedades" class="editor-propriedades"></div>
@@ -1041,37 +1082,6 @@
 </div>
 
 <!-- ============================================================
-     MODAL: ETAPA DA MISSÃO
-     ============================================================ -->
-<div id="modalEtapaMissao" class="plant-modal-overlay" hidden>
-    <div class="plant-modal modal-etapa-missao" role="dialog" aria-modal="true" aria-labelledby="tituloModalEtapa">
-        <div class="plant-modal-header">
-            <div><h3 id="tituloModalEtapa">Adicionar etapa</h3><span>Configure a operação da missão</span></div>
-            <button type="button" class="plant-modal-close" id="btnFecharModalEtapa" aria-label="Fechar">×</button>
-        </div>
-        <div class="plant-modal-body">
-            <div id="campoTipoEtapa">
-                <label class="missao-label">Tipo de operação
-                    <select id="tipoEtapaMissao">
-                        <option value="">Selecione uma operação</option>
-                        <option value="IR_PARA">Ir para</option>
-                        <option value="AGUARDAR">Aguardar</option>
-                        <option value="AGUARDAR_CONFIRMACAO">Aguardar confirmação</option>
-                        <option value="CARREGAR">Pegar carga</option>
-                        <option value="DESCARREGAR">Entregar carga</option>
-                    </select>
-                </label>
-            </div>
-            <div id="configuracaoEtapaMissao" class="configuracao-etapa-missao"></div>
-        </div>
-        <div class="plant-modal-actions">
-            <button type="button" class="btn" id="btnCancelarEtapa">Cancelar</button>
-            <button type="button" class="btn btn-primario" id="btnConfirmarEtapa">Confirmar</button>
-        </div>
-    </div>
-</div>
-
-<!-- ============================================================
      MODAL: ADICIONAR / EDITAR AGV
      ============================================================ -->
 <div id="modalAdicionarAGV" class="modal-overlay">
@@ -1097,17 +1107,25 @@
 <!-- ============================================================
      SCRIPTS
      ============================================================ -->
-<script src="https://unpkg.com/mqtt@5.10.1/dist/mqtt.min.js"></script>
+<script src="vendor/mqtt.min.js"></script>
 <script>
     // Sem nuvem configurada (config.js) os scripts carregam na hora, como antes.
     // Com nuvem, carregam depois do login e dos dados da empresa.
-    Nuvem.iniciar(["planta.js", "escala.js", "planta-exemplo.js", "importar-dxf.js", "area-desenho.js", "arquivos-3d.js", "mapa-svg.js", "planta-3d.js", "editor-planta.js", "interpretar-planta.js", "cobertura.js", "corrida-tags.js", "operacao-planta.js",
-                   "configuracoes.js", "agv-virtual.js", "script.js", "modulo-carga.js", "monitor-io.js", "calendario.js", "rotina.js", "usuarios.js",
+    Nuvem.iniciar(["planta.js", "escala.js", "planta-exemplo.js", "importar-dxf.js", "area-desenho.js", "arquivos-3d.js", "mapa-svg.js", "planta-pdf.js", "planta-3d.js", "editor-planta.js", "interpretar-planta.js", "cobertura.js", "corrida-tags.js", "operacao-planta.js",
+                   "configuracoes.js", "agv-virtual.js", "script.js", "script-frota.js", "script-painel.js", "script-controle.js", "missoes-tela.js", "modulo-carga.js", "monitor-io.js", "calendario.js", "rotina.js", "usuarios.js",
                    "despachante.js", "despacho.js", "postos.js", "programacao.js",
                    "modelos.js", "manutencao.js", "copias.js", "indicadores.js", "mira.js",
                    "dispositivos.js", "io-virtual.js", "corredores.js", "bateria.js", "bateria-tela.js", "sinalizacao.js", "frota-controle.js", "camadas.js", "estudo.js", "estudo-tela.js",
-                   "pesquisa.js", "estudo-negocio.js", "relatorio-estudo.js", "proposta.js", "estudos-tela.js", "supervisao.js"]);
+                   "pesquisa.js", "estudo-negocio.js", "relatorio-estudo.js", "proposta.js", "estudos-tela.js", "supervisao.js",
+                   "noble-ed25519.js", "licenca.js", "licencas-tela.js", "copia-dados.js", "replay.js", "modo-tv.js", "tour.js"]);
 </script>
 <script src="eciton-visual.js"></script>
+<script>
+    // 0.37: instalar como aplicativo. O navegador só aceita em https ou localhost;
+    // num servidor da fábrica em http://IP o site funciona igual, só sem o "Instalar".
+    if ("serviceWorker" in navigator && window.isSecureContext && !navigator.webdriver) {
+        window.addEventListener("load", () => navigator.serviceWorker.register("sw.js").catch(() => {}));
+    }
+</script>
 </body>
 </html>

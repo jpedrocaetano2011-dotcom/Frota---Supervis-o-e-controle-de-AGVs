@@ -1242,7 +1242,7 @@ const ok = crypto.timingSafeEqual(Buffer.from(esperado), Buffer.from(req.headers
         if (!caixa || Sup.telaAtiva() !== "integracoes") return;
         if (!naNuvem()) {
             caixa.innerHTML = `<section class="card int-nova"><div><h2>Integração com MES/ERP</h2><p>O sistema da fábrica (MES ou ERP) pede entregas, acompanha e cancela pela API, e o Eciton avisa cada mudança de estado.</p>
-                <p><b>Este Eciton está aberto sem a nuvem</b> (arquivo no computador, sem login), e a integração mora no banco da nuvem (Supabase). Abra o Eciton publicado, com o <code>config.js</code> preenchido, entre como administrador, e as chaves aparecem aqui. A empresa precisa estar no pacote Fábrica.</p></div></section>${htmlDoc()}`;
+                <p><b>Este Eciton está aberto sem a nuvem</b> (arquivo no computador, sem login), e a integração mora no banco da nuvem (Supabase). Abra o Eciton publicado, com o <code>config.js</code> preenchido, entre como administrador, e as chaves aparecem aqui. A empresa precisa estar no plano Platinum.</p></div></section>${htmlDoc()}`;
             return;
         }
         if (!podeAdministrar()) {
@@ -1261,7 +1261,7 @@ const ok = crypto.timingSafeEqual(Buffer.from(esperado), Buffer.from(req.headers
             return;
         }
         caixa.innerHTML = `
-            ${noPacote === false ? `<div class="alerta-faixa">A integração com MES/ERP não está no pacote desta empresa: as chaves abaixo não entram até a E4M ligar o pacote Fábrica.</div>` : ""}
+            ${noPacote === false ? `<div class="alerta-faixa">A integração com MES/ERP não está no pacote desta empresa: as chaves abaixo não entram até a E4M passar a empresa para o plano Platinum.</div>` : ""}
             ${htmlChaveNova()}
             <section class="card int-nova">
                 <div><h2>Integração com MES/ERP</h2><p class="suave">O sistema da fábrica pede entregas, acompanha e cancela pela API; o Eciton avisa cada mudança de estado. Cada sistema ganha a sua chave (dá para desligar ou trocar a qualquer hora). Tudo o que o MES pede aparece no Despacho e no Histórico da frota como “MES · nome”.</p></div>

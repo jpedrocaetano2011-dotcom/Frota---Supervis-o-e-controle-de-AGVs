@@ -46,12 +46,33 @@ const EstudosTela = (function () {
             else lista = r.data || [];
             const t = await Nuvem.cliente().from("tabela_precos").select("dados").maybeSingle();
             precosTabela = t.data?.dados || null;
+            await juntarPlanosDoBanco();
         } else {
             lista = lerLocal().map(p => ({ id: p.id, nome: p.nome, setor: p.setor, cidade: p.cidade, etapa: p.etapa, rev: p.rev, respondido_em: p.respondido_em, atualizado_em: p.atualizado_em, criado_em: p.criado_em,
                 payback: p.resultado?.financeiro?.cenarios?.provavel?.compra?.payback, frota: p.resultado?.simulacao?.recomendado?.nome }));
             try { precosTabela = JSON.parse(localStorage.getItem(CHAVE_PRECOS) || "null"); } catch (e) { precosTabela = null; }
         }
         carregado = true;
+    }
+    // 0.36: os planos da Tabela da E4M são as linhas da tabela planos (Silver, Gold, Platinum):
+    // o mesmo preço no estudo, na proposta, na licença e no site de vendas
+    let planosDoBanco = false;
+    async function juntarPlanosDoBanco() {
+        const r = await Nuvem.cliente().from("planos").select("id, nome, descricao, funcoes, preco_mensal, preco_por_agv, preco_mira_pro, preco_publico").order("ordem");
+        if (r.error || !r.data?.length) { planosDoBanco = false; return; }
+        planosDoBanco = true;
+        const antes = (precosTabela && Array.isArray(precosTabela.planos)) ? precosTabela.planos : [];
+        const nivel = f => (f?.mira_pro === "sim" ? "pro" : f?.mira === "sim" ? "mira" : "nao");
+        precosTabela = Object.assign({}, precosTabela || {}, {
+            planos: r.data.map(p => {
+                const v = antes.find(x => x.id === p.id) || {};
+                return { id: p.id, nome: p.nome, inclui: p.descricao || v.inclui || "", mira: nivel(p.funcoes),
+                    fixoMes: p.preco_mensal != null ? Number(p.preco_mensal) : Number(v.fixoMes) || 0,
+                    porAttaMes: p.preco_por_agv != null ? Number(p.preco_por_agv) : Number(v.porAttaMes) || 0,
+                    miraProMes: p.preco_mira_pro != null ? Number(p.preco_mira_pro) : Number(v.miraProMes) || 0, noSite: p.preco_publico === true };
+            })
+        });
+        if (!precosTabela.planos.some(x => x.id === precosTabela.planoPadrao)) precosTabela.planoPadrao = (precosTabela.planos.find(x => x.id === "gold") || precosTabela.planos[0]).id;
     }
     async function abrirProspect(id) {
         if (sujos.size) await salvarJa();
@@ -602,6 +623,7 @@ const EstudosTela = (function () {
         if (naNuvem()) { const r = await Nuvem.cliente().rpc("salvar_tabela_precos", { p_dados: dados }); if (r.error) { ui.aviso(r.error.message, "erro"); return; } }
         else try { localStorage.setItem(CHAVE_PRECOS, JSON.stringify(dados)); } catch (e) { /* sem espaço */ }
         precosTabela = dados; tabelaSuja = false;
+        if (naNuvem()) await juntarPlanosDoBanco();
         ui.aviso("Tabela da E4M salva. Os estudos usam a tabela quando rodam: rode de novo os que já têm resultado.", "sucesso");
         desenhar();
     }
@@ -631,21 +653,23 @@ const EstudosTela = (function () {
         </section>
         <section class="card"><h3>Atta (preço de venda, por unidade)${exTag("atta")}</h3>
             <div class="estudo-premissas">${MODELOS.map(([id, nome]) => campo("atta." + id, nome.split(" (")[0], { un: "R$" })).join("")}</div>${ref("atta")}</section>
-        <section class="card"><div class="estudo-cab"><h3>Planos do Eciton${exTag("planos")}</h3><button type="button" class="btn" data-es="planoNovo">+ Plano</button></div>
-            <p class="suave">O relatório usa o preço do plano escolhido em cada estudo (por mês: o fixo pela fábrica mais o valor por Atta). No resultado, a E4M vê o payback do estudo em cada plano daqui.</p>
+        <section class="card"><div class="estudo-cab"><h3>Planos do Eciton${exTag("planos")}</h3>${planosDoBanco ? "" : `<button type="button" class="btn" data-es="planoNovo">+ Plano</button>`}</div>
+            <p class="suave">O relatório usa o preço do plano escolhido em cada estudo (por mês: o fixo pela fábrica mais o valor por Atta). No resultado, a E4M vê o payback do estudo em cada plano daqui.${planosDoBanco ? " Os planos são os mesmos da licença (Clientes e licenças) e do site de vendas: o preço salvo aqui vale lá também. O site só mostra o preço do plano marcado em \"Mostrar o preço no site\"." : ""}</p>
             <div class="tabela-planos">${t.planos.map((p, i) => `<div class="tabela-plano ${t.planoPadrao === p.id ? "padrao" : ""}" data-tp-plano="${i}">
                 <label class="campo tabela-plano-nome"><span>Nome do plano</span><input type="text" data-tp="planos.${i}.nome" data-tp-texto maxlength="40" value="${esc(p.nome)}"></label>
                 <div class="tabela-plano-topo">
                     <label class="campo"><span>Mira</span><select data-tp="planos.${i}.mira" data-tp-texto>${Object.entries(Nn.MIRA_PLANO).map(([k, x]) => `<option value="${k}" ${p.mira === k ? "selected" : ""}>${x}</option>`).join("")}</select></label>
                     <label class="config-chave tabela-plano-padrao"><input type="radio" name="tpPadrao" data-tp-padrao="${esc(p.id)}" ${t.planoPadrao === p.id ? "checked" : ""}><span>Padrão</span></label>
-                    ${t.planos.length > 1 ? `<button type="button" class="btn-remover-fila" data-tp-tirar="${i}" aria-label="Tirar o plano ${esc(p.nome)}" title="Tirar o plano">×</button>` : ""}
+                    ${t.planos.length > 1 && !planosDoBanco ? `<button type="button" class="btn-remover-fila" data-tp-tirar="${i}" aria-label="Tirar o plano ${esc(p.nome)}" title="Tirar o plano">×</button>` : ""}
                 </div>
                 <label class="campo"><span>O que inclui <small class="suave">(vai no relatório do cliente)</small></span><textarea data-tp="planos.${i}.inclui" data-tp-texto maxlength="160" rows="2">${esc(p.inclui)}</textarea></label>
                 <div class="tabela-plano-precos">
                     <label class="campo"><span>Fixo por mês <small class="suave">(a fábrica)</small></span><span class="estudo-un"><input type="text" inputmode="decimal" data-tp="planos.${i}.fixoMes" value="${virg(p.fixoMes)}"><i>R$</i></span></label>
                     <label class="campo"><span>Por Atta, por mês</span><span class="estudo-un"><input type="text" inputmode="decimal" data-tp="planos.${i}.porAttaMes" value="${virg(p.porAttaMes)}"><i>R$</i></span></label>
+                    ${p.mira === "mira" ? `<label class="campo"><span>Mira Pro à parte, por mês</span><span class="estudo-un"><input type="text" inputmode="decimal" data-tp="planos.${i}.miraProMes" value="${virg(p.miraProMes || 0)}"><i>R$</i></span></label>` : ""}
                     <p class="suave tabela-plano-exemplo">Com 5 Atta: <b>${brl(Nn.mensalidade(p, 5), false)}</b> por mês</p>
                 </div>
+                ${planosDoBanco ? `<label class="config-chave"><input type="checkbox" data-tp="planos.${i}.noSite" data-tp-marca ${p.noSite ? "checked" : ""}><span>Mostrar o preço no site de vendas</span></label>` : ""}
             </div>`).join("")}</div>
             ${ref("software")}${ref("mensalidade")}</section>
         <section class="card"><h3>Serviços</h3><div class="estudo-premissas">
@@ -988,7 +1012,8 @@ const EstudosTela = (function () {
                     const o = (tabelaRasc.premissas[k] || f.slice(0, 3)).slice(0, 3);
                     o[j] = v == null ? f[j] : v;
                     if (o[0] === f[0] && o[1] === f[1] && o[2] === f[2]) delete tabelaRasc.premissas[k]; else tabelaRasc.premissas[k] = o;
-                } else if (t.hasAttribute("data-tp-linhas")) gravarCaminho(tabelaRasc, t.dataset.tp, t.value.split(/\n+/).map(x => x.trim()).filter(Boolean).slice(0, 20));
+                } else if (t.hasAttribute("data-tp-marca")) gravarCaminho(tabelaRasc, t.dataset.tp, t.checked);
+                else if (t.hasAttribute("data-tp-linhas")) gravarCaminho(tabelaRasc, t.dataset.tp, t.value.split(/\n+/).map(x => x.trim()).filter(Boolean).slice(0, 20));
                 else if (t.hasAttribute("data-tp-texto")) gravarCaminho(tabelaRasc, t.dataset.tp, t.value.trim());
                 else {
                     const v = numTxt(t.value);

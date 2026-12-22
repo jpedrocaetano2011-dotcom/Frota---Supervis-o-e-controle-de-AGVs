@@ -29,7 +29,7 @@
         .replace(/\/+$/, "");
     cfg.chave = String(cfg.chave || "").trim();
     const CONFIGURADA = Boolean(cfg.url && cfg.chave);
-    const URL_BIBLIOTECA = cfg.biblioteca || "https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.117.3/dist/umd/supabase.js";
+    const URL_BIBLIOTECA = cfg.biblioteca || "vendor/supabase.js";   // 0.37: cópia local (abre sem internet)
     const CHAVES_DADOS = ["plantaAGV2", "plantaAGV2Publicada", "missoesAGV", "agvsFrota", "agvSelecionado", "telaAtual", "postosFrota", "pedidosFrota",
                           "manutencoesFrota", "copiasConfig", "historicoFrota"];
     const PAPEIS = { fornecedor: "Fornecedor", admin: "Administrador", operador: "Operador", lider: "Líder", posto: "Posto", manutencao: "Manutenção", visualizador: "Visualizador" };
@@ -56,7 +56,7 @@
     };
     // Comandos que o despachante manda (o tablet do posto também despacha)
     // 0.23: a aba que despacha também manda a bateria (perfil, carregar) e o desvio automático
-    const TOPICOS_DESPACHO = /^comando\/(fila|fila\/adicionar|saidas|bateria|desvio)$/;
+    const TOPICOS_DESPACHO = /^comando\/(fila|fila\/adicionar|saidas|bateria|desvio|confirmar_etapa)$/;   // 0.38: o tablet do posto confirma a etapa
     // Comandos que mudam o AGV em si (parâmetros, firmware, calibração): só admin.
     const TOPICOS_ADMIN = /^comando\/(broker|configuracao|ota|calibracao_qtr|calibracao_mecanica|trafego)$/;
     // Papel Manutenção (0.14): mexe no AGV (manual, calibração, configuração, autoteste), não roda missão
@@ -237,20 +237,25 @@
             cliente.from("agvs").select("id, nome, rotina, modelo, serie").eq("empresa_id", id).order("id")
                 .then(r => r.error ? cliente.from("agvs").select("id, nome, rotina").eq("empresa_id", id).order("id") : r),
             cliente.from("plantas").select("rascunho, publicada, revisao, atualizado_em").eq("empresa_id", id).maybeSingle(),
-            cliente.from("missoes").select("id, nome, etapas, prioridade").eq("empresa_id", id).order("id"),
-            cliente.from("postos").select("id, nome, ponto, botoes, permite_urgente, usuarios, pin_pessoal").eq("empresa_id", id).order("id")
+            cliente.from("missoes").select("id, nome, etapas, prioridade, grupo, modelo, atualizado_em").eq("empresa_id", id).order("id"),
+            cliente.from("postos").select("id, nome, ponto, botoes, permite_urgente, usuarios, pin_pessoal, tipo, carrinhos").eq("empresa_id", id).order("id")
         ]);
         [a, p, m].forEach(r => { if (r.error) throw r.error; });
         dados = {
             postos: po.error ? [] : po.data.map(postoDoBanco),
             agvs: a.data,
             planta: p.data || { rascunho: null, publicada: null, revisao: 0 },
-            missoes: m.data.map(x => Object.assign({ id: x.id, nome: x.nome, etapas: x.etapas }, x.prioridade !== 1 && x.prioridade != null ? { prioridade: x.prioridade } : {}))
+            missoes: m.data.map(x => Object.assign({ id: x.id, nome: x.nome, etapas: x.etapas }, x.prioridade !== 1 && x.prioridade != null ? { prioridade: x.prioridade } : {}, x.grupo ? { grupo: x.grupo } : {}, x.modelo ? { modelo: x.modelo } : {}))
         };
+        // 0.37: a geometria do DXF volta para dentro antes de qualquer tela usar
+        await hidratarPlanta(dados.planta.rascunho);
+        await hidratarPlanta(dados.planta.publicada);
         revisaoNuvem = dados.planta.revisao || 0;
         plantaCarimbo = dados.planta.atualizado_em || null;
         rascunhoNuvem = JSON.stringify(dados.planta.rascunho);
         fotoMissoes = new Map(dados.missoes.map(x => [x.id, fotoDaMissao(x)]));
+        impMissoes = impressao(m.data);
+        cliente.from("agvs").select("id, atualizado_em").eq("empresa_id", id).order("id").then(r => { if (!r.error) impFrota = impressao(r.data); }, () => {});
         gravar("missoesAGV", JSON.stringify(dados.missoes));
         gravar("postosFrota", JSON.stringify(dados.postos));
         // Credencial MQTT da empresa (só chega depois do login; nunca fica no código).
@@ -381,7 +386,8 @@
         return fila;
     }
 
-    const fotoDaMissao = m => JSON.stringify({ nome: m.nome || "", etapas: Array.isArray(m.etapas) ? m.etapas : [], prioridade: Number.isInteger(m.prioridade) ? m.prioridade : 1 });
+    const fotoDaMissao = m => JSON.stringify({ nome: m.nome || "", etapas: Array.isArray(m.etapas) ? m.etapas : [], prioridade: Number.isInteger(m.prioridade) ? m.prioridade : 1,
+        grupo: String(m.grupo || "").slice(0, 40), modelo: ["transferencia", "troca"].includes(m.modelo) ? m.modelo : "" });   // 0.38: grupo e modelo
 
     function salvarMissoes(lista) {
         if (modo !== "nuvem" || !pode("operar")) return;
@@ -403,6 +409,77 @@
         }, "as missões");
     }
 
+    /* ========================================================
+       0.37: O DESENHO DO DXF FORA DA PLANTA
+       ========================================================
+       A geometria (linhas, blocos, textos, arcos: os MB do DXF) vai para o
+       Storage, no bucket "desenhos", pelo resumo do conteúdo; a planta que
+       sobe leva só desenho.geo com o caminho. Ao baixar, a geometria volta
+       para dentro antes de qualquer tela usar. Sem Storage, fica tudo dentro
+       (como antes). */
+    const GEO = ["linhas", "objetos", "textos", "arcos"];
+    const textoGeo = new Map();   // caminho -> texto (JSON) já enviado ou baixado nesta sessão
+    function resumo20(texto) {
+        const h = (semente) => {
+            let a = 0xdeadbeef ^ semente, b = 0x41c6ce57 ^ semente;
+            for (let i = 0; i < texto.length; i++) { const c = texto.charCodeAt(i); a = Math.imul(a ^ c, 2654435761); b = Math.imul(b ^ c, 1597334677); }
+            a = Math.imul(a ^ (a >>> 16), 2246822507) ^ Math.imul(b ^ (b >>> 13), 3266489909);
+            b = Math.imul(b ^ (b >>> 16), 2246822507) ^ Math.imul(a ^ (a >>> 13), 3266489909);
+            return (b >>> 0).toString(16).padStart(8, "0") + (a >>> 0).toString(16).padStart(8, "0");
+        };
+        return (h(1) + h(7)).slice(0, 20);
+    }
+    const comGzip = () => typeof CompressionStream === "function" && typeof DecompressionStream === "function";
+    async function subirGeo(d) {
+        const geo = {};
+        GEO.forEach(k => { if (d[k] !== undefined) geo[k] = d[k]; });
+        const texto = JSON.stringify(geo);
+        const gz = comGzip();
+        const caminho = `${empresa.id}/${resumo20(texto)}.json${gz ? ".gz" : ""}`;
+        if (!textoGeo.has(caminho)) {
+            // ArrayBuffer (não Blob): o supabase-js manda o corpo cru com o tipo certo, em vez de multipart
+            const corpo = gz ? await new Response(new Blob([texto]).stream().pipeThrough(new CompressionStream("gzip"))).arrayBuffer() : new TextEncoder().encode(texto).buffer;
+            const { error } = await cliente.storage.from("desenhos").upload(caminho, corpo, { contentType: gz ? "application/gzip" : "application/json", upsert: true });
+            if (error) throw error;
+            textoGeo.set(caminho, texto);
+        }
+        return caminho;
+    }
+    // uma CÓPIA da planta (é mexida): troca a geometria pela referência
+    async function enxugarPlanta(pl) {
+        if (!pl || !empresa) return pl;
+        for (const lugar of [pl].concat(Array.isArray(pl.ambientes) ? pl.ambientes : [])) {
+            const d = lugar && lugar.desenho;
+            if (!d || typeof d !== "object" || !Array.isArray(d.linhas)) continue;
+            if (!d.linhas.length && d.geo) { GEO.forEach(k => { delete d[k]; }); continue; }   // ainda não chegou: mantém a referência
+            try { d.geo = await subirGeo(d); GEO.forEach(k => { delete d[k]; }); }
+            catch (erro) { console.warn("O desenho fica dentro da planta (Storage indisponível):", erro?.message || erro); delete d.geo; }
+        }
+        return pl;
+    }
+    async function baixarGeo(caminho) {
+        if (textoGeo.has(caminho)) return JSON.parse(textoGeo.get(caminho));
+        const { data, error } = await cliente.storage.from("desenhos").download(caminho);
+        if (error) throw error;
+        const texto = /\.gz$/.test(caminho) ? await new Response(data.stream().pipeThrough(new DecompressionStream("gzip"))).text() : await data.text();
+        textoGeo.set(caminho, texto);
+        return JSON.parse(texto);
+    }
+    // a geometria volta para dentro da planta (na própria planta recebida)
+    async function hidratarPlanta(pl) {
+        if (!pl) return pl;
+        for (const lugar of [pl].concat(Array.isArray(pl.ambientes) ? pl.ambientes : [])) {
+            const d = lugar && lugar.desenho;
+            if (!d || typeof d.geo !== "string" || (Array.isArray(d.linhas) && d.linhas.length)) continue;
+            try { Object.assign(d, await baixarGeo(d.geo)); }
+            catch (erro) {
+                console.warn("Desenho da planta indisponível:", erro?.message || erro);
+                if (raiz.ui) ui.aviso("Não deu para baixar o desenho (DXF) da planta agora. A planta abre sem ele; recarregue a página para tentar de novo.", "aviso");
+            }
+        }
+        return pl;
+    }
+
     function salvarPlanta(rascunho, publicada) {
         if (modo !== "nuvem" || !pode("administrar")) return;
         const revisao = Number(publicada?.revisao) || 0;
@@ -411,6 +488,7 @@
             const copia = JSON.parse(JSON.stringify(publicada));
             enfileirar(async () => {
                 try {
+                    await enxugarPlanta(copia);
                     const { data, error } = await cliente.rpc("publicar_planta", { p_empresa: empresa.id, p_planta: copia });
                     if (error) throw error;
                     revisaoNuvem = data;
@@ -439,7 +517,8 @@
             // 0.33: alguém gravou a planta depois que esta tela abriu? Não passa por cima.
             const atual = await carimboDaPlanta();
             if (atual && atual.atualizado_em !== plantaCarimbo) { avisarConflitoPlanta(); return; }
-            const { data, error } = await cliente.from("plantas").upsert({ empresa_id: empresa.id, rascunho: JSON.parse(texto) }).select("atualizado_em").maybeSingle();
+            const leve = await enxugarPlanta(JSON.parse(texto));
+            const { data, error } = await cliente.from("plantas").upsert({ empresa_id: empresa.id, rascunho: leve }).select("atualizado_em").maybeSingle();
             if (error) throw error;
             rascunhoNuvem = texto;
             if (data && data.atualizado_em) plantaCarimbo = data.atualizado_em;
@@ -465,6 +544,7 @@
         if (modo !== "nuvem" || !empresa || !escondidaDesde || Date.now() - escondidaDesde < 20000) return;
         escondidaDesde = 0;
         sincronizarPlanta("voltou");
+        sincronizarMissoesFrota("voltou");
     }
 
     /* 0.34: a planta de todos os usuários se atualiza sozinha. Quando ela muda em outra
@@ -500,6 +580,8 @@
             // gravou alguma coisa enquanto baixava? deixa para a próxima volta
             if (pendentes > 0 || timerRascunho || publicando) { agendarSincronia(3000); return; }
             if (typeof EditorPlanta === "undefined" || !EditorPlanta.receberDaNuvem) return;
+            if (pubMudou) await hidratarPlanta(data.publicada);
+            if (levarRascunho) await hidratarPlanta(data.rascunho);
             EditorPlanta.receberDaNuvem(levarRascunho ? data.rascunho : null, pubMudou ? data.publicada : null);
             if (pubMudou) revisaoNuvem = data.revisao || revisaoNuvem;
             if (levarRascunho) {
@@ -518,9 +600,64 @@
     function iniciarSincronia() {
         document.addEventListener("visibilitychange", conferirAoVoltar);
         setInterval(() => {
-            if (document.visibilityState === "hidden" || Date.now() - ultimaSincronia < SINCRONIA_MS - 1000) return;
+            if (document.visibilityState === "hidden") return;
+            if (Date.now() - ultimaSincMF >= SINCRONIA_MS - 1000) sincronizarMissoesFrota("conferência");
+            if (Date.now() - ultimaSincronia < SINCRONIA_MS - 1000) return;
             sincronizarPlanta("conferência");
         }, SINCRONIA_MS);
+    }
+
+    /* 0.37: missões e frota de todos os usuários se atualizam sozinhas. Uma consulta
+       pequena (id e hora da última mudança de cada uma) diz se algo mudou; só então
+       baixa a lista e troca no lugar. A missão aberta no editor nesta tela não é
+       trocada (fica o aviso); as outras sim. */
+    let sincMF = false, timerMF = null, ultimaSincMF = 0, impMissoes = "", impFrota = "";
+    const impressao = linhas => (linhas || []).map(l => l.id + "@" + l.atualizado_em).join("|");
+    function agendarSincMF(ms = 1500) { clearTimeout(timerMF); timerMF = setTimeout(() => sincronizarMissoesFrota("tempo real"), ms); }
+    async function sincronizarMissoesFrota() {
+        if (modo !== "nuvem" || !empresa || sincMF) return;
+        if (pendentes > 0) { agendarSincMF(3000); return; }
+        sincMF = true;
+        ultimaSincMF = Date.now();
+        try {
+            const [m, a] = await Promise.all([
+                cliente.from("missoes").select("id, atualizado_em").eq("empresa_id", empresa.id).order("id"),
+                cliente.from("agvs").select("id, atualizado_em").eq("empresa_id", empresa.id).order("id")
+            ]);
+            if (pendentes > 0) { agendarSincMF(3000); return; }
+            if (!m.error && impressao(m.data) !== impMissoes) {
+                const r = await cliente.from("missoes").select("id, nome, etapas, prioridade, grupo, modelo, atualizado_em").eq("empresa_id", empresa.id).order("id");
+                if (!r.error && pendentes === 0) {
+                    impMissoes = impressao(r.data);
+                    const lista = r.data.map(x => Object.assign({ id: x.id, nome: x.nome, etapas: x.etapas }, x.prioridade !== 1 && x.prioridade != null ? { prioridade: x.prioridade } : {}, x.grupo ? { grupo: x.grupo } : {}, x.modelo ? { modelo: x.modelo } : {}));
+                    const novas = new Map(lista.map(x => [x.id, fotoDaMissao(x)]));
+                    const mudou = novas.size !== fotoMissoes.size || [...novas].some(([id, f]) => fotoMissoes.get(id) !== f);
+                    if (mudou) {
+                        fotoMissoes = novas;
+                        if (dados) dados.missoes = lista;
+                        gravar("missoesAGV", JSON.stringify(lista));
+                        if (typeof raiz.aoMudarMissoes === "function") raiz.aoMudarMissoes(lista);
+                    }
+                }
+            }
+            if (!a.error && impressao(a.data) !== impFrota) {
+                const r = await cliente.from("agvs").select("id, nome, rotina, modelo, serie, atualizado_em").eq("empresa_id", empresa.id).order("id")
+                    .then(x => x.error ? cliente.from("agvs").select("id, nome, rotina, atualizado_em").eq("empresa_id", empresa.id).order("id") : x);
+                if (!r.error && pendentes === 0) {
+                    impFrota = impressao(r.data);
+                    const antes = JSON.stringify((dados?.agvs || []).map(x => [x.id, x.nome, x.modelo || null, x.serie || "", x.rotina || null]));
+                    const lista = r.data.map(x => ({ id: x.id, nome: x.nome, rotina: x.rotina, modelo: x.modelo, serie: x.serie }));
+                    if (JSON.stringify(lista.map(x => [x.id, x.nome, x.modelo || null, x.serie || "", x.rotina || null])) !== antes) {
+                        if (dados) dados.agvs = lista;
+                        if (typeof raiz.aoMudarFrota === "function") raiz.aoMudarFrota(lista);
+                    }
+                }
+            }
+        } catch (erro) {
+            console.warn("Conferir missões e frota:", erro);
+        } finally {
+            sincMF = false;
+        }
     }
 
     function salvarAgv(id, nome, idAntigo, extra) {
@@ -549,7 +686,8 @@
     /* ---------- postos (0.13) ---------- */
     function postoDoBanco(x) {
         return { id: x.id, nome: x.nome, ponto: x.ponto || "", botoes: Array.isArray(x.botoes) ? x.botoes : [],
-                 permiteUrgente: Boolean(x.permite_urgente), usuarios: Array.isArray(x.usuarios) ? x.usuarios : [], pinPessoal: Boolean(x.pin_pessoal) };
+                 permiteUrgente: Boolean(x.permite_urgente), usuarios: Array.isArray(x.usuarios) ? x.usuarios : [], pinPessoal: Boolean(x.pin_pessoal),
+                 tipo: x.tipo || "chamada", carrinhos: Array.isArray(x.carrinhos) ? x.carrinhos : [] };
     }
     function postos() {
         if (modo === "nuvem" && dados) return dados.postos;
@@ -570,7 +708,9 @@
             const { error } = await cliente.from("postos").upsert({
                 empresa_id: empresa.id, id: posto.id, nome: posto.nome, ponto: posto.ponto || "",
                 botoes: posto.botoes || [], permite_urgente: Boolean(posto.permiteUrgente), usuarios: posto.usuarios || [],
-                pin_pessoal: Boolean(posto.pinPessoal)
+                pin_pessoal: Boolean(posto.pinPessoal),
+                tipo: ["chamada", "transferencia", "troca"].includes(posto.tipo) ? posto.tipo : "chamada",   // 0.38
+                carrinhos: (posto.carrinhos || []).slice(0, 4)
             });
             if (error) throw error;
         }
@@ -588,7 +728,7 @@
     }
     async function recarregarPostos() {
         if (modo !== "nuvem") return postos();
-        const r = await cliente.from("postos").select("id, nome, ponto, botoes, permite_urgente, usuarios, pin_pessoal").eq("empresa_id", empresa.id).order("id");
+        const r = await cliente.from("postos").select("id, nome, ponto, botoes, permite_urgente, usuarios, pin_pessoal, tipo, carrinhos").eq("empresa_id", empresa.id).order("id");
         if (!r.error) gravarPostosLocal(r.data.map(postoDoBanco));
         return postos();
     }
@@ -626,8 +766,9 @@
         try {
             const filtro = `empresa_id=eq.${empresa.id}`;
             cliente.channel(`empresa-${empresa.id}`)
-                .on("postgres_changes", { event: "*", schema: "public", table: "missoes", filter: filtro }, ev => mudancaRemota("as missões", ev))
-                .on("postgres_changes", { event: "*", schema: "public", table: "agvs", filter: filtro }, ev => mudancaRemota("a frota", ev))
+                // 0.37: missões e frota também se atualizam sozinhas (como a planta)
+                .on("postgres_changes", { event: "*", schema: "public", table: "missoes", filter: filtro }, () => agendarSincMF())
+                .on("postgres_changes", { event: "*", schema: "public", table: "agvs", filter: filtro }, () => agendarSincMF())
                 // 0.34: a planta mudou: esta tela baixa e troca sozinha (sincronizarPlanta)
                 .on("postgres_changes", { event: "*", schema: "public", table: "plantas", filter: filtro }, () => agendarSincronia())
                 .on("postgres_changes", { event: "*", schema: "public", table: "postos", filter: filtro }, () => {
@@ -823,6 +964,13 @@
                     <div class="entrada-links"><button type="button" class="btn-link" data-entrada="entrar">Já tenho conta</button></div>`;
                 break;
             case "esqueci":
+                // 0.36: no servidor da fábrica não há servidor de e-mail (o link não chegaria)
+                if (cfg.servidorFabrica) {
+                    html = `<h1 id="entradaTitulo">Esqueci a senha</h1>
+                        <p class="entrada-texto">Este Eciton roda no servidor da sua fábrica, sem envio de e-mail. Peça uma senha nova ao administrador do Eciton ou ao TI (no servidor: <code>sudo bash /opt/eciton/senha.sh seu@email</code>).</p>
+                        <div class="entrada-links"><button type="button" class="btn-link" data-entrada="entrar">Voltar</button></div>`;
+                    break;
+                }
                 html = `<h1 id="entradaTitulo">Esqueci a senha</h1>
                     <p class="entrada-texto">Enviamos um link para você criar uma senha nova.</p>${erro}${info}
                     <form data-form="esqueci" class="entrada-form">
@@ -990,7 +1138,7 @@
         pode, exigir, podePublicar, papel,
         nomePapel: p => PAPEIS[p] || p,
         PAPEIS,
-        ajustarFrota, plantaDaNuvem, conexaoMqtt,
+        ajustarFrota, plantaDaNuvem, conexaoMqtt, sincronizarMissoesFrota, enxugarPlanta, hidratarPlanta,
         salvarMissoes, salvarPlanta, salvarAgv, salvarRotina, removerAgv, terminarGravacoes, sincronizarPlanta,
         postos, salvarPosto, removerPosto, recarregarPostos,
         cliente: () => cliente,

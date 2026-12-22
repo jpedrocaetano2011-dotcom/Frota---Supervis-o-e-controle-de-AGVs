@@ -17,7 +17,8 @@ const Registro = (function () {
     // Eventos que não valem guardar (dezenas por missão, nada a medir)
     const IGNORAR = /^(CHECKPOINT|TRECHO_CONCLUIDO|ETAPA_INICIADA|ETAPA_CONCLUIDA|MANOBRA_INICIADA|GIRO_CHEGADA|TROCA_LATERAL|RFID_ESPERADO|TESTE_LEDS|CONFIRMACAO_RECEBIDA|FILA_ADICIONADA|MISSAO_CARREGADA)$/;
     const ultimo = {};            // agvId -> estado gravado
-    let lote = { estados: [], eventos: [] };
+    let lote = { estados: [], eventos: [], trajetos: [] };
+    const ultimoPonto = {};   // 0.37: o caminho (cada ponto) para o replay
     let eraLider = false, ultimoEnvio = 0, enviando = false;
     const naNuvem = () => Boolean(window.Nuvem && Nuvem.emNuvem());
     const souLider = () => typeof Despacho !== "undefined" && Despacho.lider().eu;
@@ -45,9 +46,10 @@ const Registro = (function () {
                 ultimo[agv.id] = e;
                 lote.estados.push({ agv: agv.id, em: agora, estado: e, ponto, missao: String(agv.missaoAtual || "") });
             }
+            if (ponto && ultimoPonto[agv.id] !== ponto) { ultimoPonto[agv.id] = ponto; lote.trajetos.push({ agv: agv.id, em: agora, ponto }); }
         });
         eraLider = true;
-        if (lote.estados.length + lote.eventos.length >= 60 || Date.now() - ultimoEnvio > 10000) enviar();
+        if (lote.estados.length + lote.eventos.length >= 60 || lote.trajetos.length >= 400 || Date.now() - ultimoEnvio > 10000) enviar();
     }
 
     function evento(agvId, dados, categoria) {
@@ -65,10 +67,10 @@ const Registro = (function () {
     }
 
     async function enviar() {
-        if (enviando || (!lote.estados.length && !lote.eventos.length)) { ultimoEnvio = Date.now(); return; }
+        if (enviando || (!lote.estados.length && !lote.eventos.length && !lote.trajetos.length)) { ultimoEnvio = Date.now(); return; }
         enviando = true;
         const agora = lote;
-        lote = { estados: [], eventos: [] };
+        lote = { estados: [], eventos: [], trajetos: [] };
         try {
             if (naNuvem()) {
                 const { error } = await Nuvem.cliente().rpc("registrar_frota", { p_empresa: Nuvem.empresa().id, p_sessao: Despacho.sessao, p_lote: agora });
@@ -80,6 +82,7 @@ const Registro = (function () {
             // devolve para tentar de novo (sem passar do limite)
             lote.estados = agora.estados.concat(lote.estados).slice(-300);
             lote.eventos = agora.eventos.concat(lote.eventos).slice(-300);
+            lote.trajetos = agora.trajetos.concat(lote.trajetos).slice(-1200);
             console.warn("Registro da frota:", erro?.message || erro);
         } finally {
             enviando = false;
@@ -88,19 +91,20 @@ const Registro = (function () {
     }
 
     function lerLocal() {
-        try { const d = JSON.parse(localStorage.getItem("historicoFrota") || "{}"); return { estados: d.estados || [], eventos: d.eventos || [] }; }
-        catch (e) { return { estados: [], eventos: [] }; }
+        try { const d = JSON.parse(localStorage.getItem("historicoFrota") || "{}"); return { estados: d.estados || [], eventos: d.eventos || [], trajetos: d.trajetos || [] }; }
+        catch (e) { return { estados: [], eventos: [], trajetos: [] }; }
     }
     function gravarLocal(novo) {
         const d = lerLocal();
         const limite = Date.now() - 30 * 86400000;
         d.estados = d.estados.concat(novo.estados).filter(x => Date.parse(x.em) > limite).slice(-6000);
         d.eventos = d.eventos.concat(novo.eventos).filter(x => Date.parse(x.em) > limite).slice(-4000);
+        d.trajetos = d.trajetos.concat(novo.trajetos || []).filter(x => Date.parse(x.em) > Date.now() - 7 * 86400000).slice(-8000);   // 0.37: 7 dias no navegador
         try { localStorage.setItem("historicoFrota", JSON.stringify(d)); } catch (e) { /* sem espaço */ }
     }
 
     setInterval(tique, 3000);
-    addEventListener("pagehide", () => { if (!naNuvem() && (lote.estados.length || lote.eventos.length)) gravarLocal(lote); });
+    addEventListener("pagehide", () => { if (!naNuvem() && (lote.estados.length || lote.eventos.length || lote.trajetos.length)) gravarLocal(lote); });
 
     return { evento, estadoDe, enviar, lerLocal, tique };
 })();
@@ -112,7 +116,10 @@ const Indicadores = (function () {
     const ABAS = [["resumo", "Resumo"], ["entregas", "Entregas"], ["frota", "Frota"], ["paradas", "Paradas"],
                   ["trafego", "Tráfego"], ["ganhos", "Ganhos"], ["manutencao", "Manutenção"], ["ocorrencias", "Alarmes e ações"]];
     // 0.26: "Turno" = o turno de agora (Turnos e berços › calendário); sem calendário, as últimas 8 h
-    const PERIODOS = [["turno", "Turno"], ["turnoAnterior", "Turno anterior"], ["hoje", "Hoje"], ["7", "7 dias"], ["30", "30 dias"]];
+    const PERIODOS = [["turno", "Turno"], ["turnoAnterior", "Turno anterior"], ["hoje", "Hoje"], ["7", "7 dias"], ["30", "30 dias"], ["mes", "Mês passado"], ["datas", "Datas…"]];
+    // 0.37: período escolhido à mão (Datas…), em "aaaa-mm-dd"
+    const hojeTxt = (dias = 0) => { const d = new Date(Date.now() + dias * 86400000); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
+    let datas = { de: hojeTxt(-7), ate: hojeTxt(0) };
     const ESTADOS = {
         missao: ["Em missão", "var(--accent)"], pronto: ["Pronto, sem missão", "var(--green)"], atencao: ["Atenção (obstáculo, confirmação)", "var(--amber)"],
         falha: ["Falha", "var(--red)"], emergencia: ["Emergência", "#8f1d1d"], offline: ["Sem sinal", "var(--muted)"],
@@ -164,14 +171,26 @@ const Indicadores = (function () {
             const fim = atual ? atual.inicioMs : ate - 8 * H;
             return { desde: fim - 8 * H, ate: fim, turno: "8 h antes do turno atual (sem turno anterior no calendário)" };
         }
+        if (periodo === "mes") {
+            const ini = new Date(); ini.setDate(1); ini.setHours(0, 0, 0, 0);
+            const fim = ini.getTime(); ini.setMonth(ini.getMonth() - 1);
+            return { desde: ini.getTime(), ate: fim, mes: ini.toLocaleDateString("pt-BR", { month: "long", year: "numeric" }) };
+        }
+        if (periodo === "datas") {
+            const de = new Date(datas.de + "T00:00:00"), a = new Date(datas.ate + "T00:00:00");
+            const d0 = isNaN(de) ? ate - 7 * 86400000 : de.getTime(), d1 = isNaN(a) ? ate : Math.min(ate, a.getTime() + 86400000);
+            return { desde: Math.min(d0, d1 - H), ate: d1 };
+        }
         return { desde: ate - Number(periodo) * 86400000, ate };
     }
+    // o nome do relatório pelo período
+    const tituloRelatorio = () => /^turno/.test(periodo) ? "Relatório do turno" : periodo === "mes" ? "Relatório do mês" : periodo === "hoje" ? "Relatório do dia" : "Relatório do período";
 
     /* ---------------- dados ---------------- */
 
     async function buscar() {
-        const { desde, ate, turno } = intervalo();
-        if (demo()) return Object.assign(exemplo(desde, ate), { desde, ate, turno, exemplo: true, alarmes: [], acoes: [] });
+        const { desde, ate, turno, mes } = intervalo();
+        if (demo()) return Object.assign(exemplo(desde, ate), { desde, ate, turno, mes, exemplo: true, alarmes: [], acoes: [] });
         let estados = [], eventos = [], pedidos = [], pausas = [], alarmes = [], acoes = [];
         if (naNuvem()) {
             const c = Nuvem.cliente(), emp = Nuvem.empresa().id;
@@ -207,7 +226,7 @@ const Indicadores = (function () {
             acoes = (typeof Atividade !== "undefined" ? Atividade.itens() : []).filter(x => x.tipo === "acao" && x.em >= desde && x.em <= ate).map(x => ({ em: x.em, quem: x.quem, auto: x.auto, agv: x.agv, codigo: x.codigo, texto: x.texto }));
         }
         const manut = typeof Manutencao !== "undefined" ? Manutencao.historico().concat(Manutencao.lista()) : [];
-        return { desde, ate, turno, estados: estados.map(x => Object.assign({}, x, { em: ms(x.em) })), eventos: eventos.map(x => Object.assign({}, x, { em: ms(x.em) })),
+        return { desde, ate, turno, mes, estados: estados.map(x => Object.assign({}, x, { em: ms(x.em) })), eventos: eventos.map(x => Object.assign({}, x, { em: ms(x.em) })),
                  pedidos, pausas, manutencoes: manut.filter(m => (m.fim || ate) >= desde && m.inicio <= ate), exemplo: false, alarmes, acoes };
     }
 
@@ -703,10 +722,11 @@ const Indicadores = (function () {
             ${sim ? `<div class="alerta-faixa ind-simulacao"><b>SIMULAÇÃO</b><span>Dados de exemplo, gerados a partir da planta e das missões de demonstração. Não são de uma operação real.</span></div>` : ""}
             <div class="barra-acoes ind-barra">
                 <div class="grupo-segmentado" role="tablist" aria-label="Período">${PERIODOS.map(([k, n]) => `<button type="button" data-ind-periodo="${k}" class="${periodo === k ? "ativo" : ""}" aria-pressed="${periodo === k}">${n}</button>`).join("")}</div>
+                ${periodo === "datas" ? `<div class="grupo ind-datas"><label class="campo-inline">De <input type="date" data-ind-data="de" value="${esc(datas.de)}" max="${hojeTxt(0)}"></label><label class="campo-inline">até <input type="date" data-ind-data="ate" value="${esc(datas.ate)}" max="${hojeTxt(0)}"></label></div>` : ""}
                 <div class="grupo">
                     <button type="button" class="btn" data-ind-acao="recarregar">Atualizar</button>
                     <button type="button" class="btn" data-ind-acao="csv" ${r ? "" : "disabled"}>${ui.icone("documento", "icone-p")}CSV</button>
-                    <button type="button" class="btn btn-primario" data-ind-acao="pdf" ${r ? "" : "disabled"}>${ui.icone("pdf", "icone-p")}${/^turno/.test(periodo) ? "Relatório do turno" : "Relatório do piloto"} (PDF)</button>
+                    <button type="button" class="btn btn-primario" data-ind-acao="pdf" ${r ? "" : "disabled"}>${ui.icone("pdf", "icone-p")}${tituloRelatorio()} (PDF)</button>
                 </div>
             </div>
             ${r && r.d.turno ? `<p class="suave ind-turno">${esc(r.d.turno)} · ${new Date(r.d.desde).toLocaleString("pt-BR", { weekday: "short", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })} até ${new Date(r.d.ate).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}</p>` : ""}
@@ -725,7 +745,8 @@ const Indicadores = (function () {
         const turno = /^turno/.test(periodo);
         const periodoTxt = turno
             ? `${r.d.turno || "Turno"} · ${new Date(r.d.desde).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" })} às ${new Date(r.d.ate).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}`
-            : `${new Date(r.d.desde).toLocaleDateString("pt-BR")} a ${new Date(r.d.ate).toLocaleDateString("pt-BR")}`;
+            : r.d.mes ? `${r.d.mes} (${new Date(r.d.desde).toLocaleDateString("pt-BR")} a ${new Date(r.d.ate - 1).toLocaleDateString("pt-BR")})`
+            : `${new Date(r.d.desde).toLocaleDateString("pt-BR")} a ${new Date(r.d.ate - (periodo === "datas" ? 1 : 0)).toLocaleDateString("pt-BR")}`;
         let caixa = document.getElementById("relatorioImpressao");
         if (!caixa) { caixa = document.createElement("div"); caixa.id = "relatorioImpressao"; document.body.appendChild(caixa); }
         const abaAntes = aba;
@@ -733,7 +754,7 @@ const Indicadores = (function () {
         caixa.innerHTML = `
             <header class="rel-capa">
                 <img src="img/e4m-marca-claro.webp" alt="E4M" width="130" height="41">
-                <div><h1>${turno ? "Relatório do turno" : "Relatório do piloto"}${empresa ? " · " + esc(empresa) : ""}</h1><p>${periodoTxt} · gerado em ${new Date().toLocaleString("pt-BR")} · Eciton, supervisão de frota</p></div>
+                <div><h1>${tituloRelatorio()}${empresa ? " · " + esc(empresa) : ""}</h1><p>${periodoTxt} · gerado em ${new Date().toLocaleString("pt-BR")} · Eciton, supervisão de frota</p></div>
             </header>
             ${r.d.exemplo ? `<p class="rel-simulacao">SIMULAÇÃO · dados de exemplo, não são de uma operação real</p>` : ""}
             ${secao("resumo", "Resumo")}${secao("entregas", "Entregas")}${secao("frota", "Frota")}${secao("paradas", "Paradas")}
@@ -748,6 +769,15 @@ const Indicadores = (function () {
         addEventListener("afterprint", fim);
         setTimeout(() => { window.print(); setTimeout(fim, 500); }, 250);
     }
+
+    // 0.37: as datas do período "Datas…"
+    document.addEventListener("change", evento => {
+        const i = evento.target.closest("#indicadoresConteudo [data-ind-data]");
+        if (!i || !i.value) return;
+        datas[i.dataset.indData] = i.value;
+        if (datas.de > datas.ate) { const t = datas.de; datas.de = datas.ate; datas.ate = t; }
+        atualizar(true);
+    });
 
     document.addEventListener("click", evento => {
         const caixa = evento.target.closest("#indicadoresConteudo");

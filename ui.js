@@ -334,5 +334,12 @@
         return true;
     }
 
-    raiz.ui = { aviso, confirmar, perguntar, formulario, trocarHtml, campoEmUso, icone, escapar, aplicarTema, alternarTema, temaAtual, cor, numero, milhar, duracao, direcao, ICONES };
+    // 0.37: estado vazio igual em todas as telas: título curto, o que fazer, e um botão opcional
+    // ui.vazio({ titulo, texto, acao: { rotulo, atributos } })  → HTML
+    function vazio({ titulo = "", texto = "", acao = null, icone: ic = "info" } = {}) {
+        const btn = acao ? `<button type="button" class="btn btn-mini btn-primario" ${acao.atributos || ""}>${escapar(acao.rotulo)}</button>` : "";
+        return `<div class="estado-vazio">${ICONES[ic] ? `<svg class="icone" viewBox="0 0 24 24" aria-hidden="true"><path d="${ICONES[ic]}"/></svg>` : ""}${titulo ? `<b>${escapar(titulo)}</b>` : ""}${texto ? `<span>${escapar(texto)}</span>` : ""}${btn}</div>`;
+    }
+
+    raiz.ui = { vazio, aviso, confirmar, perguntar, formulario, trocarHtml, campoEmUso, icone, escapar, aplicarTema, alternarTema, temaAtual, cor, numero, milhar, duracao, direcao, ICONES };
 })(window);

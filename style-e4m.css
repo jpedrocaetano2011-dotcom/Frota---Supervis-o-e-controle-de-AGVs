@@ -1,0 +1,56 @@
+/* style-e4m.css (0.37: era parte do style.css): licença e o painel da E4M */
+/* ============================================================
+   0.35 — LICENÇA (faixa, bloco em Usuários) e o painel da E4M
+   ============================================================ */
+.faixa-licenca { display: flex; align-items: center; justify-content: space-between; gap: 10px 16px; flex-wrap: wrap; padding: 10px 14px; border-radius: var(--raio-medio, 10px); font-size: 14px; line-height: 1.45; border: 1px solid var(--amber-line); background: var(--amber-soft); color: var(--text); }
+.faixa-licenca.carencia { border-color: var(--amber); border-width: 2px; background: var(--amber-soft); }
+.faixa-licenca.restrito { border-color: var(--red); border-width: 2px; background: var(--red-soft); }
+.faixa-licenca-acoes { display: flex; gap: 6px; flex-wrap: wrap; }
+.chip-licenca { display: inline-flex; align-items: center; gap: 6px; padding: 2px 9px; border-radius: 999px; font-size: 12.5px; font-weight: 600; background: var(--soft, #eef1f4); color: var(--text); }
+.chip-licenca::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; opacity: .8; }
+.chip-licenca.ok { background: var(--green-soft); color: var(--green); }
+.chip-licenca.aviso { background: var(--amber-soft); color: var(--amber); }
+.chip-licenca.carencia { background: var(--amber-soft); color: var(--amber); box-shadow: inset 0 0 0 1px var(--amber); }
+.chip-licenca.restrito, .chip-licenca.nao_ativada { background: var(--red-soft); color: var(--red); }
+.chip-licenca.cancelado { background: var(--soft, #eef1f4); color: var(--muted); }
+.licenca-card { margin-bottom: 16px; }
+.licenca-dados { display: grid; grid-template-columns: max-content 1fr; gap: 6px 18px; margin: 0 0 12px; font-size: 14px; }
+.licenca-dados dt { color: var(--muted); }
+.licenca-dados dd { margin: 0; }
+.licenca-nota { font-size: 12.5px; margin-top: 8px; }
+/* painel da E4M */
+.lic-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; margin-bottom: 16px; }
+.lic-kpi { background: var(--card); border: 1px solid var(--border); border-radius: var(--raio-medio, 10px); padding: 14px 16px; display: flex; flex-direction: column; gap: 4px; }
+.lic-kpi b { font-size: 24px; font-variant-numeric: tabular-nums; letter-spacing: -.3px; }
+.lic-kpi span { font-size: 12.5px; color: var(--muted); }
+.lic-kpi.aviso { border-color: var(--amber-line); background: var(--amber-soft); }
+.lic-kpi.carencia { border-color: var(--amber); background: var(--amber-soft); }
+.lic-kpi.restrito { border-color: var(--red-line); background: var(--red-soft); }
+.lic-barra { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
+.lic-filtros { display: flex; gap: 6px; flex-wrap: wrap; }
+.lic-barra-dir { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.lic-barra-dir input[type="search"] { min-height: 32px; padding: 0 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); color: var(--text); min-width: 180px; }
+.lic-tabela-rolagem { overflow-x: auto; }
+.lic-tabela { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+.lic-tabela th { text-align: left; font-size: 11.5px; text-transform: uppercase; letter-spacing: .5px; color: var(--muted); font-weight: 600; padding: 8px 10px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+.lic-tabela td { padding: 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
+.lic-tabela td small { display: block; margin-top: 2px; }
+.lic-tabela .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.lic-tabela tbody tr[data-lic-abrir] { cursor: pointer; }
+.lic-tabela tbody tr[data-lic-abrir]:hover, .lic-tabela tbody tr.aberto { background: var(--soft, rgba(0,0,0,.03)); }
+.lic-detalhe-linha > td { background: var(--soft, rgba(0,0,0,.03)); padding: 0 10px 14px; }
+.lic-detalhe { display: grid; grid-template-columns: minmax(280px, 1fr) minmax(320px, 1.3fr); gap: 20px; padding-top: 6px; }
+.lic-detalhe h3 { font-size: 15px; margin: 10px 0 8px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.lic-inst { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; margin-bottom: 10px; }
+.lic-inst.desligada { opacity: .6; }
+.lic-inst-cab { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 6px; }
+.lic-diag { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12.5px; color: var(--muted); margin-bottom: 8px; }
+.lic-diag b { color: var(--text); }
+.lic-log pre { max-height: 220px; overflow: auto; font-size: 11.5px; background: var(--soft, #f4f6f8); padding: 8px; border-radius: 6px; white-space: pre-wrap; }
+.lic-segredo { border: 1px dashed var(--accent); border-radius: 8px; padding: 10px; margin: 8px 0; font-size: 13px; display: grid; gap: 6px; }
+.lic-segredo textarea { width: 100%; font-family: var(--mono); font-size: 12px; padding: 6px; border: 1px solid var(--border); border-radius: 6px; background: var(--card); color: var(--text); resize: vertical; }
+.lic-eventos { list-style: none; padding: 0; margin: 0; font-size: 13px; display: grid; gap: 5px; max-height: 260px; overflow: auto; }
+.lic-vazio { padding: 18px 4px; }
+.lic-rodape { font-size: 12.5px; margin-top: 10px; max-width: 980px; }
+@media (max-width: 900px) { .lic-detalhe { grid-template-columns: 1fr; } }
+

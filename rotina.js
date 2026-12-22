@@ -201,6 +201,45 @@ function conflitoBerco(a, b) {
 
 let mapaRotina = null;
 const rascunhosRotina = {};   // agvId -> rotina em edição (antes de salvar)
+let rotinaAberta = null;      // 0.38: AGV com o cartão aberto no painel
+
+// 0.38: o dia de hoje numa faixa (fábrica e cada Atta): turnos, intervalos, paradas, agora
+function htmlDiaFabrica(lista) {
+    if (typeof Calendario === "undefined") return "";
+    const c = Calendario.atual();
+    const agora = Date.now();
+    const l = Calendario.local(agora);
+    const hoje = l.dia;
+    const pct = m => Math.max(0, Math.min(100, m / 1440 * 100));
+    const faixa = (ini, fim, cls, estilo = "", titulo = "") => {
+        if (ini == null || fim == null) return "";
+        const partes = fim > ini ? [[ini, fim]] : [[ini, 1440], [0, fim]];
+        return partes.map(([a, b]) => `<i class="${cls}" style="left:${pct(a)}%;width:${pct(b) - pct(a)}%;${estilo}" title="${escaparHtml(titulo)}"></i>`).join("");
+    };
+    const vale = t => !(t.dias || []).length || t.dias.includes(hoje);
+    const turnos = c.turnos.map((t, k) => vale(t) ? faixa(minutos(t.inicio), minutos(t.fim), "tb-f-turno", `--cor:${Calendario.CORES_TURNO[k % Calendario.CORES_TURNO.length]}`, `${t.nome} ${t.inicio}–${t.fim}`) : "").join("");
+    const intervalos = c.intervalos.filter(vale).map(t => faixa(minutos(t.inicio), minutos(t.fim), "tb-f-pausa", "", `${t.nome} ${t.inicio}–${t.fim}${t.postos.length ? " (só alguns postos)" : ""}`)).join("");
+    const iniDia = agora - l.min * 60000 - (l.seg || 0) * 1000;
+    const paradas = c.paradas.map(p => {
+        const de = Calendario.msLocal(p.de), ate = Calendario.msLocal(p.ate);
+        if (!(ate > iniDia && de < iniDia + 86400000)) return "";
+        return faixa(Math.max(0, (de - iniDia) / 60000), Math.min(1440, (ate - iniDia) / 60000), "tb-f-parada", "", `${p.nome}`);
+    }).join("");
+    const linhaAgora = `<i class="tb-f-agora" style="left:${pct(l.min)}%"></i>`;
+    const linhas = lista.map(agv => {
+        const r = rotinaDoAGV(agv);
+        const p = Calendario.pacoteDoAgv(r.turno.ativo ? [] : r.turnos);
+        const janelas = p.janelas.length ? p.janelas : (r.turno.ativo ? [r.turno] : null);
+        const trab = janelas ? janelas.filter(vale).map(j => faixa(minutos(j.inicio), minutos(j.fim), "tb-f-trabalha")).join("") : faixa(0, 1440, "tb-f-trabalha");
+        const pausas = p.pausas.filter(vale).map(j => faixa(minutos(j.inicio), minutos(j.fim), "tb-f-pausa")).join("");
+        return `<div class="tb-linha"><span class="tb-rot"><b>${escaparHtml(agv.id)}</b><small>${escaparHtml(r.berco ? "berço " + r.berco : "sem berço")}</small></span><div class="tb-pista">${trab}${pausas}${paradas}${linhaAgora}</div></div>`;
+    }).join("");
+    const horas = [0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24].map(h => `<span style="left:${pct(h * 60)}%">${String(h).padStart(2, "0")}</span>`).join("");
+    return `<div class="tb-linha tb-cabeca"><span></span><div class="tb-horas">${horas}</div></div>
+        <div class="tb-linha tb-fabrica"><span class="tb-rot"><b>Fábrica</b><small>${c.turnos.length ? `${c.turnos.length} turno${c.turnos.length === 1 ? "" : "s"}` : "sem turnos"}</small></span><div class="tb-pista">${turnos || faixa(0, 1440, "tb-f-livre")}${intervalos}${paradas}${linhaAgora}</div></div>
+        ${linhas}
+        <div class="tb-legenda"><span><i class="tb-f-turno" style="--cor:${Calendario.CORES_TURNO[0]}"></i>turno</span><span><i class="tb-f-trabalha"></i>Atta trabalha</span><span><i class="tb-f-pausa"></i>intervalo</span><span><i class="tb-f-parada"></i>parada planejada</span><span><i class="tb-f-agora-l"></i>agora</span></div>`;
+}
 
 function estadoRotinaHtml(agv) {
     if (!agv.online) return `<span class="pilula">offline</span>`;
@@ -262,31 +301,52 @@ function renderizarRotina(abrindo = false) {
     const caixaBercos = document.getElementById("rotinaBercos");
     if (!caixa || !caixaBercos) return;
     // não redesenha por cima de um campo em uso
-    if (!abrindo && caixa.contains(document.activeElement) && /INPUT|SELECT/.test(document.activeElement.tagName)) return;
+    const painelEl = document.getElementById("rotinaPainel");
+    if (!abrindo && painelEl && painelEl.contains(document.activeElement) && /INPUT|SELECT/.test(document.activeElement.tagName)) return;
     const bercos = bercosDaPlanta();
     const lista = Object.values(agvs).sort((a, b) => String(a.id).localeCompare(String(b.id), "pt-BR", { numeric: true }));
-    // Estrutura por AGV só muda quando a frota muda; estado e campos são
-    // atualizados separados (os campos não são recriados com dados chegando).
-    const ids = lista.map(a => `${a.id}:${a.nome}:${a.virtual ? 1 : 0}`).join("|");
-    if (caixa.dataset.ids !== ids) {
-        caixa.dataset.ids = ids;
-        caixa.innerHTML = lista.length ? lista.map(agv => `
-            <article class="rotina-agv" data-rotina-agv="${escaparHtml(agv.id)}">
-                <div class="rotina-agv-topo">
-                    <div><strong>${escaparHtml(agv.id)}</strong> <span class="suave">${escaparHtml(agv.nome || "")}</span>${agv.virtual ? ` <span class="tag-virtual">VIRTUAL</span>` : ""}</div>
-                    <div class="rotina-agv-estado"></div>
-                </div>
-                <div class="rotina-agv-corpo"></div>
-            </article>`).join("") : `<p class="suave rotina-vazio">Nenhum AGV cadastrado.</p>`;
+    // 0.38: uma linha por AGV (turnos, berço, estado); "Editar" abre o cartão no painel ao lado
+    const cal = typeof Calendario !== "undefined" ? Calendario.atual().turnos : [];
+    const htmlLinhas = lista.length ? `<table class="tb-tabela"><thead><tr><th>Atta</th><th>Trabalha</th><th>Berço</th><th>Agora</th><th></th></tr></thead><tbody>${lista.map(agv => {
+        const r = rascunhosRotina[agv.id] || rotinaDoAGV(agv);
+        const st = agv.rotinaStatus, pode = podeMexerNaRotina();
+        const turnos = r.turno.ativo ? `<span class="pilula">${escaparHtml(r.turno.inicio)}–${escaparHtml(r.turno.fim)} · ${escaparHtml(r.turno.dias.map(d => NOMES_DIAS_CURTOS[d]).join(" "))}</span>`
+            : cal.filter(t => r.turnos.includes(t.id)).map(t => `<span class="tb-turno" style="--cor:${Calendario.CORES_TURNO[cal.indexOf(t) % Calendario.CORES_TURNO.length]}">${escaparHtml(t.nome)}</span>`).join("") || `<span class="suave">o tempo todo</span>`;
+        const acao = st?.fimDeTurno
+            ? `<button type="button" class="btn btn-mini" data-rotina-turno="INICIAR_TURNO" ${pode && agv.online ? "" : "disabled"}>Iniciar turno</button>`
+            : `<button type="button" class="btn btn-mini" data-rotina-turno="FIM_TURNO" ${pode && agv.online && st ? "" : "disabled"}>Encerrar turno</button>`;
+        return `<tr data-rotina-agv="${escaparHtml(agv.id)}" class="${rotinaAberta === String(agv.id) ? "aberta" : ""} ${rascunhosRotina[agv.id] ? "alterada" : ""}">
+            <td><b>${escaparHtml(agv.id)}</b> <span class="suave">${escaparHtml(agv.nome || "")}</span>${agv.virtual ? ` <span class="tag-virtual">VIRTUAL</span>` : ""}<br><small class="suave">${Number(r.voltarApos) ? `parado, volta ao berço em ${Number(r.voltarApos)} s` : "parado, não volta sozinho"}</small></td>
+            <td><div class="tb-turnos">${turnos}</div></td>
+            <td>${r.berco ? `<span class="tb-berco">${escaparHtml(r.berco)}</span>` : `<span class="pilula ambar">sem berço</span>`}</td>
+            <td>${estadoRotinaHtml(agv)}</td>
+            <td class="tb-acoes"><button type="button" class="btn btn-mini" data-rotina-editar>${rascunhosRotina[agv.id] ? "Editar · não salvo" : "Editar"}</button>${acao}</td>
+        </tr>`;
+    }).join("")}</tbody></table>` : `<p class="suave rotina-vazio">Nenhum AGV cadastrado.</p>`;
+    if (caixa.dataset.html !== htmlLinhas) { caixa.dataset.html = htmlLinhas; caixa.innerHTML = htmlLinhas; }
+    const painel = document.getElementById("rotinaPainel");
+    const aberto = rotinaAberta ? lista.find(a => String(a.id) === rotinaAberta) : null;
+    if (painel) {
+        if (!aberto) { painel.innerHTML = ""; painel.hidden = true; }
+        else {
+            painel.hidden = false;
+            if (painel.dataset.agv !== String(aberto.id) || !painel.firstElementChild) {
+                painel.dataset.agv = String(aberto.id);
+                painel.innerHTML = `<aside class="pg-painel tb-painel" data-rotina-agv="${escaparHtml(aberto.id)}" role="dialog" aria-labelledby="tbPainelTit">
+                    <div class="pg-painel-topo"><div><span class="suave">Turno e berço</span><h2 id="tbPainelTit">${escaparHtml(aberto.id)} <span class="suave">${escaparHtml(aberto.nome || "")}</span></h2></div>
+                        <button type="button" class="btn btn-icone" data-rotina-fechar aria-label="Fechar">${ui.icone("x")}</button></div>
+                    <div class="rotina-agv-estado"></div><div class="rotina-agv-corpo"></div></aside>`;
+            }
+            const estado = painel.querySelector(".rotina-agv-estado"), corpo = painel.querySelector(".rotina-agv-corpo");
+            const htmlEstado = estadoRotinaHtml(aberto), htmlCorpo = htmlCartaoRotina(aberto, bercos);
+            if (estado.innerHTML !== htmlEstado) estado.innerHTML = htmlEstado;
+            if (corpo.dataset.html !== htmlCorpo) { corpo.dataset.html = htmlCorpo; corpo.innerHTML = htmlCorpo; }
+        }
     }
-    lista.forEach(agv => {
-        const art = [...caixa.querySelectorAll("[data-rotina-agv]")].find(el => el.dataset.rotinaAgv === String(agv.id));
-        if (!art) return;
-        const estado = art.querySelector(".rotina-agv-estado"), corpo = art.querySelector(".rotina-agv-corpo");
-        const htmlEstado = estadoRotinaHtml(agv), htmlCorpo = htmlCartaoRotina(agv, bercos);
-        if (estado.innerHTML !== htmlEstado) estado.innerHTML = htmlEstado;
-        if (corpo.dataset.html !== htmlCorpo) { corpo.dataset.html = htmlCorpo; corpo.innerHTML = htmlCorpo; }
-    });
+    const dia = document.getElementById("rotinaDia");
+    if (dia) { const h = htmlDiaFabrica(lista); if (dia.dataset.html !== h) { dia.dataset.html = h; dia.innerHTML = h; } }
+    const det = document.getElementById("calDetalhes");
+    if (det && abrindo && typeof Calendario !== "undefined" && !det.dataset.mexeu) det.open = !Calendario.atual().turnos.length;
 
     // berços: de quem é cada um, quem está nele, conflitos
     const linhas = bercos.map(b => {
@@ -352,6 +412,7 @@ function cartaoDe(elemento) {
     const cartao = elemento.closest("[data-rotina-agv]");
     return cartao ? cartao.dataset.rotinaAgv : null;
 }
+document.getElementById("calDetalhes")?.addEventListener("toggle", e => { e.target.dataset.mexeu = "1"; });
 
 function editarRascunho(agvId, mudar) {
     const agv = agvs[agvId];
@@ -380,11 +441,14 @@ document.getElementById("rotina")?.addEventListener("change", evento => {
     renderizarRotina(true);
 });
 
+document.addEventListener("keydown", e => { if (e.key === "Escape" && rotinaAberta && document.getElementById("rotina")?.classList.contains("ativa") && !document.querySelector(".modal-overlay.ativo")) { rotinaAberta = null; renderizarRotina(true); } });
 document.getElementById("rotina")?.addEventListener("click", async evento => {
     const alvo = evento.target.closest("button");
     if (!alvo) return;
     const id = cartaoDe(alvo);
     if (!id) return;
+    if (alvo.dataset.rotinaEditar !== undefined) { rotinaAberta = rotinaAberta === id ? null : id; renderizarRotina(true); return; }
+    if (alvo.dataset.rotinaFechar !== undefined) { rotinaAberta = null; renderizarRotina(true); return; }
     if (alvo.dataset.rotinaTurnoCal !== undefined) {
         const t = alvo.dataset.rotinaTurnoCal;
         editarRascunho(id, r => { r.turnos = r.turnos.includes(t) ? r.turnos.filter(x => x !== t) : r.turnos.concat([t]); });

@@ -48,9 +48,10 @@
         atta: { "atta-g-o": 170000, "atta-e-o-serie": 180000, "atta-r-o": 190000, "atta-t-o": 210000 },
         // 0.22.1: os planos do Eciton são da E4M (cria, renomeia, muda o preço, apaga); o relatório usa o preço do plano escolhido
         planos: [
-            { id: "silver", nome: "Eciton Silver", inclui: "Eciton: missões, frota, mapa ao vivo, postos e relatórios. Sem a Mira.", mira: "nao", fixoMes: 0, porAttaMes: 450 },
-            { id: "gold", nome: "Eciton Gold", inclui: "Eciton com estudos de demanda e mapa de calor, mais a Mira.", mira: "mira", fixoMes: 500, porAttaMes: 650 },
-            { id: "platinum", nome: "Eciton Platinum", inclui: "Eciton completo, com integrações, mais a Mira Pro.", mira: "pro", fixoMes: 1500, porAttaMes: 850 }
+            // 0.36: os mesmos planos da licença e do site (tabela planos do banco); na nuvem, os valores vêm de lá
+            { id: "silver", nome: "Eciton Silver", inclui: "Despacho pelos postos, fila, turnos, tráfego, planta 2D e 3D, manutenção e indicadores. Sem a Mira.", mira: "nao", fixoMes: 0, porAttaMes: 450, miraProMes: 0, noSite: false },
+            { id: "gold", nome: "Eciton Gold", inclui: "Tudo do Silver, mais pedidos programados, relatório em PDF, alertas por e-mail, a planta do DXF e a Mira.", mira: "mira", fixoMes: 500, porAttaMes: 650, miraProMes: 0, noSite: false },
+            { id: "platinum", nome: "Eciton Platinum", inclui: "Tudo do Gold, mais o despachante 24 h no servidor, a integração com MES/ERP e a Mira Pro.", mira: "pro", fixoMes: 1500, porAttaMes: 850, miraProMes: 0, noSite: false }
         ],
         planoPadrao: "gold",
         implantacaoPct: 0.20, moduloIO: 8000, manutencaoPct: 0.05,
@@ -124,7 +125,8 @@
             if (t.plano) r.planoPadrao = t.plano;
         }
         delete r.eciton; delete r.plano; delete r.miraPro; delete r.salario; delete r.encargos;
-        r.planos = (Array.isArray(r.planos) ? r.planos : []).filter(x => x && x.id).map(x => ({ id: String(x.id), nome: String(x.nome || x.id), inclui: String(x.inclui || ""), mira: ["nao", "mira", "pro"].includes(x.mira) ? x.mira : "nao", fixoMes: Math.max(0, Number(x.fixoMes) || 0), porAttaMes: Math.max(0, Number(x.porAttaMes) || 0) }));
+        r.planos = (Array.isArray(r.planos) ? r.planos : []).filter(x => x && x.id).map(x => ({ id: String(x.id), nome: String(x.nome || x.id), inclui: String(x.inclui || ""), mira: ["nao", "mira", "pro"].includes(x.mira) ? x.mira : "nao", fixoMes: Math.max(0, Number(x.fixoMes) || 0), porAttaMes: Math.max(0, Number(x.porAttaMes) || 0),
+            miraProMes: Math.max(0, Number(x.miraProMes) || 0), noSite: x.noSite === true }));
         if (!r.planos.length) r.planos = JSON.parse(JSON.stringify(PRECOS_PADRAO.planos));
         if (!r.planos.some(x => x.id === r.planoPadrao)) r.planoPadrao = r.planos[0].id;
         if (!Array.isArray(r.confirmados)) r.confirmados = [];

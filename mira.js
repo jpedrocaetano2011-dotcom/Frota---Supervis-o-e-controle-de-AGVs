@@ -113,6 +113,7 @@
         texto = String(texto || "").trim();
         if (estado.ocupada) return;
         if (!naNuvem()) { mostrar({ de: "mira", texto: "A Mira funciona com a nuvem do Eciton ligada (Supabase). Neste modo local, só no navegador, ela fica desligada." }); return; }
+        if (typeof Licenca !== "undefined" && !Licenca.permite()) { mostrar({ de: "mira", texto: "A licença do Eciton está vencida: a Mira volta quando a licença for renovada. A frota, a emergência e o controle manual continuam." }); return; }
         if (!disponivel()) return;
         const modo = opcoes.modo || estado.modo;
         const tarefa = opcoes.tarefa || "pergunta";
@@ -292,7 +293,7 @@
         const pro = temPro();
         c.innerHTML = `<b class="mira-nome"><i class="mira-icone" aria-hidden="true"></i>Mira${estado.modo === "pro" ? " <em>Pro</em>" : ""}</b>
             ${pro ? `<div class="mira-modos" role="group" aria-label="Qual Mira"><button type="button" data-mira="modo" data-modo="mira" aria-pressed="${estado.modo === "mira"}">Mira</button><button type="button" data-mira="modo" data-modo="pro" aria-pressed="${estado.modo === "pro"}">Pro</button></div>`
-                : `<span class="mira-sub">${naNuvem() ? (estado.plano?.mira_pro_adicional ? "Mira Pro: adicional do pacote" : "") : "precisa da nuvem"}</span>`}`;
+                : `<span class="mira-sub">${naNuvem() ? (estado.plano?.mira_pro_adicional ? "Mira Pro: adicional do plano" : "") : "precisa da nuvem"}</span>`}`;
     }
     function desenharSugestoes() {
         const s = $("miraSugestoes");

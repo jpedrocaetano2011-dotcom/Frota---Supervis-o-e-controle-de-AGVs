@@ -136,6 +136,8 @@
         CORREDOR:      { nome: "Corredor",               grupo: "circulacao",  solido: false, largura: 4.0, profundidade: 1.2, altura: 0 },
         // 0.33: faixa pintada no chão (limite de posto de trabalho, de área): não é obstáculo
         DEMARCACAO:    { nome: "Demarcação de piso",     grupo: "circulacao",  solido: false, largura: 4.0, profundidade: 0.1, altura: 0 },
+        // 0.37: área de trabalho com nome grande (Prensa 1, Extrusão 2...), lida de longe no mapa e no 3D; não é obstáculo
+        AREA_TRABALHO: { nome: "Área de trabalho (nome)", grupo: "logistica",   solido: false, largura: 6.0, profundidade: 4.0, altura: 0, regra: "AREA" },
         FAIXA_PEDESTRE:{ nome: "Faixa de pedestre",      grupo: "circulacao",  solido: false, largura: 1.2, profundidade: 3.0, altura: 0, regra: "FAIXA" },
         CRUZAMENTO_EMPILHADEIRA: { nome: "Cruzamento com empilhadeira", grupo: "circulacao", solido: false, largura: 3.0, profundidade: 3.0, altura: 0, regra: "FAIXA" },
         AREA_LIVRE:    { nome: "Área livre obrigatória", grupo: "circulacao",  solido: false, largura: 2.0, profundidade: 2.0, altura: 0, regra: "LIVRE" },
@@ -219,9 +221,106 @@
         return estacaoPorId(planta, no.estacao);
     }
 
+    // 0.37: a área de trabalho (com nome) que contém o ponto x,y no mesmo andar
+    function areaDoPonto(planta, x, y, amb) {
+        if (!planta || !Array.isArray(planta.layout)) return null;
+        const andar = amb || ambientePrincipal(planta);
+        return planta.layout.find(o => {
+            if (o.tipo !== "AREA_TRABALHO" || !o.nome || ambienteDe(planta, o) !== andar) return false;
+            const a = -(Number(o.rotacao) || 0) * Math.PI / 180, dx = x - o.x, dy = y - o.y;
+            const lx = dx * Math.cos(a) - dy * Math.sin(a), ly = dx * Math.sin(a) + dy * Math.cos(a);
+            return Math.abs(lx) <= o.largura / 2 + 1e-6 && Math.abs(ly) <= o.profundidade / 2 + 1e-6;
+        }) || null;
+    }
+
+    // 0.37: as áreas fechadas pelas demarcações de piso (limites de posto de trabalho).
+    // Rasteriza as faixas (fecha frestas de até 2×folga), inunda de fora e o que sobra
+    // fechado e quase retangular vira área. Gira junto com a planta (ângulo que mais aparece).
+    function acharAreasPorDemarcacao(planta, amb, opcoes = {}) {
+        const andar = amb || ambientePrincipal(planta);
+        const dem = (planta.layout || []).filter(o => o.tipo === "DEMARCACAO" && ambienteDe(planta, o) === andar && o.largura > 0 && o.profundidade > 0);
+        if (dem.length < 3) return [];
+        const folga = opcoes.folga ?? 0.15, minArea = opcoes.areaMin ?? 2, maxArea = opcoes.areaMax ?? 2500;
+        // ângulo dominante (mod 90), pesado pelo comprimento
+        const peso = new Map();
+        dem.forEach(o => { const k = Math.round(((((Number(o.rotacao) || 0) % 90) + 90) % 90)); peso.set(k, (peso.get(k) || 0) + Math.max(o.largura, o.profundidade)); });
+        const giro = [...peso].sort((a, b) => b[1] - a[1])[0][0];
+        const t = -giro * Math.PI / 180, ct = Math.cos(t), st = Math.sin(t);
+        const paraLocal = (x, y) => ({ x: x * ct - y * st, y: x * st + y * ct });
+        const cantos = o => {
+            const a = (Number(o.rotacao) || 0) * Math.PI / 180, w = o.largura / 2 + folga, h = o.profundidade / 2 + folga;
+            return [[-w, -h], [w, -h], [w, h], [-w, h]].map(([u, v]) => paraLocal(o.x + u * Math.cos(a) - v * Math.sin(a), o.y + u * Math.sin(a) + v * Math.cos(a)));
+        };
+        // a entrada do posto (vão na faixa) fecha: duas faixas na mesma reta com um vão de até 3,5 m
+        const vaoMax = opcoes.vaoMax ?? 3.5, pontes = [];
+        const eixo = o => {
+            const a = (Number(o.rotacao) || 0) * Math.PI / 180, ux = Math.cos(a), uy = Math.sin(a);
+            const lado = o.largura >= o.profundidade;
+            const dx = lado ? ux : -uy, dy = lado ? uy : ux, comp = lado ? o.largura : o.profundidade;
+            return { dx, dy, comp, o };
+        };
+        const eixos = dem.map(eixo);
+        for (let i = 0; i < eixos.length; i++) for (let j = i + 1; j < eixos.length; j++) {
+            const A = eixos[i], B = eixos[j];
+            if (Math.abs(A.dx * B.dy - A.dy * B.dx) > 0.035) continue;   // não paralelas (±2°)
+            const vx = B.o.x - A.o.x, vy = B.o.y - A.o.y;
+            if (Math.abs(vx * -A.dy + vy * A.dx) > 0.2) continue;        // não estão na mesma reta
+            const t = vx * A.dx + vy * A.dy, vao = Math.abs(t) - A.comp / 2 - B.comp / 2;
+            if (vao <= 0.05 || vao > vaoMax) continue;
+            const s = Math.sign(t) || 1, ini = A.comp / 2, meio = ini + vao / 2;
+            pontes.push({ x: A.o.x + A.dx * s * meio, y: A.o.y + A.dy * s * meio, largura: vao + 0.1, profundidade: Math.min(A.o.largura, A.o.profundidade), rotacao: Math.atan2(A.dy, A.dx) * 180 / Math.PI });
+        }
+        const polis = dem.concat(pontes).map(cantos);
+        let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+        polis.forEach(pl => pl.forEach(q => { x0 = Math.min(x0, q.x); y0 = Math.min(y0, q.y); x1 = Math.max(x1, q.x); y1 = Math.max(y1, q.y); }));
+        x0 -= 1; y0 -= 1; x1 += 1; y1 += 1;
+        const r = Math.max(0.05, Math.sqrt((x1 - x0) * (y1 - y0) / 3e6));
+        const nx = Math.ceil((x1 - x0) / r), ny = Math.ceil((y1 - y0) / r), g = new Uint8Array(nx * ny);
+        const dentro = (pl, x, y) => {   // retângulo convexo, cantos em ordem
+            let s = 0;
+            for (let i = 0; i < 4; i++) { const a = pl[i], b = pl[(i + 1) % 4]; const c = (b.x - a.x) * (y - a.y) - (b.y - a.y) * (x - a.x); if (c !== 0) { if (s === 0) s = Math.sign(c); else if (Math.sign(c) !== s) return false; } }
+            return true;
+        };
+        polis.forEach(pl => {
+            const ax = Math.max(0, Math.floor((Math.min(...pl.map(q => q.x)) - x0) / r)), bx = Math.min(nx - 1, Math.ceil((Math.max(...pl.map(q => q.x)) - x0) / r));
+            const ay = Math.max(0, Math.floor((Math.min(...pl.map(q => q.y)) - y0) / r)), by = Math.min(ny - 1, Math.ceil((Math.max(...pl.map(q => q.y)) - y0) / r));
+            for (let iy = ay; iy <= by; iy++) for (let ix = ax; ix <= bx; ix++) if (dentro(pl, x0 + (ix + 0.5) * r, y0 + (iy + 0.5) * r)) g[iy * nx + ix] = 1;
+        });
+        // de fora para dentro
+        const pilha = [0];
+        g[0] = 2;
+        while (pilha.length) {
+            const i = pilha.pop(), ix = i % nx, iy = (i - ix) / nx;
+            [[ix - 1, iy], [ix + 1, iy], [ix, iy - 1], [ix, iy + 1]].forEach(([a, b]) => { if (a >= 0 && b >= 0 && a < nx && b < ny && g[b * nx + a] === 0) { g[b * nx + a] = 2; pilha.push(b * nx + a); } });
+        }
+        const achadas = [];
+        for (let i = 0; i < g.length; i++) {
+            if (g[i] !== 0) continue;
+            let n = 0, mx = Infinity, my = Infinity, Mx = -1, My = -1;
+            const p2 = [i]; g[i] = 3;
+            while (p2.length) {
+                const k = p2.pop(), ix = k % nx, iy = (k - ix) / nx;
+                n++; mx = Math.min(mx, ix); my = Math.min(my, iy); Mx = Math.max(Mx, ix); My = Math.max(My, iy);
+                [[ix - 1, iy], [ix + 1, iy], [ix, iy - 1], [ix, iy + 1]].forEach(([a, b]) => { if (a >= 0 && b >= 0 && a < nx && b < ny && g[b * nx + a] === 0) { g[b * nx + a] = 3; p2.push(b * nx + a); } });
+            }
+            const w = (Mx - mx + 1) * r, h = (My - my + 1) * r, area = n * r * r;
+            if (area < minArea || area > maxArea || Math.min(w, h) < 0.8 || n / ((Mx - mx + 1) * (My - my + 1)) < 0.75) continue;
+            // a área vai até o meio da faixa (a folga fechou as frestas para dentro)
+            const L = w + 2 * (folga + 0.05), P = h + 2 * (folga + 0.05);
+            const cl = { x: x0 + (mx + Mx + 1) / 2 * r, y: y0 + (my + My + 1) / 2 * r };
+            const c = { x: cl.x * Math.cos(-t) - cl.y * Math.sin(-t), y: cl.x * Math.sin(-t) + cl.y * Math.cos(-t) };
+            achadas.push({ x: arred(c.x, 2), y: arred(c.y, 2), largura: arred(L, 2), profundidade: arred(P, 2), rotacao: giro, area: arred(L * P, 1) });
+        }
+        // as que já têm área de trabalho em cima ficam de fora
+        const jaTem = q => (planta.layout || []).some(o => o.tipo === "AREA_TRABALHO" && ambienteDe(planta, o) === andar && Math.hypot(o.x - q.x, o.y - q.y) < Math.min(q.largura, q.profundidade) / 2);
+        return achadas.filter(q => !jaTem(q)).sort((a, b) => (Math.round(b.y) - Math.round(a.y)) || (a.x - b.x));
+    }
+
     // Nome amigavel de um ponto: "Montagem (E04)" ou "Montagem · acesso Norte (E04-2)"
+    // 0.37: sem nome próprio, o ponto dentro de uma área de trabalho leva o nome dela ("Prensa 1 (E04)")
     function nomeDoPonto(planta, id) {
         const no = noPorId(planta, id);
+        const daArea = n => { const ar = n && areaDoPonto(planta, n.x, n.y, ambienteDe(planta, n)); return ar ? ar.nome : ""; };
         if (!no) {
             const estacao = estacaoPorId(planta, id);
             return estacao ? (estacao.nome ? `${estacao.nome} (${estacao.id})` : estacao.id) : (id || "");
@@ -229,11 +328,12 @@
         const estacao = estacaoDoNo(planta, no);
         if (estacao) {
             const varios = acessosDaEstacao(planta, estacao.id).length > 1;
-            const base = estacao.nome || estacao.id;
+            const base = estacao.nome || daArea(no) || estacao.id;
             const acesso = varios ? ` · ${no.nome ? "acesso " + no.nome : "acesso " + no.id}` : "";
             return `${base}${acesso} (${no.id})`;
         }
-        return no.nome ? `${no.nome} (${no.id})` : no.id;
+        const area = no.nome ? "" : daArea(no);
+        return no.nome ? `${no.nome} (${no.id})` : area ? `${area} (${no.id})` : no.id;
     }
 
     function comprimentoSegmento(planta, segmento) {
@@ -424,6 +524,53 @@
         }));
     }
 
+    // distância de um ponto à borda de um retângulo girado (0 = dentro)
+    function distanciaRetangulo(p, o) {
+        const r = -(Number(o.rotacao) || 0) * Math.PI / 180, dx = p.x - o.x, dy = p.y - o.y;
+        const lx = Math.abs(dx * Math.cos(r) - dy * Math.sin(r)) - o.largura / 2, ly = Math.abs(dx * Math.sin(r) + dy * Math.cos(r)) - o.profundidade / 2;
+        return Math.hypot(Math.max(0, lx), Math.max(0, ly));
+    }
+    const FOLGA_LATERAL = 0.20, LARGURA_ATTA = 0.60;
+    const ENCOSTAR = new Set(["POSTO", "CARREGADOR", "DOCA", "ESTEIRA", "BANCADA", "FLOW_RACK"]);
+    function folgasLaterais(planta, opcoes = {}) {
+        const largura = Number(opcoes.larguraAtta) > 0.2 ? Number(opcoes.larguraAtta) : LARGURA_ATTA;
+        const folga = Number.isFinite(Number(planta.folgaLateral)) && planta.folgaLateral !== null && planta.folgaLateral !== "" ? Math.max(0, Number(planta.folgaLateral)) : FOLGA_LATERAL;
+        const precisa = largura / 2 + folga;
+        const multi = multiAmbiente(planta);
+        const solidos = (planta.layout || []).filter(o => TIPOS_LAYOUT[o.tipo]?.solido && !ENCOSTAR.has(o.tipo));
+        const encostos = planta.nos.filter(n => ["ESTACAO", "BERCO"].includes(n.tipo));
+        const saida = [];
+        planta.segmentos.forEach(s => {
+            const a = noPorId(planta, s.a), b = noPorId(planta, s.b);
+            if (!a || !b || s.tipo === "ELEVADOR") return;
+            const amb = multi ? ambienteDe(planta, a) : null;
+            const pts = pontosSegmento(planta, s, 0.2);
+            const xs = pts.map(q => q.x), ys = pts.map(q => q.y);
+            const caixa = { x0: Math.min(...xs) - precisa - 1, x1: Math.max(...xs) + precisa + 1, y0: Math.min(...ys) - precisa - 1, y1: Math.max(...ys) + precisa + 1 };
+            // amostras a cada ~0,25 m, fora do pedaço em que o Atta encosta
+            const amostras = [];
+            for (let i = 1; i < pts.length; i++) {
+                const p0 = pts[i - 1], p1 = pts[i], L = Math.hypot(p1.x - p0.x, p1.y - p0.y), n = Math.max(1, Math.ceil(L / 0.25));
+                for (let k = 0; k <= n; k++) amostras.push({ x: p0.x + (p1.x - p0.x) * k / n, y: p0.y + (p1.y - p0.y) * k / n });
+            }
+            const livres = amostras.filter(q => !encostos.some(n => (!multi || ambienteDe(planta, n) === amb) && Math.hypot(n.x - q.x, n.y - q.y) < 0.8));
+            if (!livres.length) return;
+            solidos.forEach(o => {
+                if (multi && ambienteDe(planta, o) !== amb) return;
+                const R = Math.hypot(o.largura, o.profundidade) / 2;
+                if (o.x + R < caixa.x0 || o.x - R > caixa.x1 || o.y + R < caixa.y0 || o.y - R > caixa.y1) return;
+                let menor = Infinity, onde = null;
+                livres.forEach(q => { const d = distanciaRetangulo(q, o); if (d < menor) { menor = d; onde = q; } });
+                if (menor <= 1e-6 || menor >= precisa - 1e-6) return;   // dentro: já é "atravessa"; longe: tudo bem
+                const nome = o.nome || TIPOS_LAYOUT[o.tipo].nome.toLowerCase();
+                const cm = v => String(Math.round(v * 100));
+                saida.push({ segmento: s.id, objeto: o.id, folga: arred(menor, 2), precisa: arred(precisa, 2), x: arred(onde.x, 2), y: arred(onde.y, 2),
+                    msg: `Folga lateral: ${s.id} passa a ${cm(menor)} cm de ${nome} (${o.id}); o Atta precisa de ${cm(precisa)} cm (metade da largura, ${cm(largura / 2)} cm, + folga de ${cm(folga)} cm). Afaste a fita ou o objeto.` });
+            });
+        });
+        return saida;
+    }
+
     function pontoNoRetangulo(p, objeto, folga = 0) {
         const r = -(Number(objeto.rotacao) || 0) * Math.PI / 180;
         const dx = p.x - objeto.x, dy = p.y - objeto.y;
@@ -466,6 +613,9 @@
 
     // DXF importado (0.17): confere a estrutura e os números; inválido = sem desenho
     function normalizarDesenho(d) {
+        // 0.37: na nuvem a geometria fica no Storage (d.geo); até chegar, o desenho vem sem linhas e a referência fica
+        const geo = d && typeof d.geo === "string" && /^[0-9a-f-]{36}\/[0-9a-f]{20}\.json(\.gz)?$/.test(d.geo) ? d.geo : null;
+        if (d && geo && !Array.isArray(d.linhas)) d = Object.assign({}, d, { linhas: [] });
         if (!d || typeof d !== "object" || !Array.isArray(d.linhas) || !Array.isArray(d.camadas)) return null;
         const n = (v, padrao) => Number.isFinite(Number(v)) ? Number(v) : padrao;
         const camadas = d.camadas.slice(0, 500).map(c => ({
@@ -476,8 +626,9 @@
         }));
         const linhas = d.linhas.filter(l => l && Array.isArray(l.p) && l.p.length >= 4 && l.p.length % 2 === 0 && Number.isInteger(l.c) && l.c >= 0 && l.c < camadas.length)
             .map(l => ({ c: l.c, p: l.p.map(v => n(v, 0)) }));
-        if (!linhas.length) return null;
+        if (!linhas.length && !geo) return null;
         return {
+            ...(geo ? { geo } : {}),
             nome: String(d.nome || "desenho.dxf").slice(0, 80), unidade: String(d.unidade || ""), fator: n(d.fator, 1),
             camadas, linhas, x: n(d.x, 0), y: n(d.y, 0), rotacao: n(d.rotacao, 0), escala: Math.max(1e-4, n(d.escala, 1)),
             opacidade: Math.max(0.05, Math.min(1, n(d.opacidade, 0.55))), largura: n(d.largura, 0), altura: n(d.altura, 0),
@@ -728,6 +879,8 @@
        Reles e entradas numerados 1..4. A zona de tráfego do objeto é "P"+id
        (porta) ou "F"+id (faixa/cruzamento): o módulo ocupa a zona e os Atta
        pedem, como num cruzamento. */
+    // 0.38: encostar na estação (Transferência): distância depois da tag, velocidades e barreira curta
+    const ENCOSTO = { padrao: 200, minimo: 50, maximo: 600, velocidade: 0.05, velocidadeRe: 0.03, barreira: 60 };
     const IO = { reles: 4, entradas: 4, maxZonas: 8, fecharPadrao: 5, abrirMaxPadrao: 15, segurarPadrao: 20, folgaPorta: 0.5, pontoPorta: 1.5 };
     const TEM_HORARIO = ["ZONA_LENTA", "ZONA_PROIBIDA"];
     const idIoValido = id => /^[A-Za-z0-9_-]{1,12}$/.test(String(id || ""));
@@ -739,6 +892,24 @@
         const e = pino(d.alarme?.entrada, IO.entradas);
         r.alarme = d.alarme && e ? { entrada: e, nf: d.alarme.nf !== false } : null;
         if (d.virtual) r.virtual = true;
+        // 0.38: canais para as missões: sinal (entrada → etapa Esperar sinal) e saída (relé → etapa Acionar saída)
+        const idCanal = v => /^[A-Za-z0-9_-]{1,8}$/.test(String(v || ""));
+        r.sinais = (Array.isArray(d.sinais) ? d.sinais : []).filter(x => idCanal(x?.id)).slice(0, 4)
+            .map(x => ({ id: String(x.id), nome: String(x.nome || "").slice(0, 32), entrada: pino(x.entrada, IO.entradas), nf: x.nf === true }));
+        r.saidas = (Array.isArray(d.saidas) ? d.saidas : []).filter(x => idCanal(x?.id)).slice(0, 4)
+            .map(x => ({ id: String(x.id), nome: String(x.nome || "").slice(0, 32), rele: pino(x.rele, IO.reles), pulso: Math.min(30000, Math.max(100, Math.round(Number(x.pulso) || 1000))) }));
+        return r;
+    }
+    // 0.38: zona de trânsito de cada canal (o Atta pede a zona; o Eciton I/O solta quando o sinal vem / depois do pulso)
+    const zonaSinal = id => ("G" + id).slice(0, 9);
+    const zonaSaida = id => ("R" + id).slice(0, 9);
+    // Todos os canais da planta, para a etapa da missão escolher
+    function canaisIO(planta) {
+        const r = [];
+        (planta.dispositivos || []).forEach(d => {
+            (d.sinais || []).forEach(x => r.push({ tipo: "sinal", id: x.id, nome: x.nome || x.id, dispositivo: d.id, zona: zonaSinal(x.id), entrada: x.entrada }));
+            (d.saidas || []).forEach(x => r.push({ tipo: "saida", id: x.id, nome: x.nome || x.id, dispositivo: d.id, zona: zonaSaida(x.id), rele: x.rele }));
+        });
         return r;
     }
 
@@ -823,6 +994,11 @@
         });
         const cfg = { rev: Number(planta.revisao) || 0, portas, cruzamentos };
         if (d.alarme) cfg.alarme = { entrada: d.alarme.entrada, nf: d.alarme.nf };
+        // 0.38: sinais e saídas das missões
+        const sinais = (d.sinais || []).filter(x => x.entrada).map(x => { const c = { id: x.id, nome: x.nome, zona: zonaSinal(x.id), entrada: x.entrada }; if (x.nf) c.nf = true; return c; });
+        const saidas = (d.saidas || []).filter(x => x.rele).map(x => ({ id: x.id, nome: x.nome, zona: zonaSaida(x.id), rele: x.rele, pulso: x.pulso }));
+        if (sinais.length) cfg.sinais = sinais;
+        if (saidas.length) cfg.saidas = saidas;
         // 0.29: elevador: um relé por parada (chama/manda a cabine) e a entrada "porta aberta"
         const elevadores = (planta.elevadores || []).filter(e => e.dispositivo === dispositivoId).map(e => {
             const paradas = paradasDoElevador(planta, e.id);
@@ -847,6 +1023,22 @@
             else u.set(n, quem);
         };
         disp.forEach(d => { if (d.alarme) marcar(d.id, "entradas", d.alarme.entrada, "alarme de incêndio", null); });
+        // 0.38: sinais e saídas das missões
+        const idsCanais = new Map();
+        disp.forEach(d => {
+            (d.sinais || []).forEach(x => {
+                if (!x.entrada) erros.push({ alvo: null, msg: `${d.id}: o sinal ${x.id} não tem entrada.` });
+                marcar(d.id, "entradas", x.entrada, `o sinal ${x.id}`, null);
+                uso(d.id).zonas++;
+                if (idsCanais.has(x.id)) erros.push({ alvo: null, msg: `O canal ${x.id} existe em ${idsCanais.get(x.id)} e em ${d.id}: use nomes diferentes.` }); else idsCanais.set(x.id, d.id);
+            });
+            (d.saidas || []).forEach(x => {
+                if (!x.rele) erros.push({ alvo: null, msg: `${d.id}: a saída ${x.id} não tem relé.` });
+                marcar(d.id, "reles", x.rele, `a saída ${x.id}`, null);
+                uso(d.id).zonas++;
+                if (idsCanais.has(x.id)) erros.push({ alvo: null, msg: `O canal ${x.id} existe em ${idsCanais.get(x.id)} e em ${d.id}: use nomes diferentes.` }); else idsCanais.set(x.id, d.id);
+            });
+        });
         (planta.layout || []).forEach(o => {
             const regra = TIPOS_LAYOUT[o.tipo]?.regra;
             const nome = o.nome || `${TIPOS_LAYOUT[o.tipo]?.nome || "objeto"} ${o.id}`;
@@ -935,6 +1127,9 @@
             altura: Math.max(1, Number(p.dimensoes?.altura) || 12)
         };
         p.grade = Math.max(0.05, Number(p.grade) || 0.5);
+        // 0.37: folga lateral mínima (de cada lado do Atta); vazio = 0,20 m
+        if (p.folgaLateral === null || p.folgaLateral === undefined || p.folgaLateral === "" || !Number.isFinite(Number(p.folgaLateral))) delete p.folgaLateral;
+        else p.folgaLateral = Math.min(1, Math.max(0, Number(p.folgaLateral)));
         p.layout = Array.isArray(p.layout) ? p.layout : [];
         p.estacoes = Array.isArray(p.estacoes) ? p.estacoes : [];
         p.nos = Array.isArray(p.nos) ? p.nos : [];
@@ -1415,6 +1610,11 @@
                 }
             }
         }
+
+        // 0.37: folga lateral: a fita passa perto demais de um objeto sólido (o Atta raspa).
+        // Precisa de metade da largura do Atta + a folga (planta.folgaLateral, padrão 0,20 m).
+        // Perto de onde o Atta encosta (estação, berço) e nos objetos de encostar, não confere.
+        folgasLaterais(planta, opcoes).forEach(f => avisos.push({ alvo: f.segmento, msg: f.msg, folga: f }));
 
         // Paredes do desenho importado (0.17): a fita não atravessa
         (multi ? ambientes(planta).map(a => a.id) : [null]).forEach(amb => {
@@ -1969,26 +2169,76 @@
         let ponto = posicao?.ponto || null;
         let orientacao = normalizarAngulo(posicao?.orientacao || 0);
         const etapas = [];
+        const canais = canaisIO(planta);
+        // 0.38: encostar = depois de chegar (e girar), anda "mm" devagar só pela distância, com barreira curta;
+        // antes de sair dali, afasta o mesmo tanto (de ré, se encostou de frente).
+        let encostado = null;   // { ponto, orientacao, mm, re, indice }
+        const trechoEncosto = (no, o, mm, re, indice, afastando) => {
+            const tag = noPorId(planta, no)?.rfid || "";
+            const lateral = afastando ? !re : re;     // anda para trás sem girar = LATERAL de ré
+            const t = { origem: no, destino: no, tipo: lateral ? "LATERAL" : "LINHA", angulo: lateral ? normalizarAngulo(o + 180) : o,
+                comprimento: arred(mm / 1000, 3), velocidade: lateral ? ENCOSTO.velocidadeRe : ENCOSTO.velocidade, barreira: ENCOSTO.barreira, encosto: 1,
+                rfidOrigem: afastando ? "" : tag, rfidDestino: "", frente: o };
+            if (lateral) t.orientacao = o;
+            return { indice, tipo: "MOVIMENTO", origem: no, destino: no, orientacaoInicial: o, orientacaoFinal: o, orientacaoChegada: -1, trechos: [t], encosto: afastando ? "afastar" : "encostar" };
+        };
+        const afastar = () => {
+            if (!encostado) return;
+            etapas.push(trechoEncosto(encostado.ponto, encostado.orientacao, encostado.mm, encostado.re, encostado.indice, true));
+            encostado = null;
+        };
 
         for (let i = 0; i < missao.etapas.length; i++) {
             const etapa = missao.etapas[i];
             if (etapa.tipo === "CARREGAR") carregado = true;
             if (etapa.tipo === "DESCARREGAR") carregado = false;
             if (etapa.tipo === "IR_PARA") {
+                afastar();
                 const r = compilarIrPara(planta, ponto, orientacao, etapa.destino, etapa.exato === true, perfilAgora(), true);
                 if (!r.sucesso) return { sucesso: false, erro: `Etapa ${i + 1}: ${r.erro}` };
                 etapas.push(Object.assign({ indice: i }, r.etapa));
                 ponto = r.ponto;
                 orientacao = r.orientacaoFinal;
+                if (etapa.chegada === "encostar" || etapa.chegada === "encostar_re") {
+                    const mm = Math.max(ENCOSTO.minimo, Math.min(ENCOSTO.maximo, Math.round(Number(etapa.encostoMm) || ENCOSTO.padrao)));
+                    const re = etapa.chegada === "encostar_re";
+                    etapas.push(trechoEncosto(ponto, orientacao, mm, re, i, false));
+                    encostado = { ponto, orientacao, mm, re, indice: i };
+                }
                 continue;
             }
             if (etapa.tipo === "AGUARDAR") {
                 etapas.push({ indice: i, tipo: "AGUARDAR", tempo: Number(etapa.tempo) || 0 });
                 continue;
             }
+            // 0.38: tempo máximo da confirmação e o que fazer quando estoura
+            if (etapa.tipo === "AGUARDAR_CONFIRMACAO") {
+                const c = { indice: i, tipo: "AGUARDAR_CONFIRMACAO" };
+                if (Number(etapa.max) > 0) { c.max = Math.round(Number(etapa.max)); c.estouro = etapa.estouro === "seguir" ? "seguir" : "alertar"; }
+                etapas.push(c);
+                continue;
+            }
+            if (etapa.tipo === "ESPERAR_SINAL" || etapa.tipo === "ACIONAR") {
+                const tipoCanal = etapa.tipo === "ESPERAR_SINAL" ? "sinal" : "saida";
+                const canal = canais.find(c => c.tipo === tipoCanal && c.id === (etapa.sinal || etapa.saida));
+                if (!canal) return { sucesso: false, erro: `Etapa ${i + 1}: ${tipoCanal === "sinal" ? "o sinal" : "a saída"} ${etapa.sinal || etapa.saida || ""} não existe no Eciton I/O da planta (Planta › Eciton I/O).` };
+                const c = { indice: i, tipo: etapa.tipo, zonaIO: canal.zona };
+                if (Number(etapa.max) > 0) c.max = Math.round(Number(etapa.max));
+                if (etapa.tipo === "ESPERAR_SINAL" && c.max) c.estouro = etapa.estouro === "seguir" ? "seguir" : "alertar";
+                etapas.push(c);
+                continue;
+            }
+            if (etapa.tipo === "AVISAR") { etapas.push({ indice: i, tipo: "AVISAR" }); continue; }
+            if (etapa.tipo === "CARREGAR") {
+                const c = { indice: i, tipo: "CARREGAR" };
+                if (etapa.carrinho) c.carrinho = String(etapa.carrinho).slice(0, 10);
+                etapas.push(c);
+                continue;
+            }
             const copia = Object.assign({ indice: i }, clonar(etapa));
             etapas.push(copia);
         }
+        afastar();   // a missão termina encostada: afasta antes de acabar (a próxima sai da tag)
 
         // 0.16: rota longa (o anel de uma fábrica grande) vira etapas de movimento
         // seguidas, de até LIMITES.trechosPorEtapa trechos, cortadas de
@@ -2122,8 +2372,10 @@
         const inicioEtapa = new Set(), fimEtapa = new Set();
         // 0.29: etapa ELEVADOR: antes do trecho "antes", o Atta já ganhou a zona da parada de destino
         const elevadores = [];
+        const canaisIo = [];   // 0.38: etapas que pedem a zona de um canal do Eciton I/O
         pacote.etapas.forEach(e => {
             if (e.tipo === "ELEVADOR") { delete e.pedir; elevadores.push({ antes: trechos.length, etapa: e, zona: doNo.get(e.destino) || null }); return; }
+            if (e.zonaIO) { delete e.pedir; canaisIo.push(e); return; }
             if (!(e.trechos || []).length) return;
             inicioEtapa.add(trechos.length);
             e.trechos.forEach(t => trechos.push(t));
@@ -2141,6 +2393,7 @@
         const usadas = new Set(inicio ? [inicio] : []);
         ocupa.forEach(z => z.forEach(id => usadas.add(id)));
         elevadores.forEach(el => { if (el.zona) usadas.add(el.zona); });
+        canaisIo.forEach(e => usadas.add(e.zonaIO));
         if (!usadas.size) return { sucesso: true };
         if (usadas.size > TRAFEGO.maxZonasMissao) {
             return { sucesso: false, erro: `A rota passa por ${usadas.size} zonas de conflito (máximo ${TRAFEGO.maxZonasMissao}). Divida a missão.` };
@@ -2231,6 +2484,7 @@
         pacote.zonas = nomes;
         if (inicio) pacote.zonasInicio = bit(inicio);
         elevadores.forEach(el => { if (el.zona) el.etapa.pedir = bit(el.zona); });
+        canaisIo.forEach(e => { e.pedir = bit(e.zonaIO); });
         return { sucesso: true };
     }
 
@@ -2241,6 +2495,7 @@
             delete e.estacao;
             delete e.passo;
             delete e.ambOrigem; delete e.ambDestino;   // 0.29: só o site usa
+            delete e.zonaIO; delete e.encosto;         // 0.38: só o site usa
             (e.trechos || []).forEach(t => { delete t.segmento; delete t.frente; delete t.faixaNome; delete t.ramal; delete t.cauda; });
         });
         return copia;
@@ -2525,7 +2780,7 @@
         VERSAO, LIMITES, TIPOS_NO, TIPOS_LAYOUT, TIPOS_SEGMENTO, DISTANCIA_SUGESTAO_LATERAL,
         criarVazia, normalizar, migrarV1, validar,
         calcularRota, compilarIrPara, compilarMissao, pacoteParaESP, zonasDeConflito, anotarTrafego, TRAFEGO, compilarSaidas,
-        noPorId, segmentoPorId, estacaoPorId, acessosDaEstacao, estacaoDoNo, nomeDoPonto, candidatosDestino,
+        noPorId, segmentoPorId, estacaoPorId, acessosDaEstacao, estacaoDoNo, nomeDoPonto, areaDoPonto, acharAreasPorDemarcacao, folgasLaterais, distanciaRetangulo, candidatosDestino,
         comprimentoSegmento, anguloEntre, anguloExato, tagsNoSentido, tipoSegmento, segmentoGemeo,
         localizarRfid, velocidadeSegmento, proximoId, prefixoNo, normalizarAngulo, diferencaDirecao,
         normalizarRfid, rfidValido, FORMATO_RFID, calcularGiro, poseNoTrecho, poseOdometria, cantosRetangulo, pontoNoRetangulo,
@@ -2543,7 +2798,7 @@
         AMB_PADRAO, TIPOS_AMBIENTE, ELEVADOR_PADRAO, ambientes, ambientePrincipal, multiAmbiente, ambientePorId, ambienteDe, dadosAmbiente, vistaAmbiente,
         elevadorPorId, paradasDoElevador, zonaElevador, tempoElevador, sincronizarElevadores, separarElevadores,
         // 0.19
-        IO, configIO, validarIO, objetosIo, zonaDoObjetoIo, criarPontosPorta, normalizarHorario, horarioAtivo, descreverHorario,
+        IO, configIO, validarIO, objetosIo, zonaDoObjetoIo, canaisIO, zonaSinal, zonaSaida, ENCOSTO, criarPontosPorta, normalizarHorario, horarioAtivo, descreverHorario,
         definirContextoRota, recusaAgora, TEM_HORARIO
     };
 

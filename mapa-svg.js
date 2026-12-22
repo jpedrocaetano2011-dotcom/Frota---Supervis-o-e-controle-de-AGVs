@@ -57,6 +57,10 @@
         return t.css(CORES_ESTADO[estado] || "--accent") || t.accent;
     }
 
+    // 0.37: dedo precisa de alvo maior que o mouse
+    const TOQUE = typeof matchMedia === "function" && matchMedia("(pointer: coarse)").matches;
+    const ALVO_LINHA = TOQUE ? 30 : 16, ALVO_NO = TOQUE ? 24 : 14;
+
     function criar(container, opcoes = {}) {
         const id = "m" + (++contadorMapas);
         const svg = el("svg", { class: "mapa-svg", xmlns: NS });
@@ -283,6 +287,55 @@
             mapa.zoom(evento.deltaY > 0 ? 1.15 : 1 / 1.15, cx, cy);
         }, { passive: false });
 
+        // 0.37: dois dedos = pinça (zoom) e arrastar a vista, em qualquer ferramenta.
+        // O segundo dedo não chega ao editor (não vira clique nem ponto novo).
+        const dedos = new Map();
+        let pinca = null, quadroPinca = 0;
+        const meio = () => { const [a, b] = [...dedos.values()]; return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, d: Math.hypot(a.x - b.x, a.y - b.y) || 1 }; };
+        svg.addEventListener("pointerdown", evento => {
+            if (evento.pointerType !== "touch") return;
+            dedos.set(evento.pointerId, { x: evento.clientX, y: evento.clientY });
+            if (dedos.size === 2) {
+                evento.stopImmediatePropagation();
+                evento.preventDefault();
+                arraste = null;
+                const m = meio();
+                pinca = { d0: m.d, x0: m.x, y0: m.y, vista: Object.assign({}, mapa.vista) };
+                mapa.pincando = true;
+                if (typeof mapa.aoComecarPinca === "function") { try { mapa.aoComecarPinca(); } catch (e) { /* ignora */ } }
+                try { svg.setPointerCapture(evento.pointerId); } catch (e) { /* ignora */ }
+            } else if (dedos.size > 2) evento.stopImmediatePropagation();
+        }, true);
+        svg.addEventListener("pointermove", evento => {
+            if (!dedos.has(evento.pointerId)) return;
+            dedos.set(evento.pointerId, { x: evento.clientX, y: evento.clientY });
+            if (!pinca || dedos.size < 2) return;
+            evento.stopImmediatePropagation();
+            const m = meio(), r = svg.getBoundingClientRect(), v0 = pinca.vista;
+            const largura = Math.max(0.5, Math.min(3000, v0.largura * pinca.d0 / m.d));
+            const altura = v0.altura * largura / v0.largura;
+            // o ponto da planta que estava sob o meio dos dedos continua sob o meio dos dedos
+            const fx0 = (pinca.x0 - r.left) / r.width, fy0 = (pinca.y0 - r.top) / r.height;
+            const fx = (m.x - r.left) / r.width, fy = (m.y - r.top) / r.height;
+            const px = v0.x + fx0 * v0.largura, py = v0.y + fy0 * v0.altura;
+            Object.assign(mapa.vista, { largura, altura, x: px - fx * largura, y: py - fy * altura });
+            mapa.usuarioMexeu = true;
+            mapa.aplicarVista();
+            if (!quadroPinca) quadroPinca = requestAnimationFrame(() => { quadroPinca = 0; mapa.desenhar(); });
+        }, true);
+        const soltarDedo = evento => {
+            if (!dedos.has(evento.pointerId)) return;
+            dedos.delete(evento.pointerId);
+            if (pinca && dedos.size < 2) {
+                pinca = null;
+                mapa.ultimoArrasteMoveu = true;   // o clique que sobra não seleciona nada
+                setTimeout(() => { mapa.pincando = false; }, 60);
+                evento.stopImmediatePropagation();
+            }
+        };
+        svg.addEventListener("pointerup", soltarDedo, true);
+        svg.addEventListener("pointercancel", soltarDedo, true);
+
         let arraste = null;
         svg.addEventListener("pointerdown", evento => {
             const alvoFundo = !evento.target.closest("[data-tipo]");
@@ -290,7 +343,7 @@
                             (!mapa.ferramentaAtiva || mapa.ferramentaAtiva() === "SELECIONAR"));
             if (!podePan) return;
             arraste = { x: evento.clientX, y: evento.clientY, vx: mapa.vista.x, vy: mapa.vista.y, moveu: false };
-            svg.setPointerCapture(evento.pointerId);
+            try { svg.setPointerCapture(evento.pointerId); } catch (e) { /* ignora */ }
         });
         svg.addEventListener("pointermove", evento => {
             if (!arraste) return;
@@ -382,6 +435,10 @@
             case "DEMARCACAO":
                 // 0.33: faixa pintada no chão (amarela), nunca mais fina que 2 px na tela
                 r({ fill: t.amber, stroke: t.amber, "stroke-width": 1.5, opacity: 0.9 });
+                return "transparent";
+            case "AREA_TRABALHO":
+                // 0.37: área de trabalho: tinta clara e contorno tracejado; o nome grande vai por cima (desenharNomesAreas)
+                r({ fill: t.accent, "fill-opacity": 0.07, stroke: t.accent, "stroke-opacity": 0.55, "stroke-width": 1.5, "stroke-dasharray": "8 5" });
                 return "transparent";
             case "ZONA_LENTA":
                 r({ fill: t.amberZona, stroke: t.amber, "stroke-width": 1.5, "stroke-dasharray": "6 4" });
@@ -479,6 +536,39 @@
                 r({ fill: t.maquina, stroke: t.maquinaBorda, "stroke-width": 1.5, rx: px(3) });
                 return t.maquinaTexto;
         }
+    }
+
+    const NIVEL_LONGE = 12, NIVEL_MEDIO = 34;
+    function nivelRotulos(ppm) { return ppm < NIVEL_LONGE ? "longe" : ppm < NIVEL_MEDIO ? "medio" : "perto"; }
+    function desenharRotulosNos(mapa, p, c, t, Y, px, ppm, lista, editor) {
+        const nivel = nivelRotulos(ppm);
+        const ocupados = [];
+        const cruza = r => ocupados.some(o => r.x0 < o.x1 && r.x1 > o.x0 && r.y0 < o.y1 && r.y1 > o.y0);
+        lista.sort((a, b) => a.prioridade - b.prioridade);
+        lista.forEach(it => {
+            const { no } = it;
+            const forte = it.selecionado || it.comErro || it.destino;
+            if (nivel === "longe" && !forte && !editor) return;
+            const rotulo = nomeCurtoNo(p, no, nivel !== "perto" && !it.selecionado);
+            const tam = px(11.5), larg = Math.max(px(24), rotulo.length * tam * 0.56 + px(16)), alt = px(20), y = Y(no.y), m = px(2);
+            const opcoes = [
+                { x: no.x + px(18), y, ancora: "esquerda", r: { x0: no.x + px(18), x1: no.x + px(18) + larg, y0: y - alt / 2, y1: y + alt / 2 } },
+                { x: no.x - px(18), y, ancora: "direita", r: { x0: no.x - px(18) - larg, x1: no.x - px(18), y0: y - alt / 2, y1: y + alt / 2 } },
+                { x: no.x, y: y - px(26), ancora: "meio", r: { x0: no.x - larg / 2, x1: no.x + larg / 2, y0: y - px(26) - alt / 2, y1: y - px(26) + alt / 2 } },
+                { x: no.x, y: y + px(26), ancora: "meio", r: { x0: no.x - larg / 2, x1: no.x + larg / 2, y0: y + px(26) - alt / 2, y1: y + px(26) + alt / 2 } }
+            ];
+            const lugar = forte ? opcoes.find(o => !cruza(o.r)) || opcoes[0] : opcoes.find(o => !cruza(o.r));
+            if (!lugar) {
+                if (editor) texto(c.textos, no.x + px(10), y - px(10), no.id, px(9.5), { fill: t.muted, "text-anchor": "start", "font-family": "IBM Plex Mono, monospace", "font-weight": 500 });
+                return;
+            }
+            ocupados.push({ x0: lugar.r.x0 - m, x1: lugar.r.x1 + m, y0: lugar.r.y0 - m, y1: lugar.r.y1 + m });
+            pilula(c.textos, lugar.x, lugar.y, rotulo, px, {
+                ancora: lugar.ancora, fundo: it.destino ? t.accentSoft : t.card, borda: it.comErro ? t.red : it.destino || it.selecionado ? t.accent : t.borda,
+                cor: it.destino ? t.accent : t.texto
+            });
+        });
+        mapa._rotulosNivel = nivel;
     }
 
     function nomeCurtoNo(planta, no, curto) {
@@ -645,6 +735,28 @@
     }
 
     // 0.29: abas dos ambientes (andares) por cima do mapa, quando a planta tem mais de um
+    // 0.37: o nome da área ocupa a área (em metros, não em pixels): quanto mais longe, mais ele
+    // se destaca. Fica embaixo das linhas, pontos e Atta. Muito pequeno na tela, some.
+    function desenharNomesAreas(mapa, p, grupo, t, Y, ppm) {
+        (p.layout || []).filter(o => o.tipo === "AREA_TRABALHO" && o.nome).forEach(o => {
+            const nome = String(o.nome).toUpperCase();
+            const linhas = nome.length > 14 && nome.includes(" ") ? quebrarEmDuas(nome) : [nome];
+            const maior = Math.max(...linhas.map(l => l.length));
+            const deitada = Math.abs(((Number(o.rotacao) || 0) % 180)) === 90;
+            const w = deitada ? o.profundidade : o.largura, h = deitada ? o.largura : o.profundidade;
+            const tam = Math.min(h * 0.32 / linhas.length, w * 0.92 / (maior * 0.62), 6);
+            if (tam * ppm < 7) return;
+            linhas.forEach((l, i) => texto(grupo, o.x, Y(o.y) + (i - (linhas.length - 1) / 2) * tam * 1.08, l, tam, {
+                fill: t.accent, "fill-opacity": 0.62, "font-weight": 700, "letter-spacing": tam * 0.04, "data-area": o.id
+            }));
+        });
+    }
+    function quebrarEmDuas(nome) {
+        const meio = nome.length / 2, esp = [...nome].map((ch, i) => ch === " " ? i : -1).filter(i => i > 0);
+        const k = esp.sort((a, b) => Math.abs(a - meio) - Math.abs(b - meio))[0];
+        return [nome.slice(0, k), nome.slice(k + 1)];
+    }
+
     function desenharAbasAmbientes(mapa) {
         const pl = mapa.planta;
         const multi = pl && Planta.multiAmbiente && Planta.multiAmbiente(pl);
@@ -733,7 +845,7 @@
         el("rect", { x: 0, y: 0, width: W, height: H, fill: "none", stroke: t.parede, "stroke-width": editor ? 2 : 4, "vector-effect": "non-scaling-stroke", "pointer-events": "none" }, c.grade);
 
         // ---------- layout ----------
-        const ordemLayout = { CORREDOR: 0, DEMARCACAO: 1, ZONA_LENTA: 1, ZONA_PROIBIDA: 1, AREA_LIVRE: 1, FAIXA_PEDESTRE: 1, CRUZAMENTO_EMPILHADEIRA: 1, DOCA: 1 };
+        const ordemLayout = { AREA_TRABALHO: -1, CORREDOR: 0, DEMARCACAO: 1, ZONA_LENTA: 1, ZONA_PROIBIDA: 1, AREA_LIVRE: 1, FAIXA_PEDESTRE: 1, CRUZAMENTO_EMPILHADEIRA: 1, DOCA: 1 };
         [...p.layout].sort((a, b) => (ordemLayout[a.tipo] ?? 2) - (ordemLayout[b.tipo] ?? 2)).forEach(o => {
             const g = el("g", { transform: `translate(${o.x},${Y(o.y)}) rotate(${-(o.rotacao || 0)})`, "data-tipo": "layout", "data-id": o.id }, c.layout);
             const selecionado = mapa.selecao?.tipo === "layout" && mapa.selecao.id === o.id;
@@ -750,7 +862,7 @@
                 const cx = o.largura / 2 - px(7), cy = -o.profundidade / 2 + px(7);
                 el("circle", { cx, cy, r: px(5.5), fill: !ao || ao.offline ? t.muted : ao.vermelho ? t.red : (t.green || t.accent), stroke: t.papel, "stroke-width": 1.5, "vector-effect": "non-scaling-stroke", "pointer-events": "none" }, g);
             }
-            if (mapa.opcoes.rotulos && Math.min(o.largura, o.profundidade) * ppm > 16) {
+            if (mapa.opcoes.rotulos && o.tipo !== "AREA_TRABALHO" && Math.min(o.largura, o.profundidade) * ppm > 16) {
                 const tipoInfo = Planta.TIPOS_LAYOUT[o.tipo];
                 let rotulo = o.nome || (["CNC", "TORNO", "PRENSA", "INJETORA", "CELULA_ROBO", "SOLDA", "ESTEIRA", "FAIXA_PEDESTRE", "CRUZAMENTO_EMPILHADEIRA", "AREA_LIVRE"].includes(o.tipo) ? (tipoInfo?.nome || "") : "");
                 if (o.tipo === "ZONA_LENTA") rotulo = `${(o.nome || "ZONA LENTA").toUpperCase()}${o.velocidadeMaxima ? " · " + String(o.velocidadeMaxima).replace(".", ",") + " m/s" : ""}`;
@@ -762,6 +874,9 @@
                 }
             }
         });
+
+        // ---------- 0.37: nomes das áreas de trabalho (grandes, do tamanho da área: lidos de longe) ----------
+        if (mapa.opcoes.rotulos !== false) desenharNomesAreas(mapa, p, c.layout, t, Y, ppm);
 
         // ---------- rota ----------
         const pontoNo = id => Planta.noPorId(p, id);
@@ -806,7 +921,7 @@
             const g = el("g", { "data-tipo": "segmento", "data-id": s.id }, c.segmentos);
             // no SVG o y é para baixo: o anti-horário do mapa vira horário na tela (sweep 1)
             const d = `M${a.x},${Y(a.y)}A${geo.R},${geo.R} 0 0 ${geo.esq ? 0 : 1} ${b.x},${Y(b.y)}`;
-            el("path", { d, fill: "none", stroke: "transparent", "stroke-width": 16, "vector-effect": "non-scaling-stroke" }, g);
+            el("path", { d, fill: "none", stroke: "transparent", "stroke-width": ALVO_LINHA, "vector-effect": "non-scaling-stroke" }, g);
             const cor = comErro ? t.red : selecionado ? t.accent : corGuia;
             el("path", { d, fill: "none", stroke: cor, "stroke-width": guia === "VIRTUAL" ? 2.5 : (selecionado ? 5 : 4), "stroke-linecap": "round",
                 "stroke-dasharray": guia === "VIRTUAL" ? "8 6" : null, "vector-effect": "non-scaling-stroke" }, g);
@@ -852,7 +967,7 @@
             const x1 = a.x + nx, y1 = a.y + ny, x2 = b.x + nx, y2 = b.y + ny;
 
             const g = el("g", { "data-tipo": "segmento", "data-id": s.id }, c.segmentos);
-            el("line", { x1, y1: Y(y1), x2, y2: Y(y2), stroke: "transparent", "stroke-width": 16, "vector-effect": "non-scaling-stroke" }, g);
+            el("line", { x1, y1: Y(y1), x2, y2: Y(y2), stroke: "transparent", "stroke-width": ALVO_LINHA, "vector-effect": "non-scaling-stroke" }, g);
             const cor = comErro ? t.red : selecionado ? t.accent : corGuia;
             el("line", {
                 x1, y1: Y(y1), x2, y2: Y(y2), stroke: cor,
@@ -911,12 +1026,13 @@
 
         // ---------- nós ----------
         const destinos = mapa.destinos instanceof Set ? mapa.destinos : new Set(mapa.destinos || []);
+        const rotulosNos = [];   // 0.37: os rótulos vão depois, por prioridade, sem um cobrir o outro
         p.nos.forEach(no => {
             const selecionado = mapa.selecao?.tipo === "no" && mapa.selecao.id === no.id;
             const comErro = mapa.destaques.has(no.id);
             const destino = destinos.has(no.id);
             const g = el("g", { "data-tipo": "no", "data-id": no.id, transform: `translate(${no.x},${Y(no.y)})` }, c.nos);
-            el("circle", { r: px(14), fill: "transparent" }, g);
+            el("circle", { r: TOQUE ? ALVO_NO / ppm : px(ALVO_NO), fill: "transparent" }, g);   // no dedo o alvo não encolhe com o zoom
             const contorno = comErro ? t.red : selecionado ? t.accent : null;
             if (no.tipo === "ESTACAO") {
                 const r = px(11);
@@ -972,12 +1088,8 @@
             if (mapa.opcoes.rotulos) {
                 const importante = no.tipo !== "REFERENCIA";
                 if (importante) {
-                    const rotulo = nomeCurtoNo(p, no, ppm < 34);
-                    // rótulo à direita do símbolo, sem cobrir a fita
-                    pilula(c.textos, no.x + px(18), Y(no.y), rotulo, px, {
-                        ancora: "esquerda", fundo: destino ? t.accentSoft : t.card, borda: destino ? t.accent : t.borda,
-                        cor: destino ? t.accent : t.texto
-                    });
+                    rotulosNos.push({ no, destino, selecionado, comErro,
+                        prioridade: selecionado ? 0 : comErro ? 1 : destino ? 2 : no.tipo === "ESTACAO" ? 3 : no.tipo === "ELEVADOR" || no.tipo === "BERCO" ? 4 : 5 });
                 } else if (editor || selecionado || ppm > 90) {
                     texto(c.textos, no.x + px(10), Y(no.y) - px(10), no.id, px(10), {
                         fill: selecionado ? t.accent : t.muted, "text-anchor": "start", "font-family": "IBM Plex Mono, monospace", "font-weight": 500
@@ -985,6 +1097,12 @@
                 }
             }
         });
+
+        // 0.37: rótulos dos pontos pelo zoom. Longe: só o escolhido, os com erro e os destinos;
+        // médio: o nome curto; perto: o nome inteiro. Um rótulo que cobriria outro tenta
+        // o outro lado, em cima e embaixo; se não couber, fica para quando aproximar
+        // (no editor vira só o código, pequeno).
+        if (rotulosNos.length) desenharRotulosNos(mapa, p, c, t, Y, px, ppm, rotulosNos, editor);
 
         // ---------- rastros ----------
         if (mapa.opcoes.rastro) {
