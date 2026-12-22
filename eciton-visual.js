@@ -388,7 +388,7 @@ const EcitonVisual = (function () {
     document.addEventListener("keydown", e => { if (e.key === "Escape" && $("ev3d")) fechar3D(); });
 
     function iniciar() {
-        const rodape = document.querySelector(".sidebar-footer");
+        const rodape = document.querySelector(".rodape-pop") || document.querySelector(".sidebar-footer");   // 0.38: no menu da conta
         if (rodape && !$("btnPersonalizar")) {
             const bt = document.createElement("button");
             bt.type = "button"; bt.id = "btnPersonalizar"; bt.className = "btn-tema btn-personalizar";
