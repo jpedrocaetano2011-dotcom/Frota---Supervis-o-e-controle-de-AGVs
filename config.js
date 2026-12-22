@@ -20,6 +20,6 @@
      mqttLocal: { url: "wss://...:8884/mqtt", usuario: "...", senha: "...", empresa: "demo" }
 */
 window.CONFIG_NUVEM = {
-    url: "",
-    chave: ""
+    url: "https://bxdlgchbqfxwisasolyx.supabase.co/rest/v1/",
+    chave: "sb_publishable_LW6lbl_ecxl-zzMuU72VBg_P1Y41sFN"
 };
