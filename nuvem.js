@@ -822,7 +822,7 @@
 
     function desenharConta() {
         desenharCliente();
-        const rodape = document.querySelector(".sidebar-footer");
+        const rodape = document.querySelector(".rodape-pop") || document.querySelector(".sidebar-footer");   // 0.38: no menu da conta
         if (!rodape || modo === "local") return;
         let caixa = document.getElementById("nuvemConta");
         if (!caixa) {

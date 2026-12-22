@@ -99,9 +99,21 @@
     </nav>
 
     <div class="sidebar-footer">
-        <div class="sidebar-mqtt"><span class="status-dot vermelho" id="sidebarMqttDot"></span><span id="sidebarMqtt">MQTT desconectado</span></div>
-        <button type="button" class="btn-tema" data-acao-tema>Tema escuro</button>
-        <button type="button" class="btn-tema btn-tour" data-acao-tour>Rever o tour</button>
+        <!-- 0.38: o rodapé é uma linha só; a conta, o tema, o tour e o Personalizar abrem num menu -->
+        <div class="rodape-pop" id="rodapePop" hidden role="menu" aria-label="Conta e opções">
+            <div class="sidebar-mqtt"><span class="status-dot vermelho" id="sidebarMqttDot"></span><span id="sidebarMqtt">MQTT desconectado</span></div>
+            <button type="button" class="btn-tema" data-acao-tema>Tema escuro</button>
+            <button type="button" class="btn-tema btn-tour" data-acao-tour>Rever o tour</button>
+        </div>
+        <div class="rodape-linha">
+            <button type="button" class="rodape-conta" id="rodapeConta" aria-haspopup="menu" aria-expanded="false" aria-controls="rodapePop">
+                <span class="rodape-avatar" id="rodapeAvatar" aria-hidden="true">E</span>
+                <span class="rodape-txt"><b id="rodapeNome">Este navegador</b><small id="rodapeDetalhe">modo local</small></span>
+                <span class="status-dot vermelho rodape-mqtt" id="rodapeMqtt" title="MQTT desconectado"></span>
+                <svg class="icone rodape-seta" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 15l6-6 6 6"/></svg>
+            </button>
+            <button type="button" class="rodape-recolher" id="btnRecolherMenu" aria-label="Recolher o menu" title="Recolher o menu"><svg class="icone" viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg></button>
+        </div>
     </div>
 </aside>
 
@@ -1112,7 +1124,7 @@
     // Sem nuvem configurada (config.js) os scripts carregam na hora, como antes.
     // Com nuvem, carregam depois do login e dos dados da empresa.
     Nuvem.iniciar(["planta.js", "escala.js", "planta-exemplo.js", "importar-dxf.js", "area-desenho.js", "arquivos-3d.js", "mapa-svg.js", "planta-pdf.js", "planta-3d.js", "editor-planta.js", "interpretar-planta.js", "cobertura.js", "corrida-tags.js", "operacao-planta.js",
-                   "configuracoes.js", "agv-virtual.js", "script.js", "script-frota.js", "script-painel.js", "script-controle.js", "missoes-tela.js", "modulo-carga.js", "monitor-io.js", "calendario.js", "rotina.js", "usuarios.js",
+                   "configuracoes.js", "agv-virtual.js", "script.js", "script-frota.js", "script-painel.js", "script-controle.js", "missoes-tela.js", "menu-lateral.js", "modulo-carga.js", "monitor-io.js", "calendario.js", "rotina.js", "usuarios.js",
                    "despachante.js", "despacho.js", "postos.js", "programacao.js",
                    "modelos.js", "manutencao.js", "copias.js", "indicadores.js", "mira.js",
                    "dispositivos.js", "io-virtual.js", "corredores.js", "bateria.js", "bateria-tela.js", "sinalizacao.js", "frota-controle.js", "camadas.js", "estudo.js", "estudo-tela.js",

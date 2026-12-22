@@ -186,7 +186,13 @@
     .mt-mapa { border-right: 0; border-bottom: 1px solid var(--border); min-height: 360px; }
     .mt-mapa .mapa-svg-host { min-height: 340px; }
     .mt-etapas { max-height: none; }
-    .mt-vazio-modelos, .mt-modelos-grade { grid-template-columns: minmax(0, 1fr); }
+    .mt-vazio-modelos { grid-template-columns: minmax(0, 1fr); }
+}
+/* Modal "Nova missão": 3 lado a lado enquanto couber; empilhado, desenho pequeno ao lado do texto */
+@media (max-width: 640px) {
+    .mt-modelos-grade { grid-template-columns: minmax(0, 1fr); }
+    .mt-modelos-grade .mt-modelo { display: grid; grid-template-columns: 96px minmax(0, 1fr); grid-template-rows: auto 1fr; column-gap: 12px; row-gap: 2px; align-items: start; padding: 10px 12px; }
+    .mt-modelos-grade .mt-modelo svg { grid-row: 1 / span 2; margin: 0; align-self: center; }
 }
 
 /* ============================================================
@@ -219,7 +225,7 @@
 .d-posto { fill: var(--soft); stroke: var(--border-forte); stroke-width: 2; }
 .d-n { font: 700 10px var(--mono); fill: var(--green); text-anchor: middle; }
 
-.pc-painel { padding: 0; display: flex; flex-direction: column; min-width: 0; }
+.pc-painel { padding: 0; display: flex; flex-direction: column; min-width: 0; container-type: inline-size; container-name: pcpainel; }
 .pc-painel-vazio { padding: 40px 24px; text-align: center; align-items: center; gap: 8px; }
 .pc-topo { display: flex; align-items: center; gap: 12px; padding: 14px 16px 12px; border-bottom: 1px solid var(--border); flex-wrap: wrap; }
 #postos .mt-nome { border: 1px solid transparent; box-shadow: none; background: none; font: inherit; font-size: 19px; font-weight: 650; color: var(--text); padding: 2px 6px; margin-left: -7px; border-radius: var(--raio-pequeno); width: 100%; }
@@ -237,6 +243,12 @@
 .pc-tipo:hover { border-color: var(--border-forte); }
 .pc-tipo.ativo { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
 .pc-tipo:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
+/* Painel estreito (janela ~1000 px, menu aberto): um tipo por linha, como no celular */
+@container pcpainel (max-width: 600px) {
+  .pc-tipos { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  .pc-tipo { padding: 8px 12px; }
+  .pc-tipo svg { width: 52px; }
+}
 .pc-corpo { display: grid; grid-template-columns: minmax(0, 1fr) 280px; gap: 0 18px; padding: 6px 16px 16px; }
 .pc-corpo > .pc-secao:not(.pc-lado) { grid-column: 1; }
 .pc-corpo > .pc-lado { grid-column: 2; grid-row: 1 / span 4; }
@@ -536,3 +548,62 @@
 .editor-canal-nf { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--muted); }
 .editor-canal-nf input[type="number"] { width: 64px; min-height: 28px; }
 #missoes .mt-nome:disabled, #postos .mt-nome:disabled { background: none; color: var(--text); }
+
+/* ============================================================
+   MENU LATERAL: rodapé numa linha, menu da conta, menu recolhido
+   ============================================================ */
+.sidebar .sidebar-footer { padding: 10px 6px 16px; gap: 0; }
+.rodape-linha { display: flex; align-items: center; gap: 6px; }
+.rodape-conta { flex: 1; min-width: 0; display: flex; align-items: center; gap: 9px; border: 1px solid var(--border); background: var(--card); border-radius: var(--raio-medio); padding: 6px 8px; font: inherit; color: var(--text); cursor: pointer; text-align: left; }
+.rodape-conta:hover, .rodape-conta.aberto { border-color: var(--border-forte); background: var(--soft); }
+.rodape-conta.com-falha { border-color: var(--red); }
+.rodape-avatar { width: 28px; height: 28px; flex: none; border-radius: 50%; background: var(--accent-soft); color: var(--accent); font: 700 11.5px var(--mono); display: grid; place-items: center; }
+.rodape-txt { flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: 1.25; }
+.rodape-txt b { font-size: 12.5px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rodape-txt small { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rodape-mqtt { flex: none; }
+.rodape-seta { width: 14px; height: 14px; color: var(--muted); flex: none; transition: transform .15s; }
+.rodape-conta.aberto .rodape-seta { transform: rotate(180deg); }
+.rodape-recolher { width: 32px; height: 42px; flex: none; border: 1px solid transparent; background: none; border-radius: var(--raio-medio); color: var(--muted); cursor: pointer; display: grid; place-items: center; }
+.rodape-recolher:hover { background: var(--soft); color: var(--text); border-color: var(--border); }
+.rodape-recolher .icone { width: 16px; height: 16px; transition: transform .2s; }
+.rodape-pop { position: fixed; z-index: 1200; background: var(--card); border: 1px solid var(--border); border-radius: var(--raio-medio); box-shadow: var(--sombra-alta); padding: 10px; display: flex; flex-direction: column; gap: 8px; max-height: calc(100vh - 24px); overflow-y: auto; animation: rodape-entra .14s ease; }
+.rodape-pop[hidden] { display: none; }
+@keyframes rodape-entra { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+.rodape-pop .conta { border: 0; padding: 2px 2px 8px; border-bottom: 1px solid var(--border); border-radius: 0; }
+.rodape-pop .sidebar-mqtt { padding: 0 2px; }
+.rodape-pop .btn-tema { width: 100%; }
+/* tela baixa: nada fica preso embaixo, o rodapé rola junto com o menu */
+@media (max-height: 640px) {
+    .sidebar .sidebar-footer { position: static; box-shadow: none; margin-bottom: 0; padding-bottom: 0; }
+}
+@media (min-width: 901px) {
+    body.menu-recolhido .sidebar { flex-basis: 68px; width: 68px; padding-left: 8px; padding-right: 8px; overflow-x: hidden; }
+    body.menu-recolhido .sidebar .marca { padding: 4px 0 10px; align-items: center; }
+    body.menu-recolhido .sidebar .marca-logo { width: 46px; }
+    body.menu-recolhido .sidebar .marca-eciton, body.menu-recolhido .sidebar .marca-sub, body.menu-recolhido .sidebar .marca-cliente { display: none !important; }
+    body.menu-recolhido .menu-titulo { font-size: 0; padding: 0; height: 1px; margin: 6px 8px; background: var(--border); }
+    body.menu-recolhido .menu-item { justify-content: center; padding: 10px 0; position: relative; }
+    body.menu-recolhido .menu-item > span:not(.menu-badge) { display: none; }
+    body.menu-recolhido .menu-item .menu-badge { position: absolute; top: 4px; right: 6px; min-width: 16px; height: 16px; padding: 0 4px; font-size: 10px; }
+    body.menu-recolhido .menu-sub { padding-left: 0; }
+    body.menu-recolhido .agv-atual { justify-content: center; padding: 6px 0; }
+    body.menu-recolhido .agv-atual > span:not(.agv-atual-id) { display: none; }
+    body.menu-recolhido .rodape-linha { flex-direction: column; gap: 4px; }
+    body.menu-recolhido .rodape-conta { justify-content: center; padding: 6px 0; width: 100%; position: relative; }
+    body.menu-recolhido .rodape-txt, body.menu-recolhido .rodape-seta { display: none; }
+    body.menu-recolhido .rodape-mqtt { position: absolute; top: 5px; right: 8px; box-shadow: 0 0 0 2px var(--card); }
+    body.menu-recolhido .rodape-recolher { width: 100%; height: 32px; }
+    body.menu-recolhido .rodape-recolher .icone { transform: rotate(180deg); }
+}
+@media (max-width: 900px) { .rodape-recolher { display: none; } }
+
+/* ============================================================
+   TOUR (0.38): abre cada tela; o item do menu do assunto acende
+   ============================================================ */
+.tour.trocando .tour-balao, .tour.trocando .tour-foco { opacity: 0; }
+.tour-balao { transition: opacity .15s; }
+body.tour-ativo .sidebar { z-index: 1201; }
+body.tour-ativo .sidebar > *:not(nav), body.tour-ativo .sidebar .menu-item:not(.tour-menu-atual), body.tour-ativo .sidebar .menu-titulo, body.tour-ativo .sidebar nav > :not(.menu-item) { opacity: .3; transition: opacity .2s; }
+.sidebar .menu-item.tour-menu-atual { position: relative; z-index: 2; box-shadow: 0 0 0 2px var(--accent); background: var(--accent-soft); color: var(--accent); }
+.rodape-avatar .icone { width: 15px; height: 15px; }

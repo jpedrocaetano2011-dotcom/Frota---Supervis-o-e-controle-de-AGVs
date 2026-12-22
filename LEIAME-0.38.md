@@ -158,6 +158,27 @@ START MISSÃO. O carrinho do posto é o mesmo nos dois jeitos.
 
 ---
 
+## 0.38.1: menu lateral e tour
+
+- **Menu lateral:**
+  - O rodapé virou uma linha só: quem está logado e o MQTT num pontinho (verde = conectado).
+  - Clicando nessa linha abre o menu da conta: salvo na nuvem, Trocar empresa, Sair, Tema, Rever o tour e Personalizar.
+  - Em tela baixa, o rodapé rola junto com o menu e não esconde mais os itens.
+  - A seta ao lado **recolhe o menu** e deixa só os ícones (o nome aparece ao passar o mouse). O site lembra a escolha.
+- **Tour:** agora **abre cada tela**. A cada "Próximo", o Eciton:
+  - abre a tela do assunto (frota, planta, missões, postos, programação, despacho, turnos, indicadores);
+  - acende o item no menu e destaca a parte da tela de que o balão fala.
+
+  No fim (ou ao pular), volta para a tela em que você estava. As telas que o seu papel não vê ficam de fora.
+- **Telas em janela média (~1000 px com o menu aberto):**
+  - No painel do posto, os tipos (Chamada, Transferência e Troca) ficavam espremidos, uma palavra por linha. Agora passam a um por linha quando o painel é estreito.
+  - Em "Nova missão", os desenhos dos modelos não crescem mais a ponto de caber um só na tela.
+- **Para atualizar:**
+  - suba o site de novo (**sem o `config.js`**);
+  - republique a **mira** (o manual fala do menu novo e do tour).
+
+  O banco não muda.
+
 ## O que você precisa fazer (nesta ordem)
 
 **Na nuvem da E4M (Supabase › SQL Editor):**
