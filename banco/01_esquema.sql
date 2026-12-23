@@ -39,7 +39,7 @@ create table if not exists public.perfis (
     nome        text not null default '',
     empresa_id  uuid references public.empresas (id) on delete set null,
     papel       text not null default 'visualizador'
-                check (papel in ('fornecedor', 'admin', 'operador', 'lider', 'posto', 'manutencao', 'visualizador')),
+                check (papel in ('fornecedor', 'admin', 'operador', 'lider', 'posto', 'manutencao', 'visualizador', 'almoxarifado')),
     criado_em   timestamptz not null default now()
 );
 create index if not exists perfis_empresa on public.perfis (empresa_id);
@@ -50,7 +50,7 @@ create index if not exists perfis_email on public.perfis (lower(email));
 create table if not exists public.convites (
     email       text primary key check (email = lower(btrim(email)) and email like '%_@_%'),
     empresa_id  uuid references public.empresas (id) on delete cascade,
-    papel       text not null check (papel in ('fornecedor', 'admin', 'operador', 'lider', 'posto', 'manutencao', 'visualizador')),
+    papel       text not null check (papel in ('fornecedor', 'admin', 'operador', 'lider', 'posto', 'manutencao', 'visualizador', 'almoxarifado')),
     criado_por  uuid references auth.users (id) on delete set null,
     criado_em   timestamptz not null default now(),
     check ((papel = 'fornecedor') = (empresa_id is null))
@@ -98,10 +98,10 @@ create table if not exists public.missoes (
 -- Papéis líder e posto (0.13) e manutenção (0.14): atualiza a regra de quem já tinha o banco
 alter table public.perfis drop constraint if exists perfis_papel_check;
 alter table public.perfis add constraint perfis_papel_check
-    check (papel in ('fornecedor', 'admin', 'operador', 'lider', 'posto', 'manutencao', 'visualizador'));
+    check (papel in ('fornecedor', 'admin', 'operador', 'lider', 'posto', 'manutencao', 'visualizador', 'almoxarifado'));
 alter table public.convites drop constraint if exists convites_papel_check;
 alter table public.convites add constraint convites_papel_check
-    check (papel in ('fornecedor', 'admin', 'operador', 'lider', 'posto', 'manutencao', 'visualizador'));
+    check (papel in ('fornecedor', 'admin', 'operador', 'lider', 'posto', 'manutencao', 'visualizador', 'almoxarifado'));
 
 -- Prioridade no trafego (0 baixa, 1 normal, 2 alta, 3 urgente) — parte 3
 alter table public.missoes add column if not exists prioridade smallint not null default 1
@@ -137,7 +137,7 @@ language sql stable security definer set search_path = public, pg_temp as $$
         when public.e_fornecedor() then true
         when p_empresa is distinct from public.minha_empresa() then false
         when not exists (select 1 from public.empresas e where e.id = p_empresa and e.ativa) then false
-        when p_nivel = 'ver' then public.meu_perfil_papel() in ('admin', 'operador', 'visualizador', 'lider', 'posto', 'manutencao')
+        when p_nivel = 'ver' then public.meu_perfil_papel() in ('admin', 'operador', 'visualizador', 'lider', 'posto', 'manutencao', 'almoxarifado')
         when p_nivel = 'operar' then public.meu_perfil_papel() in ('admin', 'operador')
         -- pedir missões (tela do posto, Despacho) e rodar o despachante
         when p_nivel = 'pedir' then public.meu_perfil_papel() in ('admin', 'operador', 'posto')
@@ -158,6 +158,8 @@ language sql stable security definer set search_path = public, pg_temp as $$
         -- 0.21: estudo de frota (simulação, relatório)
         -- 0.22: o estudo de frota é só da E4M (o fornecedor passa acima); o cliente vê o relatório pelo link
         when p_nivel = 'estudo' then false
+        -- 0.39: almoxarifado (montar os carrinhos de rota, vagas, pedidos de reposição)
+        when p_nivel = 'almoxarifado' then public.meu_perfil_papel() in ('admin', 'operador', 'almoxarifado')
         else false
     end
 $$;
@@ -224,7 +226,7 @@ declare
     v_perfil public.perfis%rowtype;
 begin
     if auth.uid() is null then raise exception 'Entre no sistema primeiro.'; end if;
-    if p_papel not in ('fornecedor', 'admin', 'operador', 'lider', 'posto', 'manutencao', 'visualizador') then
+    if p_papel not in ('fornecedor', 'admin', 'operador', 'lider', 'posto', 'manutencao', 'visualizador', 'almoxarifado') then
         raise exception 'Papel inválido.';
     end if;
     if p_papel = 'fornecedor' then
@@ -281,7 +283,7 @@ begin
     select * into v from public.perfis where usuario_id = p_usuario;
     if v.usuario_id is null then raise exception 'Usuário não encontrado.'; end if;
     if p_usuario = auth.uid() then raise exception 'Você não pode mudar o próprio papel.'; end if;
-    if p_papel not in ('admin', 'operador', 'lider', 'posto', 'manutencao', 'visualizador') then raise exception 'Papel inválido.'; end if;
+    if p_papel not in ('admin', 'operador', 'lider', 'posto', 'manutencao', 'visualizador', 'almoxarifado') then raise exception 'Papel inválido.'; end if;
     if v.papel = 'fornecedor' then raise exception 'O papel do fornecedor não muda por aqui.'; end if;
     if not public.pode(v.empresa_id, 'administrar') then raise exception 'Sem permissão.'; end if;
     update public.perfis set papel = p_papel where usuario_id = p_usuario;
@@ -3683,6 +3685,412 @@ revoke all on function public.criar_pedido_programado(uuid, text, text, text, ti
     public.definir_carrinho_em_uso(uuid, text, text, text) from public, anon;
 grant execute on function public.criar_pedido_programado(uuid, text, text, text, timestamptz, timestamptz, text, text),
     public.definir_carrinho_em_uso(uuid, text, text, text) to authenticated;
+
+-- ============================================================
+-- 0.39: ABASTECIMENTO POR BANDEJAS
+-- (posto Reposição, almoxarifado, circuitos, carrinhos de rota, vagas e viagens)
+-- ============================================================
+-- O posto de reposição pede bandejas (com os part numbers que acabaram). O
+-- almoxarifado monta a viagem num carrinho de rota parado numa vaga, na ordem
+-- de entrega (a primeira bandeja que entra é a primeira que sai). Ao marcar
+-- "Carrinho pronto", o despachante pede a viagem: um Atta pega o carrinho na
+-- vaga, encosta em cada posto uma vez por bandeja e devolve o carrinho na
+-- mesma vaga (com as vazias). A viagem é indivisível: as missões vão juntas
+-- para a fila do mesmo Atta.
+
+alter table public.postos drop constraint if exists postos_tipo_check;
+alter table public.postos add constraint postos_tipo_check check (tipo in ('chamada', 'transferencia', 'troca', 'reposicao'));
+-- part_numbers: [{ "pn": "3922907", "nome": "Anel de retenção", "cor": "amarelo" }] (a cor é a do cartão da estante)
+alter table public.postos add column if not exists part_numbers jsonb not null default '[]'::jsonb;
+alter table public.postos drop constraint if exists postos_part_numbers_check;
+alter table public.postos add constraint postos_part_numbers_check check (jsonb_typeof(part_numbers) = 'array' and jsonb_array_length(part_numbers) <= 120);
+alter table public.postos add column if not exists circuito text not null default '';
+
+-- Circuito (milk run): sempre a mesma ordem de postos, com saídas a cada N minutos.
+-- programados: postos que recebem 1 bandeja em toda saída, mesmo sem pedir.
+create table if not exists public.circuitos (
+    empresa_id     uuid not null references public.empresas (id) on delete cascade,
+    id             text not null check (id ~ '^[A-Za-z0-9_-]{1,16}$'),
+    nome           text not null check (length(btrim(nome)) between 1 and 40),
+    postos         text[] not null default '{}' check (cardinality(postos) <= 12),
+    programados    text[] not null default '{}' check (cardinality(programados) <= 12),
+    cada_min       smallint not null default 30 check (cada_min between 5 and 480),
+    primeira       text not null default '07:00' check (primeira ~ '^[0-2][0-9]:[0-5][0-9]$'),
+    ultima         text not null default '22:00' check (ultima ~ '^[0-2][0-9]:[0-5][0-9]$'),
+    ativo          boolean not null default true,
+    atualizado_em  timestamptz not null default now(),
+    atualizado_por uuid references auth.users (id) on delete set null,
+    primary key (empresa_id, id)
+);
+drop trigger if exists carimbar on public.circuitos;
+create trigger carimbar before insert or update on public.circuitos for each row execute function public.carimbar();
+
+-- Carrinho de rota: a tag (RFID) que o Atta confere ao pegar; níveis × bandejas por nível = capacidade
+create table if not exists public.carrinhos_rota (
+    empresa_id     uuid not null references public.empresas (id) on delete cascade,
+    id             text not null check (id ~ '^[A-Za-z0-9_-]{1,16}$'),
+    nome           text not null default '' check (length(nome) <= 40),
+    tag            text not null default '' check (tag ~ '^[0-9A-Fa-f]{0,10}$'),
+    niveis         smallint not null default 2 check (niveis between 1 and 2),
+    por_nivel      smallint not null default 2 check (por_nivel between 1 and 4),
+    ativo          boolean not null default true,
+    atualizado_em  timestamptz not null default now(),
+    atualizado_por uuid references auth.users (id) on delete set null,
+    primary key (empresa_id, id)
+);
+drop trigger if exists carimbar on public.carrinhos_rota;
+create trigger carimbar before insert or update on public.carrinhos_rota for each row execute function public.carimbar();
+
+-- Vaga do almoxarifado (ponto da planta onde o Atta pega e devolve o carrinho de rota)
+create table if not exists public.vagas (
+    empresa_id     uuid not null references public.empresas (id) on delete cascade,
+    id             text not null check (id ~ '^[A-Za-z0-9_-]{1,16}$'),
+    nome           text not null check (length(btrim(nome)) between 1 and 40),
+    ponto          text not null default '',
+    ordem          smallint not null default 0,
+    carrinho       text not null default '',
+    estado         text not null default 'livre' check (estado in ('livre', 'montando', 'pronto', 'na_rua', 'vazias')),
+    viagem         bigint,
+    vazias         smallint not null default 0 check (vazias between 0 and 8),
+    atualizado_em  timestamptz not null default now(),
+    atualizado_por uuid references auth.users (id) on delete set null,
+    primary key (empresa_id, id)
+);
+drop trigger if exists carimbar on public.vagas;
+create trigger carimbar before insert or update on public.vagas for each row execute function public.carimbar();
+
+-- Pedido de reposição (do tablet do posto, da programação do circuito ou do almoxarifado)
+create table if not exists public.reposicoes (
+    id             bigint generated always as identity primary key,
+    empresa_id     uuid not null references public.empresas (id) on delete cascade,
+    posto          text not null,
+    origem         text not null default 'tablet' check (origem in ('tablet', 'programacao', 'almoxarifado')),
+    bandejas       smallint not null default 1 check (bandejas between 1 and 4),
+    itens          jsonb not null default '[]'::jsonb check (jsonb_typeof(itens) = 'array' and jsonb_array_length(itens) <= 40),
+    urgente        boolean not null default false,
+    estado         text not null default 'aberto' check (estado in ('aberto', 'no_carrinho', 'na_rua', 'entregue', 'cancelado')),
+    viagem         bigint,
+    motivo         text not null default '' check (length(motivo) <= 200),
+    idem           text,
+    criado_por     uuid references auth.users (id) on delete set null,
+    criado_por_nome text not null default '',
+    criado_em      timestamptz not null default now(),
+    entregue_em    timestamptz,
+    atualizado_em  timestamptz not null default now()
+);
+create index if not exists reposicoes_abertas on public.reposicoes (empresa_id, estado, criado_em);
+create unique index if not exists reposicoes_idem on public.reposicoes (empresa_id, idem) where idem is not null;
+
+-- Viagem: o que vai no carrinho de rota, na ordem de entrega.
+-- fila: [{ "posto": "B", "reposicao": 123 }] (uma entrada por bandeja; o mesmo posto fica seguido)
+create table if not exists public.viagens (
+    id             bigint generated always as identity primary key,
+    empresa_id     uuid not null references public.empresas (id) on delete cascade,
+    circuito       text not null default '',
+    saida_prevista timestamptz,
+    vaga           text not null default '',
+    carrinho       text not null default '',
+    estado         text not null default 'montando' check (estado in ('montando', 'pronto', 'na_rua', 'concluida', 'cancelada')),
+    fila           jsonb not null default '[]'::jsonb check (jsonb_typeof(fila) = 'array' and jsonb_array_length(fila) <= 8),
+    entregues      smallint not null default 0 check (entregues between 0 and 8),
+    agv            text,
+    pedidos        bigint[] not null default '{}',
+    vazias         smallint not null default 0 check (vazias between 0 and 8),
+    motivo         text not null default '' check (length(motivo) <= 200),
+    criado_por     uuid references auth.users (id) on delete set null,
+    criado_em      timestamptz not null default now(),
+    pronto_em      timestamptz,
+    saiu_em        timestamptz,
+    concluida_em   timestamptz,
+    atualizado_em  timestamptz not null default now()
+);
+create index if not exists viagens_empresa on public.viagens (empresa_id, estado, criado_em);
+
+-- os pedidos de uma viagem têm origem 'viagem' (missões VG<id>-<n>, montadas pelo site)
+alter table public.pedidos drop constraint if exists pedidos_origem_check;
+alter table public.pedidos add constraint pedidos_origem_check check (origem in ('manual', 'programado', 'integracao', 'viagem'));
+
+alter table public.circuitos enable row level security;
+alter table public.carrinhos_rota enable row level security;
+alter table public.vagas enable row level security;
+alter table public.reposicoes enable row level security;
+alter table public.viagens enable row level security;
+
+drop policy if exists ver on public.circuitos;
+create policy ver on public.circuitos for select to authenticated using (public.pode(empresa_id, 'ver'));
+drop policy if exists editar on public.circuitos;
+create policy editar on public.circuitos for all to authenticated using (public.pode(empresa_id, 'operar')) with check (public.pode(empresa_id, 'operar'));
+drop policy if exists ver on public.carrinhos_rota;
+create policy ver on public.carrinhos_rota for select to authenticated using (public.pode(empresa_id, 'ver'));
+drop policy if exists editar on public.carrinhos_rota;
+create policy editar on public.carrinhos_rota for all to authenticated using (public.pode(empresa_id, 'operar')) with check (public.pode(empresa_id, 'operar'));
+drop policy if exists ver on public.vagas;
+create policy ver on public.vagas for select to authenticated using (public.pode(empresa_id, 'ver'));
+drop policy if exists editar on public.vagas;
+create policy editar on public.vagas for all to authenticated using (public.pode(empresa_id, 'operar')) with check (public.pode(empresa_id, 'operar'));
+drop policy if exists ver on public.reposicoes;
+create policy ver on public.reposicoes for select to authenticated using (public.pode(empresa_id, 'ver'));
+drop policy if exists ver on public.viagens;
+create policy ver on public.viagens for select to authenticated using (public.pode(empresa_id, 'ver'));
+grant select on public.reposicoes, public.viagens to authenticated;
+grant select, insert, update, delete on public.circuitos, public.carrinhos_rota, public.vagas to authenticated;
+-- reposições, viagens e o estado das vagas mudam só pelas funções abaixo
+revoke insert, update, delete on public.reposicoes, public.viagens from authenticated;
+
+do $$
+begin
+    if exists (select 1 from pg_publication where pubname = 'supabase_realtime') then
+        begin alter publication supabase_realtime add table public.reposicoes; exception when duplicate_object then null; end;
+        begin alter publication supabase_realtime add table public.viagens; exception when duplicate_object then null; end;
+        begin alter publication supabase_realtime add table public.vagas; exception when duplicate_object then null; end;
+    end if;
+end $$;
+
+-- Pede reposição. Do tablet: só o posto dele (e o posto tem de ser do tipo reposição).
+-- Já tem pedido aberto (ainda não foi para um carrinho) do mesmo posto: junta os itens nele.
+create or replace function public.pedir_reposicao(p_empresa uuid, p_posto text, p_bandejas integer default 1,
+        p_itens jsonb default '[]'::jsonb, p_idem text default null, p_origem text default 'tablet') returns jsonb
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+    v_papel text := public.meu_perfil_papel();
+    v_posto public.postos%rowtype;
+    v_aberto public.reposicoes%rowtype;
+    v_novo public.reposicoes%rowtype;
+    v_itens jsonb := coalesce(p_itens, '[]'::jsonb);
+    v_origem text := case when p_origem in ('tablet', 'programacao', 'almoxarifado') then p_origem else 'tablet' end;
+begin
+    if not (public.pode(p_empresa, 'pedir') or public.pode(p_empresa, 'almoxarifado')) then raise exception 'Seu perfil não permite pedir reposição.'; end if;
+    if v_papel = 'posto' and not public.posto_e_meu(p_empresa, p_posto) then raise exception 'Este tablet não é deste posto.'; end if;
+    select * into v_posto from public.postos where empresa_id = p_empresa and id = p_posto;
+    if v_posto.id is null then raise exception 'O posto % não existe.', p_posto; end if;
+    if v_posto.tipo <> 'reposicao' then raise exception 'O posto % não é de reposição.', p_posto; end if;
+    if jsonb_typeof(v_itens) <> 'array' or jsonb_array_length(v_itens) > 40 then raise exception 'Itens inválidos.'; end if;
+    if p_idem is not null then
+        select * into v_novo from public.reposicoes where empresa_id = p_empresa and idem = p_idem;
+        if v_novo.id is not null then return jsonb_build_object('ok', true, 'reposicao', to_jsonb(v_novo), 'repetido', true); end if;
+    end if;
+    select * into v_aberto from public.reposicoes
+     where empresa_id = p_empresa and posto = p_posto and estado = 'aberto' order by criado_em limit 1 for update;
+    if v_aberto.id is not null then
+        update public.reposicoes
+           set itens = (select coalesce(jsonb_agg(distinct x), '[]'::jsonb) from jsonb_array_elements(v_aberto.itens || v_itens) x),
+               bandejas = greatest(v_aberto.bandejas, least(4, greatest(1, coalesce(p_bandejas, 1)))),
+               origem = case when v_aberto.origem = 'programacao' then v_origem else v_aberto.origem end,
+               atualizado_em = now()
+         where id = v_aberto.id returning * into v_novo;
+        return jsonb_build_object('ok', true, 'reposicao', to_jsonb(v_novo), 'juntou', true);
+    end if;
+    insert into public.reposicoes (empresa_id, posto, origem, bandejas, itens, idem, criado_por, criado_por_nome)
+    values (p_empresa, p_posto, v_origem, least(4, greatest(1, coalesce(p_bandejas, 1))), v_itens, p_idem, auth.uid(),
+            case when v_papel = 'posto' then 'Posto ' || p_posto else public.nome_de_quem() end)
+    returning * into v_novo;
+    return jsonb_build_object('ok', true, 'reposicao', to_jsonb(v_novo));
+end $$;
+
+-- Cancela um pedido de reposição que ainda não saiu (o almoxarifado, ou o próprio posto)
+create or replace function public.cancelar_reposicao(p_empresa uuid, p_id bigint, p_motivo text default '') returns jsonb
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+    v public.reposicoes%rowtype;
+begin
+    select * into v from public.reposicoes where empresa_id = p_empresa and id = p_id for update;
+    if v.id is null then raise exception 'Pedido não encontrado.'; end if;
+    if not (public.pode(p_empresa, 'almoxarifado') or (public.meu_perfil_papel() = 'posto' and public.posto_e_meu(p_empresa, v.posto))) then
+        raise exception 'Sem permissão.';
+    end if;
+    if v.estado not in ('aberto', 'no_carrinho') then raise exception 'Este pedido já saiu.'; end if;
+    update public.reposicoes set estado = 'cancelado', motivo = left(coalesce(p_motivo, ''), 200), atualizado_em = now() where id = p_id;
+    return jsonb_build_object('ok', true);
+end $$;
+
+-- O almoxarifado monta (ou remonta) a viagem de uma vaga.
+-- p_fila: [{ "posto": "B", "reposicao": 123 }] na ordem de entrega. p_pronto: marca "Carrinho pronto".
+create or replace function public.montar_viagem(p_empresa uuid, p_vaga text, p_carrinho text, p_circuito text,
+        p_saida timestamptz, p_fila jsonb, p_pronto boolean default false) returns jsonb
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+    v_vaga public.vagas%rowtype;
+    v_car public.carrinhos_rota%rowtype;
+    v_viagem public.viagens%rowtype;
+    v_cap integer;
+    v_ids bigint[];
+    v_ultimo text := null;
+    v_vistos text[] := '{}';
+    x jsonb;
+begin
+    if not public.pode(p_empresa, 'almoxarifado') then raise exception 'Seu perfil não permite montar carrinhos.'; end if;
+    select * into v_vaga from public.vagas where empresa_id = p_empresa and id = p_vaga for update;
+    if v_vaga.id is null then raise exception 'A vaga % não existe.', p_vaga; end if;
+    if v_vaga.estado in ('na_rua') then raise exception 'O carrinho desta vaga está na rua.'; end if;
+    select * into v_car from public.carrinhos_rota where empresa_id = p_empresa and id = p_carrinho and ativo;
+    if v_car.id is null then raise exception 'O carrinho % não existe.', p_carrinho; end if;
+    if exists (select 1 from public.vagas where empresa_id = p_empresa and id <> p_vaga and carrinho = p_carrinho) then
+        raise exception 'O carrinho % está em outra vaga.', p_carrinho;
+    end if;
+    if exists (select 1 from public.viagens where empresa_id = p_empresa and carrinho = p_carrinho and estado = 'na_rua') then
+        raise exception 'O carrinho % está na rua.', p_carrinho;
+    end if;
+    v_cap := v_car.niveis * v_car.por_nivel;
+    if jsonb_typeof(p_fila) <> 'array' then raise exception 'Fila inválida.'; end if;
+    if jsonb_array_length(p_fila) > v_cap then raise exception 'O carrinho % leva no máximo % bandejas.', p_carrinho, v_cap; end if;
+    if p_pronto and jsonb_array_length(p_fila) = 0 then raise exception 'O carrinho está vazio.'; end if;
+    -- o mesmo posto fica seguido (cada encosto solta a próxima bandeja)
+    for x in select * from jsonb_array_elements(p_fila) loop
+        if not exists (select 1 from public.postos where empresa_id = p_empresa and id = x ->> 'posto' and tipo = 'reposicao') then
+            raise exception 'O posto % não é de reposição.', x ->> 'posto';
+        end if;
+        if (x ->> 'posto') is distinct from v_ultimo and (x ->> 'posto') = any (v_vistos) then
+            raise exception 'As bandejas do posto % têm de ficar seguidas.', x ->> 'posto';
+        end if;
+        v_ultimo := x ->> 'posto';
+        v_vistos := array_append(v_vistos, v_ultimo);
+    end loop;
+    select coalesce(array_agg(distinct (e ->> 'reposicao')::bigint), '{}') into v_ids
+      from jsonb_array_elements(p_fila) e where (e ->> 'reposicao') is not null;
+    if v_vaga.viagem is not null then
+        select * into v_viagem from public.viagens where id = v_vaga.viagem and empresa_id = p_empresa for update;
+        if v_viagem.estado not in ('montando', 'pronto') then v_viagem.id := null; end if;
+    end if;
+    -- solta o que saiu desta viagem
+    if v_viagem.id is not null then
+        update public.reposicoes set estado = 'aberto', viagem = null, atualizado_em = now()
+         where empresa_id = p_empresa and viagem = v_viagem.id and estado = 'no_carrinho' and not (id = any (v_ids));
+        update public.viagens set circuito = coalesce(p_circuito, ''), saida_prevista = p_saida, carrinho = p_carrinho, fila = p_fila,
+               estado = case when p_pronto then 'pronto' else 'montando' end,
+               pronto_em = case when p_pronto then now() else null end, atualizado_em = now()
+         where id = v_viagem.id returning * into v_viagem;
+    else
+        insert into public.viagens (empresa_id, circuito, saida_prevista, vaga, carrinho, estado, fila, criado_por, pronto_em)
+        values (p_empresa, coalesce(p_circuito, ''), p_saida, p_vaga, p_carrinho, case when p_pronto then 'pronto' else 'montando' end, p_fila, auth.uid(),
+                case when p_pronto then now() else null end)
+        returning * into v_viagem;
+    end if;
+    if exists (select 1 from public.reposicoes where empresa_id = p_empresa and id = any (v_ids)
+                 and (estado not in ('aberto', 'no_carrinho') or (viagem is not null and viagem <> v_viagem.id))) then
+        raise exception 'Um dos pedidos já está em outro carrinho ou já saiu.';
+    end if;
+    update public.reposicoes set estado = 'no_carrinho', viagem = v_viagem.id, atualizado_em = now()
+     where empresa_id = p_empresa and id = any (v_ids);
+    update public.vagas set carrinho = p_carrinho, viagem = v_viagem.id, vazias = 0,
+           estado = case when p_pronto then 'pronto' else 'montando' end
+     where empresa_id = p_empresa and id = p_vaga;
+    return jsonb_build_object('ok', true, 'viagem', to_jsonb(v_viagem));
+end $$;
+
+-- Esvaziou as vazias (vaga livre ou pronta para montar de novo) ou trocou o carrinho da vaga à mão
+create or replace function public.definir_vaga(p_empresa uuid, p_vaga text, p_carrinho text, p_estado text) returns jsonb
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+    v public.vagas%rowtype;
+begin
+    if not public.pode(p_empresa, 'almoxarifado') then raise exception 'Sem permissão.'; end if;
+    if p_estado not in ('livre', 'montando', 'vazias') then raise exception 'Estado inválido.'; end if;
+    select * into v from public.vagas where empresa_id = p_empresa and id = p_vaga for update;
+    if v.id is null then raise exception 'A vaga % não existe.', p_vaga; end if;
+    if v.estado = 'na_rua' then raise exception 'O carrinho desta vaga está na rua.'; end if;
+    if coalesce(p_carrinho, '') <> '' and exists (select 1 from public.vagas where empresa_id = p_empresa and id <> p_vaga and carrinho = p_carrinho) then
+        raise exception 'O carrinho % está em outra vaga.', p_carrinho;
+    end if;
+    -- a viagem que estava sendo montada nesta vaga é desfeita (os pedidos voltam para a fila)
+    if v.viagem is not null and exists (select 1 from public.viagens where id = v.viagem and estado in ('montando', 'pronto')) then
+        update public.reposicoes set estado = 'aberto', viagem = null, atualizado_em = now() where viagem = v.viagem and estado = 'no_carrinho';
+        update public.viagens set estado = 'cancelada', motivo = 'desfeita no almoxarifado', atualizado_em = now() where id = v.viagem;
+    end if;
+    update public.vagas set carrinho = case when p_estado = 'livre' then '' else coalesce(p_carrinho, '') end, estado = p_estado,
+           viagem = null, vazias = case when p_estado = 'vazias' then vazias else 0 end
+     where empresa_id = p_empresa and id = p_vaga;
+    return jsonb_build_object('ok', true);
+end $$;
+
+-- O despachante (a aba líder) cria os pedidos da viagem pronta, um por missão VG<id>-<n>:
+-- 0 = pegar o carrinho na vaga; 1..k = um por posto (encosta uma vez por bandeja); k+1 = devolver na vaga.
+create or replace function public.criar_pedidos_viagem(p_empresa uuid, p_sessao text, p_viagem bigint) returns jsonb
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+    v public.viagens%rowtype;
+    v_postos text[] := '{}';
+    v_ids bigint[] := '{}';
+    v_id bigint;
+    v_ant text := null;
+    x jsonb;
+    i integer := 0;
+begin
+    if not public.pode(p_empresa, 'despachar') then raise exception 'Sem permissão para despachar.'; end if;
+    if not public.e_lider_despacho(p_empresa, p_sessao) then raise exception 'Outra aba está despachando.'; end if;
+    select * into v from public.viagens where empresa_id = p_empresa and id = p_viagem for update;
+    if v.id is null then raise exception 'Viagem não encontrada.'; end if;
+    if v.estado <> 'pronto' then return jsonb_build_object('criado', false, 'motivo', 'a viagem não está pronta'); end if;
+    if cardinality(v.pedidos) > 0 then return jsonb_build_object('criado', false, 'motivo', 'os pedidos já foram criados', 'pedidos', to_jsonb(v.pedidos)); end if;
+    for x in select * from jsonb_array_elements(v.fila) loop
+        if (x ->> 'posto') is distinct from v_ant then v_postos := array_append(v_postos, x ->> 'posto'); end if;
+        v_ant := x ->> 'posto';
+    end loop;
+    insert into public.pedidos (empresa_id, missao, posto, prioridade, criado_por, criado_por_nome, origem, referencia)
+    values (p_empresa, 'VG' || v.id || '-0', null, 2, auth.uid(), 'Viagem ' || v.id, 'viagem', 'viagem ' || v.id) returning id into v_id;
+    v_ids := array_append(v_ids, v_id);
+    foreach v_ant in array v_postos loop
+        i := i + 1;
+        insert into public.pedidos (empresa_id, missao, posto, prioridade, criado_por, criado_por_nome, origem, referencia, vinculo)
+        values (p_empresa, 'VG' || v.id || '-' || i, v_ant, 2, auth.uid(), 'Viagem ' || v.id, 'viagem', 'viagem ' || v.id, v_ids[1]) returning id into v_id;
+        v_ids := array_append(v_ids, v_id);
+    end loop;
+    insert into public.pedidos (empresa_id, missao, posto, prioridade, criado_por, criado_por_nome, origem, referencia, vinculo)
+    values (p_empresa, 'VG' || v.id || '-' || (i + 1), null, 2, auth.uid(), 'Viagem ' || v.id, 'viagem', 'viagem ' || v.id, v_ids[1]) returning id into v_id;
+    v_ids := array_append(v_ids, v_id);
+    update public.viagens set pedidos = v_ids, atualizado_em = now() where id = v.id;
+    return jsonb_build_object('criado', true, 'pedidos', (select jsonb_agg(to_jsonb(p) order by p.id) from public.pedidos p where p.id = any (v_ids)));
+end $$;
+
+-- O despachante avança a viagem pelo que o Atta fez (pegou, encostou no posto n, devolveu)
+-- p_passo: 0 = pegou o carrinho; 1..k = entregou no k-ésimo posto; -1 = devolveu na vaga; -2 = falhou/cancelou
+create or replace function public.avancar_viagem(p_empresa uuid, p_viagem bigint, p_passo integer, p_agv text default null, p_motivo text default '') returns jsonb
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+    v public.viagens%rowtype;
+    v_postos text[] := '{}';
+    v_ant text := null;
+    v_qtd integer;
+    x jsonb;
+begin
+    if not (public.pode(p_empresa, 'despachar') or public.pode(p_empresa, 'almoxarifado')) then raise exception 'Sem permissão.'; end if;
+    select * into v from public.viagens where empresa_id = p_empresa and id = p_viagem for update;
+    if v.id is null then raise exception 'Viagem não encontrada.'; end if;
+    for x in select * from jsonb_array_elements(v.fila) loop
+        if (x ->> 'posto') is distinct from v_ant then v_postos := array_append(v_postos, x ->> 'posto'); end if;
+        v_ant := x ->> 'posto';
+    end loop;
+    if p_passo = 0 then
+        if v.estado = 'pronto' then
+            update public.viagens set estado = 'na_rua', saiu_em = now(), agv = coalesce(p_agv, agv), atualizado_em = now() where id = v.id;
+            update public.vagas set estado = 'na_rua' where empresa_id = p_empresa and id = v.vaga;
+            update public.reposicoes set estado = 'na_rua', atualizado_em = now() where viagem = v.id and estado = 'no_carrinho';
+        end if;
+    elsif p_passo > 0 and p_passo <= cardinality(v_postos) then
+        select count(*) into v_qtd from jsonb_array_elements(v.fila) e where e ->> 'posto' = v_postos[p_passo];
+        update public.viagens
+           set entregues = least(jsonb_array_length(fila), (select count(*) from jsonb_array_elements(fila) y
+                                   where array_position(v_postos, y ->> 'posto') <= p_passo)),
+               vazias = least(8, vazias + 1), estado = case when estado = 'pronto' then 'na_rua' else estado end, atualizado_em = now()
+         where id = v.id;
+        update public.reposicoes set estado = 'entregue', entregue_em = now(), atualizado_em = now()
+         where viagem = v.id and posto = v_postos[p_passo] and estado in ('no_carrinho', 'na_rua');
+    elsif p_passo = -1 then
+        update public.viagens set estado = 'concluida', concluida_em = now(), atualizado_em = now() where id = v.id and estado <> 'cancelada';
+        update public.vagas set estado = 'vazias', viagem = null, carrinho = v.carrinho, vazias = least(8, greatest(1, v.vazias))
+         where empresa_id = p_empresa and id = v.vaga;
+    elsif p_passo = -2 then
+        update public.viagens set motivo = left(coalesce(p_motivo, ''), 200), atualizado_em = now() where id = v.id;
+    end if;
+    select * into v from public.viagens where id = p_viagem;
+    return jsonb_build_object('ok', true, 'viagem', to_jsonb(v));
+end $$;
+
+revoke all on function public.pedir_reposicao(uuid, text, integer, jsonb, text, text), public.cancelar_reposicao(uuid, bigint, text),
+    public.montar_viagem(uuid, text, text, text, timestamptz, jsonb, boolean), public.definir_vaga(uuid, text, text, text),
+    public.criar_pedidos_viagem(uuid, text, bigint), public.avancar_viagem(uuid, bigint, integer, text, text) from public, anon;
+grant execute on function public.pedir_reposicao(uuid, text, integer, jsonb, text, text), public.cancelar_reposicao(uuid, bigint, text),
+    public.montar_viagem(uuid, text, text, text, timestamptz, jsonb, boolean), public.definir_vaga(uuid, text, text, text),
+    public.criar_pedidos_viagem(uuid, text, bigint), public.avancar_viagem(uuid, bigint, integer, text, text) to authenticated;
 
 -- o PostgREST relê as funções novas (no Supabase isso já é automático)
 notify pgrst, 'reload schema';

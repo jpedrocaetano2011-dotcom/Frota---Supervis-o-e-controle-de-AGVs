@@ -532,4 +532,113 @@ begin
     end if;
 end $$;
 
+-- ============================================================
+-- 0.39: AVISO DE ESTUDO RESPONDIDO (e-mail + número no menu Estudos)
+-- ============================================================
+-- Quando o cliente envia o questionário pelo link, entra um aviso na fila.
+-- A cada minuto, se o pg_cron, o pg_net e a chave do Resend (vault
+-- 'resend_api_key', a mesma dos alertas) existirem, sai um e-mail para os
+-- endereços de Estudos › Avisos. Sem isso, o aviso fica só no menu.
+alter table public.prospects add column if not exists resposta_vista_em timestamptz;
+
+create table if not exists public.e4m_avisos (
+    id              integer primary key default 1 check (id = 1),
+    emails          text[] not null default '{}' check (cardinality(emails) <= 10),
+    resposta_estudo boolean not null default true,
+    atualizado_em   timestamptz not null default now()
+);
+insert into public.e4m_avisos (id) values (1) on conflict (id) do nothing;
+
+create table if not exists public.prospect_avisos (
+    id          bigserial primary key,
+    prospect_id uuid not null references public.prospects (id) on delete cascade,
+    nome        text not null default '',
+    criado_em   timestamptz not null default now(),
+    enviado_em  timestamptz
+);
+alter table public.e4m_avisos enable row level security;
+alter table public.prospect_avisos enable row level security;
+drop policy if exists fornecedor on public.e4m_avisos;
+create policy fornecedor on public.e4m_avisos for select to authenticated using (public.e_fornecedor());
+revoke all on public.e4m_avisos, public.prospect_avisos from anon;
+revoke insert, update, delete on public.e4m_avisos from authenticated;
+revoke all on public.prospect_avisos from authenticated;
+
+create or replace function public.aviso_resposta_prospect() returns trigger
+language plpgsql security definer set search_path = public, pg_temp as $$
+begin
+    if new.respondido_em is not null and new.respondido_em is distinct from old.respondido_em then
+        insert into public.prospect_avisos (prospect_id, nome) values (new.id, new.nome);
+    end if;
+    return new;
+end $$;
+drop trigger if exists aviso_resposta on public.prospects;
+create trigger aviso_resposta after update of respondido_em on public.prospects for each row execute function public.aviso_resposta_prospect();
+
+-- a E4M abriu o estudo: some do número do menu
+create or replace function public.marcar_resposta_vista(p_id uuid) returns void
+language plpgsql security definer set search_path = public, pg_temp as $$
+begin
+    if not public.e_fornecedor() then raise exception 'Só a E4M.'; end if;
+    update public.prospects set resposta_vista_em = now() where id = p_id;
+end $$;
+
+create or replace function public.salvar_avisos_e4m(p_emails text[], p_resposta_estudo boolean) returns void
+language plpgsql security definer set search_path = public, pg_temp as $$
+begin
+    if not public.e_fornecedor() then raise exception 'Só a E4M.'; end if;
+    if exists (select 1 from unnest(coalesce(p_emails, '{}')) e where e !~ '^[^@\s]+@[^@\s]+\.[^@\s]+$') then raise exception 'E-mail inválido.'; end if;
+    update public.e4m_avisos set emails = coalesce(p_emails, '{}'), resposta_estudo = coalesce(p_resposta_estudo, true), atualizado_em = now() where id = 1;
+end $$;
+revoke all on function public.marcar_resposta_vista(uuid), public.salvar_avisos_e4m(text[], boolean) from public, anon;
+grant execute on function public.marcar_resposta_vista(uuid), public.salvar_avisos_e4m(text[], boolean) to authenticated;
+
+-- manda os avisos pendentes (o pg_cron chama a cada minuto)
+create or replace function public.enviar_avisos_e4m() returns integer
+language plpgsql security definer set search_path = public, extensions, pg_temp as $$
+declare
+    REMETENTE constant text := 'Eciton · E4M <onboarding@resend.dev>';
+    chave text;
+    cfg public.e4m_avisos%rowtype;
+    v_lista text;
+    v_ids bigint[];
+begin
+    select * into cfg from public.e4m_avisos where id = 1;
+    if cfg.id is null or not cfg.resposta_estudo or cardinality(cfg.emails) = 0 then
+        update public.prospect_avisos set enviado_em = now() where enviado_em is null;
+        return 0;
+    end if;
+    begin
+        select decrypted_secret into chave from vault.decrypted_secrets where name = 'resend_api_key' limit 1;
+    exception when others then chave := null;
+    end;
+    if chave is null then return 0; end if;
+    select string_agg('• ' || nome || ' (enviou às ' || to_char(criado_em at time zone 'America/Sao_Paulo', 'HH24:MI') || ')', E'\n' order by criado_em), array_agg(id)
+      into v_lista, v_ids from public.prospect_avisos where enviado_em is null;
+    if v_ids is null then return 0; end if;
+    begin
+        perform net.http_post(
+            url := 'https://api.resend.com/emails',
+            headers := jsonb_build_object('Authorization', 'Bearer ' || chave, 'Content-Type', 'application/json'),
+            body := jsonb_build_object('from', REMETENTE, 'to', to_jsonb(cfg.emails),
+                'subject', 'Estudo de frota respondido · ' || cardinality(v_ids) || ' novo(s)',
+                'text', 'O cliente enviou o questionário do estudo de frota:' || E'\n\n' || v_lista || E'\n\n' ||
+                        'Abra o Eciton › Estudos para ver as respostas.'));
+        update public.prospect_avisos set enviado_em = now() where id = any (v_ids);
+        return cardinality(v_ids);
+    exception when others then
+        return 0;
+    end;
+end $$;
+revoke execute on function public.enviar_avisos_e4m() from public, anon, authenticated;
+
+-- agenda (só se o pg_cron estiver ligado; sem ele, o aviso fica só no menu)
+do $$
+begin
+    perform cron.unschedule(jobid) from cron.job where jobname = 'e4m-avisos';
+    perform cron.schedule('e4m-avisos', '* * * * *', 'select public.enviar_avisos_e4m();');
+exception when others then
+    raise notice 'pg_cron não está ligado: o aviso de estudo respondido fica só no menu.';
+end $$;
+
 notify pgrst, 'reload schema';

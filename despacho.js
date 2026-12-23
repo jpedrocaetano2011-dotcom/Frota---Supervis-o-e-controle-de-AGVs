@@ -481,18 +481,20 @@ const Despacho = (function () {
             if (estado === "em_execucao") x.iniciadoEm = agora();
             if (estado === "concluido" || estado === "falhou") x.concluidoEm = agora();
         };
+        // 0.39: a viagem do almoxarifado anda junto (pegou o carrinho, entregou no posto, devolveu)
+        const aViagem = ok => { if (ok && daViagem(p) && typeof Almox !== "undefined" && ["em_execucao", "concluido", "falhou"].includes(estado)) Promise.resolve(Almox.aoPedidoDaViagem(Object.assign({}, p, { motivo: motivo || p.motivo }), estado)).catch(() => {}); return ok; };
         if (usarNuvem()) {
             const { data, error } = await Nuvem.cliente().rpc("atualizar_pedido", { p_pedido: p.id, p_estado: estado, p_motivo: motivo, p_sessao: SESSAO });
             if (error) { lider.eu = false; return false; }
             if (data) { mudar(p); avisar(); }
-            return Boolean(data);
+            return aViagem(Boolean(data));
         }
-        return mudarLocal(p.id, x => {
+        return aViagem(mudarLocal(p.id, x => {
             const ok = (x.estado === "atribuido" && ["em_execucao", "pendente", "falhou", "concluido"].includes(estado)) ||
                 (x.estado === "em_execucao" && ["concluido", "falhou"].includes(estado));
             if (!ok) return { ok: false };
             mudar(x);
-        }).ok;
+        }).ok);
     }
 
     // Estado do AGV no formato do despachante
@@ -569,18 +571,94 @@ const Despacho = (function () {
         return `${it.nome}: só pedidos urgentes até ${Calendario.hhmm(l.min)}`;
     }
 
+    /* ---------------- 0.39: viagens do almoxarifado (carrinho de rota) ----------------
+       Uma viagem vira os pedidos VG<viagem>-0..k+1 (pegar o carrinho, um por posto,
+       devolver na vaga). Um Atta só leva a viagem inteira: todos os pedidos vão juntos
+       para a fila dele, na ordem. Os outros pedidos não usam esse Atta neste ciclo. */
+    const RE_VIAGEM = /^VG(\d+)-(\d+)$/;
+    const daViagem = p => RE_VIAGEM.test(String(p?.missao || ""));
+    const numViagem = p => Number(RE_VIAGEM.exec(String(p.missao))[1]);
+    const passoViagem = p => Number(RE_VIAGEM.exec(String(p.missao))[2]);
+    async function criarPedidosViagem(v) {
+        if (usarNuvem()) {
+            const { data, error } = await Nuvem.cliente().rpc("criar_pedidos_viagem", { p_empresa: Nuvem.empresa().id, p_sessao: SESSAO, p_viagem: v.id });
+            if (error) { console.warn("Viagem", v.id, error.message); return false; }
+            (data?.pedidos || []).map(doBanco).forEach(n => { if (!lista.some(p => p.id === n.id)) lista.push(n); });
+            Almox.carregar(true).catch(() => {});
+            return Boolean(data?.criado);
+        }
+        const d = lerLocal();
+        if (d.lista.some(x => daViagem(x) && numViagem(x) === v.id)) return false;
+        const k = Almox.paradas(v).length;
+        const ids = [];
+        for (let n = 0; n <= k + 1; n++) {
+            const parada = Almox.paradas(v)[n - 1];
+            const novo = { id: ++d.seq, missao: `VG${v.id}-${n}`, posto: parada ? parada.posto : null, agvFixo: null, prioridade: 2, urgente: false, urgentePor: null,
+                estado: "pendente", agv: null, motivo: "", eta: null, vinculo: ids[0] ?? null, criadoPor: `Viagem ${v.id}`, criadoEm: agora(), atribuidoEm: null,
+                iniciadoEm: null, concluidoEm: null, origem: "viagem", devidoEm: null, acabaEm: null, adiantado: false, carga: "", referencia: `viagem ${v.id}`, externoId: null };
+            d.lista.push(novo);
+            ids.push(novo.id);
+        }
+        gravarLocal(d);
+        Almox.marcarPedidosLocal(v.id, ids);
+        return true;
+    }
+    // devolve os Atta que ficaram com uma viagem neste ciclo (o despacho normal não usa)
+    async function despacharViagens(planta, missoesTodas) {
+        const usados = new Set();
+        if (typeof Almox === "undefined") return usados;
+        for (const v of Almox.viagensParaSair()) await criarPedidosViagem(v);
+        const grupos = new Map();
+        lista.filter(p => daViagem(p) && ESTADOS_ATIVOS.includes(p.estado)).forEach(p => {
+            const n = numViagem(p);
+            if (!grupos.has(n)) grupos.set(n, []);
+            grupos.get(n).push(p);
+        });
+        for (const [idV, ps] of grupos) {
+            ps.sort((a, b) => passoViagem(a) - passoViagem(b));
+            const pend = ps.filter(p => p.estado === "pendente");
+            if (!pend.length) continue;
+            const ativos = ps.filter(p => p.estado !== "pendente");
+            let agvId = ativos[0]?.agv || null, motivo = `viagem ${idV}`, eta = null;
+            if (!agvId) {
+                // escolhe um Atta livre (sem missão e com a fila vazia) pelo despachante, com o pedido de pegar o carrinho
+                const livres = Object.values(agvs).map(agvParaDespacho).filter(a => !a.ocupado && !usados.has(a.id));
+                const r = Despachante.decidir({ pedidos: [Object.assign({}, pend[0])], agvs: livres, planta, missoes: missoesTodas, agora: agora(), config: configuracao(), postos: postosAtuais() });
+                const a = r.atribuicoes[0];
+                if (!a) { pend.forEach(p => { espera[p.id] = r.espera?.[pend[0].id] || "esperando um Atta livre para a viagem"; }); continue; }
+                agvId = a.agv; motivo = `viagem ${idV}: ${a.motivo}`; eta = a.eta;
+            }
+            usados.add(agvId);
+            for (const p of pend) {
+                if (!await despacharNoBanco(p, agvId, motivo, eta)) break;
+                const ok = typeof adicionarNaFilaDoAGV === "function" && adicionarNaFilaDoAGV(agvId, p.missao, { silencioso: true, prioridade: p.prioridade, pedido: p.id });
+                if (!ok) {
+                    const aviso = agvs[agvId]?.avisoMissao?.texto || "não deu para enviar";
+                    bloqueioAgv[agvId] = agora() + 30000;
+                    await atualizarNoBanco(lista.find(x => x.id === p.id) || p, "pendente", `AGV ${agvId}: ${aviso}`);
+                    break;
+                }
+                registrarAcaoSite?.(agvId, "missao", "PEDIDO_DESPACHADO", `Viagem ${idV}, pedido #${p.id} (${p.missao}): ${motivo}`);
+            }
+        }
+        return usados;
+    }
+
     async function despachar() {
         // 0.35: licença vencida: nenhum pedido novo sai (os em andamento terminam)
         if (typeof Licenca !== "undefined" && !Licenca.permite()) return;
-        const pendentes = lista.filter(p => p.estado === "pendente");
-        if (!pendentes.length) { espera = {}; return; }
+        const planta0 = plantaPublicada();
+        const missoesTodas = (Array.isArray(missoes) ? missoes : []).concat(typeof Almox !== "undefined" ? Almox.missoesDasViagens() : []);
+        const comViagem = await despacharViagens(planta0, missoesTodas);
+        const pendentes = lista.filter(p => p.estado === "pendente" && !daViagem(p));
+        if (!pendentes.length) { espera = Object.fromEntries(Object.entries(espera).filter(([id]) => lista.some(p => p.id === Number(id) && daViagem(p) && p.estado === "pendente"))); return; }
         const planta = plantaPublicada();
         const bloqueados = {};
         pendentes.forEach(p => { const b = bloqueioCalendario(p); if (b) bloqueados[p.id] = b; });
         const r = Despachante.decidir({
-            pedidos: lista.filter(p => ESTADOS_ATIVOS.includes(p.estado) && !bloqueados[p.id]).map(p => Object.assign({}, p)),
-            agvs: Object.values(agvs).map(agvParaDespacho),
-            planta, missoes: Array.isArray(missoes) ? missoes : [], agora: agora(),
+            pedidos: lista.filter(p => ESTADOS_ATIVOS.includes(p.estado) && !bloqueados[p.id] && !daViagem(p)).map(p => Object.assign({}, p)),
+            agvs: Object.values(agvs).map(agvParaDespacho).filter(a => !comViagem.has(a.id)),
+            planta, missoes: missoesTodas, agora: agora(),
             config: configuracao(), postos: postosAtuais()
         });
         espera = Object.assign({}, r.espera, bloqueados);
