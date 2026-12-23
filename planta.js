@@ -2203,11 +2203,16 @@
                     const mm = Math.max(ENCOSTO.minimo, Math.min(ENCOSTO.maximo, Math.round(Number(etapa.encostoMm) || ENCOSTO.padrao)));
                     const re = etapa.chegada === "encostar_re";
                     etapas.push(trechoEncosto(ponto, orientacao, mm, re, i, false));
-                    // 0.39: encostar de novo no mesmo posto (cada encosto solta uma bandeja do carrinho de rota)
+                    // 0.39: encostar de novo no mesmo posto (cada encosto solta uma bandeja do carrinho de rota).
+                    // esperaEncostoS: fica encostado esse tempo, para a bandeja passar inteira e as vazias entrarem
+                    // (a bandeja nunca pode ficar pendurada entre os dois carrinhos).
                     const vezes = Math.max(1, Math.min(4, Math.round(Number(etapa.encostos) || 1)));
+                    const espera = Math.max(0, Math.min(60, Math.round(Number(etapa.esperaEncostoS) || 0)));
+                    if (espera) etapas.push({ indice: i, tipo: "AGUARDAR", tempo: espera });
                     for (let k = 1; k < vezes; k++) {
                         etapas.push(trechoEncosto(ponto, orientacao, mm, re, i, true));
                         etapas.push(trechoEncosto(ponto, orientacao, mm, re, i, false));
+                        if (espera) etapas.push({ indice: i, tipo: "AGUARDAR", tempo: espera });
                     }
                     encostado = { ponto, orientacao, mm, re, indice: i };
                 }

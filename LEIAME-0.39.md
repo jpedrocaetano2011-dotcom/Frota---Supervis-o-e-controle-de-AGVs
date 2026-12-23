@@ -16,7 +16,7 @@ Entraram:
 - a aba **Abastecimento** nos Indicadores;
 - o **aviso de estudo respondido**.
 
-Versões: site **0.39.0**. Os firmwares **não mudam**: Atta **0.27.0**, Eciton I/O **0.21.0**.
+Versões: site **0.39.1**. Os firmwares **não mudam**: Atta **0.27.0**, Eciton I/O **0.21.0**.
 
 ---
 
@@ -114,7 +114,19 @@ Versões: site **0.39.0**. Os firmwares **não mudam**: Atta **0.27.0**, Eciton 
   - se uma missão falha, o motivo aparece em Na rua.
 - **Funciona com o servidor de despacho 24 h** (pacote Fábrica), sem mudança nele.
 - O encosto repetido é feito pelo site, com etapas a mais na missão. **O firmware não
-  muda.** Um posto com 4 bandejas usa 9 das 12 etapas do protótipo.
+  muda.** Em cada encosto, o Atta fica 6 s parado (veja a 0.39.1).
+
+## 0.39.1: o Atta espera encostado
+
+Na 0.39.0, o Atta encostava e já afastava. Uma bandeja ainda rolando poderia ficar
+pendurada entre os dois carrinhos.
+
+- Agora ele **fica 6 s encostado em cada encosto**. É o tempo para a bandeja passar inteira
+  pelo rolete freio e as vazias entrarem.
+- O valor fica em `ESPERA_ENCOSTO_S`, no `almox.js`. Ajuste no piloto, medindo.
+- Cada bandeja usa 3 etapas no Atta (encostar, esperar e afastar). Com o protótipo (12
+  etapas), um posto aceita até 3 bandejas por viagem. O controlador de produção não tem esse
+  limite.
 
 ## Indicadores › Abastecimento
 
