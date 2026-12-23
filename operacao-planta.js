@@ -9,12 +9,16 @@
 */
 
 EditorPlanta.iniciar({
-    aoPublicar: () => {
+    aoPublicar: (planta, opcoes) => {
         if (typeof Dispositivos !== "undefined") Dispositivos.aoPublicarPlanta();
         renderizarMapaVisaoGeral();
         agendarAtualizacaoTela();
+        // 0.40: os postos nascem das estações "Posto de linha" (só a planta da operação, não a de um estudo)
+        if (typeof Postos !== "undefined" && Postos.sincronizarComPlanta && planta && planta === plantaPublicada())
+            setTimeout(() => Postos.sincronizarComPlanta(planta, Boolean(opcoes && opcoes.local)), 0);
     },
     aoRenomearNo: (antigo, novo) => {
+        if (typeof Postos !== "undefined" && Postos.renomearEstacao) Postos.renomearEstacao(antigo, novo);
         let mudou = false;
         missoes.forEach(missao => (missao.etapas || []).forEach(etapa => {
             if (etapa.tipo === "IR_PARA" && etapa.destino === antigo) {

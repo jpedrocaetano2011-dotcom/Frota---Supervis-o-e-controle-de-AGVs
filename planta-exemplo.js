@@ -32,7 +32,7 @@
         p.grade = 0.5;
         p.estacoes = [
             { id: "E01", nome: "Prensa 1" }, { id: "E02", nome: "Prensa 2" },
-            { id: "E03", nome: "Almoxarifado" }, { id: "E04", nome: "Montagem" }
+            { id: "E03", nome: "Almoxarifado", funcao: "supermercado" }, { id: "E04", nome: "Montagem" }
         ];
         let tag = 0x10;
         const rfid = () => "0A" + (tag++).toString(16).toUpperCase().padStart(8, "0");
@@ -110,14 +110,14 @@
         ];
     }
 
-    // Postos da planta pequena (Operação › Postos): cada um com os seus botões
+    // Postos da planta pequena (Operação › Postos): botões extras (missões livres)
     function postosPequenos() {
         return [
-            { id: "P1", nome: "Prensa 1", ponto: "E01", permiteUrgente: true, usuarios: [],
+            { id: "P1", nome: "Prensa 1", estacao: "E01", permiteUrgente: true, usuarios: [], ativo: true,
               botoes: [{ rotulo: "Pedir kit", missao: "M010" }, { rotulo: "Levar vazio", missao: "M011" }] },
-            { id: "P2", nome: "Prensa 2", ponto: "E02", permiteUrgente: true, usuarios: [],
+            { id: "P2", nome: "Prensa 2", estacao: "E02", permiteUrgente: true, usuarios: [], ativo: true,
               botoes: [{ rotulo: "Pedir kit", missao: "M020" }, { rotulo: "Levar vazio", missao: "M021" }] },
-            { id: "P3", nome: "Montagem", ponto: "E04", permiteUrgente: false, usuarios: [],
+            { id: "P3", nome: "Montagem", estacao: "E04", permiteUrgente: false, usuarios: [], ativo: true,
               botoes: [{ rotulo: "Abastecer", missao: "M001" }] }
         ];
     }
@@ -278,6 +278,9 @@
             obj("PESSOA", 56.6, y + 0.9, 0.5, 0.4, "");
         });
         p.escala = { confirmada: true, por: "planta de exemplo", em: "2026-01-01T00:00:00Z", metodo: "manual", nota: "medidas de projeto" };
+        // 0.40: a função de cada estação (as outras são postos de linha)
+        const funcao = { KITS: "supermercado", SUPER: "supermercado", EXPED: "expedicao", INSP: "expedicao" };
+        p.estacoes.forEach(e => { if (funcao[e.id]) e.funcao = funcao[e.id]; });
         return Planta.normalizar(p);
     }
 
@@ -289,13 +292,7 @@
             levar("M102", "Kit para a submontagem 2", "KITS", "SUB2", 2),
             levar("M103", "Kit para a submontagem 3", "KITS", "SUB3", 2),
             levar("M104", "Kit para a submontagem 4", "KITS", "SUB4", 2),
-            levar("M111", "Peças da Prensa 1 para a solda", "PR1", "SOLDA"),
-            levar("M112", "Peças da Prensa 2 para a solda", "PR2", "SOLDA"),
-            levar("M113", "Peças da Prensa 3 para a solda", "PR3", "SOLDA"),
-            levar("M120", "Solda para a expedição", "SOLDA", "EXPED"),
-            levar("M131", "CNC 1 para a inspeção", "CNC1", "INSP"),
-            levar("M132", "CNC 2 para a inspeção", "CNC2", "INSP"),
-            levar("M133", "CNC 3 para a inspeção", "CNC3", "INSP"),
+            // 0.40: prensas → solda, solda → expedição e CNC → inspeção são fluxos dos postos (F1…F7)
             // milk-run: engata no supermercado, abastece a montagem pelo ramal e volta
             { id: "M140", nome: "Milk-run da montagem", prioridade: 1, etapas: [
                 ir("SUPER"), { tipo: "CARREGAR" }, ir("SUL34", true), ir("MONT"),
@@ -305,17 +302,20 @@
         ];
     }
 
+    // 0.40: postos pelos fluxos. Os kits das submontagens e o milk-run da montagem são
+    // botões extras (missão livre); peças das prensas e das CNCs e a solda são fluxos.
+    // O número do fluxo (F1…F7) é único na empresa: é ele que dá nome às missões geradas.
     function postos() {
         const botao = (rotulo, missao, modelos, extra = {}) => Object.assign({ rotulo, missao, modelos }, extra);
+        const base = (id, nome, estacao, fluxos, botoes = [], permiteUrgente = false) => ({ id, nome, estacao, permiteUrgente, usuarios: [], ativo: true, fluxos, botoes });
         return [
-            ...[1, 2, 3, 4].map(n => ({ id: "S" + n, nome: `Submontagem ${n}`, ponto: "SUB" + n, permiteUrgente: true, usuarios: [],
-                botoes: [botao("Pedir kit", "M10" + n, ["atta-g-o"])] })),
-            ...[1, 2, 3].map(n => ({ id: "PR" + n, nome: `Prensa ${n}`, ponto: "PR" + n, permiteUrgente: false, usuarios: [],
-                botoes: [botao("Levar peças", "M11" + n, ["atta-e-o"])] })),
-            { id: "SOLDA", nome: "Box de solda", ponto: "SOLDA", permiteUrgente: false, usuarios: [], botoes: [botao("Levar para a expedição", "M120", ["atta-e-o"], { preferidos: ["E2"] })] },
-            ...[1, 2, 3].map(n => ({ id: "CNC" + n, nome: `CNC ${n}`, ponto: "CNC" + n, permiteUrgente: false, usuarios: [],
-                botoes: [botao("Levar para a inspeção", "M13" + n, ["atta-r-o"])] })),
-            { id: "MONT", nome: "Montagem", ponto: "MONT", permiteUrgente: false, usuarios: [], botoes: [botao("Chamar o milk-run", "M140", ["atta-t-o"], { preferidos: ["T1"], soEstes: true })] }
+            ...[1, 2, 3, 4].map(n => base("S" + n, `Submontagem ${n}`, "SUB" + n, [], [botao("Pedir kit", "M10" + n, ["atta-g-o"])], true)),
+            ...[1, 2, 3].map(n => base("PR" + n, `Prensa ${n}`, "PR" + n,
+                [{ id: "F" + n, modo: "entre_postos", nome: "Peças para a solda", paraPosto: "SOLDA", modelos: ["atta-e-o"] }])),
+            base("SOLDA", "Box de solda", "SOLDA", [{ id: "F4", modo: "retirada", nome: "Para a expedição", para: "EXPED", modelos: ["atta-e-o"], preferidos: ["E2"] }]),
+            ...[1, 2, 3].map(n => base("CNC" + n, `CNC ${n}`, "CNC" + n,
+                [{ id: "F" + (4 + n), modo: "retirada", nome: "Para a inspeção", para: "INSP", modelos: ["atta-r-o"] }])),
+            base("MONT", "Montagem", "MONT", [], [botao("Chamar o milk-run", "M140", ["atta-t-o"], { preferidos: ["T1"], soEstes: true })])
         ];
     }
 

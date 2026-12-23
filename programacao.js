@@ -538,9 +538,9 @@
             titulo: existente ? `PIN de ${existente.nome}` : `Pessoa do posto ${b.dataset.posto}`,
             texto: "Não é uma conta no Eciton: só o nome, a matrícula e um PIN de 4 a 8 números, que a pessoa digita no tablet para pausar ou pular.",
             confirmar: "Salvar",
-            campos: existente ? [{ nome: "pin", rotulo: "PIN novo", tipo: "password", obrigatorio: true, max: 8, largo: true }]
+            campos: existente ? [{ nome: "pin", rotulo: "PIN novo", tipo: "pin", obrigatorio: true, max: 8, largo: true }]
                 : [{ nome: "nome", rotulo: "Nome", obrigatorio: true, max: 60 }, { nome: "matricula", rotulo: "Matrícula (opcional)", max: 20 },
-                   { nome: "pin", rotulo: "PIN", tipo: "password", obrigatorio: true, max: 8, largo: true }]
+                   { nome: "pin", rotulo: "PIN", tipo: "pin", obrigatorio: true, max: 8, largo: true }]
         });
         if (!v) return;
         const r = await salvarPessoa(b.dataset.posto, existente ? { id: existente.id, nome: existente.nome, matricula: existente.matricula, pin: v.pin } : v);
@@ -807,10 +807,18 @@
     function linhas() {
         const r = [];
         Despacho.postos().forEach(posto => {
-            if (ehTroca(posto)) r.push({ posto, missao: TROCA, rotulo: "Troca alternada", sub: (posto.carrinhos || []).map(c => c.nome).join(", ") + ", …", troca: true });
-            (posto.botoes || []).filter(b => b.missao).forEach(b => {
+            // 0.40: uma linha por fluxo (a troca alternada é a do fluxo de troca) e uma por botão extra
+            const fluxo = id => (posto.fluxos || []).find(f => f.id === id);
+            if (ehTroca(posto)) {
+                const f = fluxo(posto.carrinhos[0]?.fluxo);
+                r.push({ posto, missao: TROCA, rotulo: f && f.nome ? `${f.nome} · troca alternada` : "Troca alternada", sub: (posto.carrinhos || []).map(c => c.nome).join(", ") + ", …", troca: true });
+            }
+            (posto.botoes || []).filter(b => b.missao && !b.interno).forEach(b => {
                 if (ehTroca(posto) && missoesDaTroca(posto).includes(b.missao)) return;   // a troca de cada carrinho vai pela alternada
-                r.push({ posto, missao: b.missao, rotulo: b.rotulo || Despacho.nomeMissao(b.missao), sub: `${b.missao} · ${Despacho.nomeMissao(b.missao)}`, b });
+                const f = b.fluxo ? fluxo(b.fluxo) : null;
+                const modo = f && typeof Fluxos !== "undefined" ? Fluxos.MODOS[f.modo]?.nome : "";
+                r.push({ posto, missao: b.missao, rotulo: f && f.nome ? `${f.nome} · ${b.rotulo}` : (b.rotulo || Despacho.nomeMissao(b.missao)),
+                    sub: f ? `${modo} · ${b.missao}` : `botão extra · ${b.missao} · ${Despacho.nomeMissao(b.missao)}`, b });
             });
         });
         return r.map(x => Object.assign(x, { k: chave(x.posto.id, x.missao), p: programa(x.posto.id, x.missao) }));
@@ -1032,6 +1040,34 @@
         </aside>`;
     }
 
+    // 0.40: as saídas dos circuitos do carrinho de rota (reposição e transferência)
+    function htmlCircuitos() {
+        if (typeof Almox === "undefined") return "";
+        const cs = Almox.circuitos();
+        const usam = Despacho.postos().some(p => (p.fluxos || []).some(f => ["reposicao", "transferencia"].includes(f.modo)));
+        if (!cs.length && !usam) return "";
+        const pode = podeProgramar();
+        const nome = id => Despacho.postos().find(p => p.id === id)?.nome || id;
+        const linhas = cs.map(c => {
+            const prox = Almox.saidasDe(c, agora(), agora() + 6 * 3600000).slice(0, 4).map(t => new Date(t).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" }));
+            return `<div class="pg-circuito ${c.ativo ? "" : "pausada"}">
+                <div><b>${esc(c.nome)}</b> <span class="suave mono">${esc(c.id)}</span><small>${esc(c.postos.map(nome).join(" → ") || "sem postos")}</small>
+                ${(c.programados || []).length ? `<small>1 bandeja em toda saída: ${esc(c.programados.map(nome).join(", "))}</small>` : ""}</div>
+                <div><b>a cada ${c.cadaMin} min</b><small>${esc(c.primeira)} às ${esc(c.ultima)}${c.ativo ? "" : " · desligado"}</small></div>
+                <div><small class="suave">próximas</small><span class="mono">${prox.length ? prox.join(" · ") : "—"}</span></div>
+                ${pode ? `<button type="button" class="btn btn-mini" data-prog-circuito="${esc(c.id)}">Editar</button>` : ""}
+            </div>`;
+        }).join("");
+        return `<section class="pg-circuitos"><h2 class="pg-secao-tit">Saídas dos circuitos <small class="suave">o carrinho de rota da reposição e da transferência sai nestas horas</small></h2>
+            ${linhas || `<p class="suave">Nenhum circuito ainda: os pedidos saem avulsos, quando o almoxarifado marcar “pronto”.</p>`}
+            ${pode ? `<button type="button" class="btn btn-mini" data-prog-circuito="">+ Circuito</button>` : ""}</section>`;
+    }
+    document.addEventListener("click", e => {
+        const b = e.target.closest("[data-prog-circuito]");
+        if (!b || typeof Almox === "undefined") return;
+        Promise.resolve(Almox.editarCadastro("circuito", b.dataset.progCircuito || null, { fora: true })).then(() => desenhar());
+    });
+
     function desenhar() {
         const caixa = document.getElementById("programacaoConteudo");
         if (!caixa || !document.getElementById("programacao")?.classList.contains("ativa")) return;
@@ -1045,8 +1081,9 @@
         const agoraMin = local(agora(), FUSO).min;
         const aberto = caixa.querySelector(".pg-sem")?.open;
         const registroAberto = caixa.querySelector(".pg-registro")?.open;
-        const html = (todas.length ? htmlResumo(ativas, faixa, agoraMin) + htmlDia(todas, faixa, agoraMin)
-            : `<p class="suave rotina-vazio">Nenhum posto com botões. Cadastre os postos e os botões em Operação › Postos.</p>`) + htmlRegistro() + htmlPainelEditor();
+        const html = `<h2 class="pg-secao-tit">Pedidos dos fluxos <small class="suave">troca, entre postos, retirada e botões extras</small></h2>` +
+            (todas.length ? htmlResumo(ativas, faixa, agoraMin) + htmlDia(todas, faixa, agoraMin)
+            : `<p class="suave rotina-vazio">Nenhum posto com fluxo que peça sozinho. Configure os fluxos em Operação › Postos.</p>`) + htmlCircuitos() + htmlRegistro() + htmlPainelEditor();
         ui.trocarHtml(caixa, html);
         if (aberto) caixa.querySelector(".pg-sem")?.setAttribute("open", "");
         if (registroAberto) caixa.querySelector(".pg-registro")?.setAttribute("open", "");
@@ -1171,7 +1208,18 @@
         return salvar(posto, missao, cfgParaSalvar(Object.assign({}, p, { dura_min: Number(dura) }), true));
     }
 
+    // 0.40: abrir a programação de um botão (o cadastro do posto chama: "Programar")
+    async function editar(postoId, missao) {
+        if (typeof mudarTela === "function") mudarTela("programacao");
+        if (!carregado) await carregar();
+        editando = `${postoId}|${missao}`;
+        iniciarRascunho(postoId, missao);
+        desenhar();
+        setTimeout(() => document.querySelector("#programacao .pg-painel input, #programacao .pg-painel select")?.focus(), 30);
+    }
+
     raiz.Programacao = Object.assign({}, Nucleo, {
+        editar,
         iniciar, carregar, abrir, desenhar, verificar, salvar, pausar, pular, ajustarConsumo, situacaoDe, programa, textoAgora, comoPede,
         htmlTablet, htmlPessoas, podePausar, podeProgramar, aoPedidoManual, capacidade, ouvir: f => ouvintes.add(f),
         acoesTablet, htmlTabletTroca, carrinhoAtual, definirCarrinho, proximaRotaDoPosto, marcasHoje, TROCA,

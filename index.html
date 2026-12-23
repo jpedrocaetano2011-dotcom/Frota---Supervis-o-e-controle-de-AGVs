@@ -22,6 +22,7 @@
 <link rel="stylesheet" href="eciton-visual.css">
 <link rel="stylesheet" href="supervisao.css">
 <link rel="stylesheet" href="telas-038.css">
+<link rel="stylesheet" href="telas-040.css">
 <script src="ui.js"></script>
 <script src="config.js"></script>
 <script src="versao.js"></script>
@@ -78,6 +79,7 @@
         <a href="#" class="menu-item" data-tela="programacao"><svg class="icone" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l3 2M9 3h6M18.5 6.5l1.5-1.5"/></svg><span>Programação</span></a>
         <a href="#" class="menu-item" data-tela="almoxarifado"><svg class="icone" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9l9-5 9 5v11H3zM7 20v-7h10v7M7 16h10"/></svg><span>Almoxarifado</span><b class="menu-badge" id="menuBadgeAlmox" hidden>0</b></a>
         <a href="#" class="menu-item" data-tela="postos"><svg class="icone" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21s-7-6.2-7-11.5a7 7 0 0 1 14 0C19 14.8 12 21 12 21zM12 7a2.5 2.5 0 1 0 0 5a2.5 2.5 0 1 0 0-5z"/></svg><span>Postos</span></a>
+        <a href="#" class="menu-item" data-tela="regras"><svg class="icone" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h14v16H5zM9 8h6M9 12h6M9 16h3"/></svg><span>Regras</span></a>
         <a href="#" class="menu-item" data-tela="missoes"><svg class="icone" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 21V4h11l-2 4 2 4H5"/></svg><span>Missões</span></a>
         <a href="#" class="menu-item" data-tela="indicadores"><svg class="icone" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V4M4 20h16M8 16v-5M12 16V8M16 16v-3M20 16V6"/></svg><span>Indicadores</span></a>
         <a href="#" class="menu-item" data-tela="replay"><svg class="icone" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12a8 8 0 1 0 2.4-5.7M4 4v4h4M10 9l5 3-5 3z"/></svg><span>Replay do turno</span></a>
@@ -221,6 +223,7 @@
                         <input type="search" id="despachoBusca" placeholder="Onde está? Carga, referência ou nº do pedido" aria-label="Onde está a carga" autocomplete="off"></label>
                     <div id="despachoAchados" class="desp-achados" hidden></div>
                 </div>
+                <div id="despachoFaixa" hidden></div>
                 <div id="despachoLista" class="desp-lista"></div>
             </section>
             <section class="card card-sem-padding desp-lado" aria-label="Mapa do despacho">
@@ -315,6 +318,11 @@
         <div id="postosLista" class="pc"></div>
     </section>
 
+    <!-- 0.40: regras da operação (Operação, Modos de entrega, exceções dos postos) -->
+    <section id="regras" class="tela">
+        <div id="regrasConteudo" class="regras"></div>
+    </section>
+
     <!-- ========================================================
          TELA DO POSTO (tablet)
          ======================================================== -->
@@ -341,6 +349,7 @@
          VISÃO GERAL
          ======================================================== -->
     <section id="visaoGeral" class="tela">
+        <div id="vgFaixaUrgentes" hidden></div>
         <div class="vg-linha">
             <section class="card vg-mapa" aria-label="Mapa da planta">
                 <div class="card-barra">
@@ -576,11 +585,9 @@
             <section class="card mt-principal" aria-label="Editar missão">
                 <div id="mtVazio" class="mt-vazio">
                     <h2>Nenhuma missão aberta</h2>
-                    <p class="suave">Comece por um modelo. Depois, clique nas estações do mapa para montar ou mudar o caminho.</p>
+                    <p class="suave">As missões de troca, entre postos e retirada nascem dos fluxos de cada posto (Operação › Postos) e aparecem aqui em “Dos fluxos”, para ver e testar. Aqui você escreve as missões livres: o que nenhum fluxo cobre, como buscar um carrinho na manutenção. Elas entram num botão extra do posto.</p>
                     <div class="mt-vazio-modelos">
-                        <button type="button" class="mt-modelo" data-mt-modelo="transferencia" data-requer="operar"><b>Transferência</b><small>O carrinho de rota passa pelos postos e encosta em cada um.</small></button>
-                        <button type="button" class="mt-modelo" data-mt-modelo="troca" data-requer="operar"><b>Troca</b><small>Dois carrinhos por posto: leva o vazio, traz o cheio.</small></button>
-                        <button type="button" class="mt-modelo" data-mt-modelo="branco" data-requer="operar"><b>Em branco</b><small>Etapa por etapa, no mapa.</small></button>
+                        <button type="button" class="mt-modelo" data-mt-modelo="branco" data-requer="operar"><b>Nova missão livre</b><small>Etapa por etapa, clicando nas estações do mapa. Tem de terminar sem carga.</small></button>
                     </div>
                 </div>
                 <div id="mtEditor" class="mt-editor" hidden>
@@ -611,6 +618,7 @@
                             <button type="button" class="btn btn-primario" id="btnSalvarMissao" data-requer="operar">Salvar</button>
                         </div>
                     </div>
+                    <div class="mt-gerada" id="mtGerada" hidden></div>
                     <div class="mt-corpo">
                         <div class="mt-mapa">
                             <div id="missaoPreviaMapa" class="mapa-svg-host"></div>
@@ -842,7 +850,7 @@
                 </section>
                 <section class="card postos-pin" id="postosPinLocal" hidden>
                     <div class="card-header"><div><h2>PIN do líder</h2><span>Modo local: vale só neste navegador. Na nuvem, cada líder define o próprio PIN em Usuários.</span></div></div>
-                    <label class="campo"><span>PIN (4 a 8 números) para pedido urgente na tela do posto</span><input type="password" inputmode="numeric" id="pinLiderLocal" maxlength="8" autocomplete="off"></label>
+                    <label class="campo"><span>PIN (4 a 8 números) para pedido urgente na tela do posto</span><input type="text" class="campo-pin" inputmode="numeric" id="pinLiderLocal" maxlength="8" autocomplete="off" data-lpignore="true"></label>
                 </section>
             </div>
         </div>
@@ -1131,7 +1139,7 @@
 <script>
     // Sem nuvem configurada (config.js) os scripts carregam na hora, como antes.
     // Com nuvem, carregam depois do login e dos dados da empresa.
-    Nuvem.iniciar(["planta.js", "escala.js", "planta-exemplo.js", "importar-dxf.js", "area-desenho.js", "arquivos-3d.js", "mapa-svg.js", "planta-pdf.js", "planta-3d.js", "editor-planta.js", "interpretar-planta.js", "cobertura.js", "corrida-tags.js", "operacao-planta.js",
+    Nuvem.iniciar(["planta.js", "fluxos.js", "operacao-config.js", "escala.js", "planta-exemplo.js", "importar-dxf.js", "area-desenho.js", "arquivos-3d.js", "mapa-svg.js", "planta-pdf.js", "planta-3d.js", "editor-planta.js", "interpretar-planta.js", "cobertura.js", "corrida-tags.js", "operacao-planta.js",
                    "configuracoes.js", "agv-virtual.js", "script.js", "script-frota.js", "script-painel.js", "script-controle.js", "missoes-tela.js", "menu-lateral.js", "modulo-carga.js", "monitor-io.js", "calendario.js", "rotina.js", "usuarios.js",
                    "despachante.js", "despacho.js", "almox.js", "postos.js", "programacao.js",
                    "modelos.js", "manutencao.js", "copias.js", "indicadores.js", "mira.js",

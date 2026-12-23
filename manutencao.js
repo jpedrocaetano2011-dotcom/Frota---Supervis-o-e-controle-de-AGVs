@@ -358,6 +358,21 @@ const Manutencao = (function () {
             </tr>`;
         }).join("");
 
+        // 0.40: ciclos para revisão (experimental) e as falhas de cada Atta
+        const C = typeof Configuracao !== "undefined" ? Configuracao : null;
+        const limAtta = C ? C.valor("ciclosRevisaoAtta") : 0, limCar = C ? C.valor("ciclosRevisaoCarrinho") : 0;
+        const barraCiclos = (n, lim) => !lim ? `<span class="mono">${n}</span>` : (() => { const pct = Math.min(100, n / lim * 100);
+            return `<div class="barra-progresso fina" title="${n} de ${lim} ciclos"><div style="width:${pct}%;background:${pct >= 100 ? "var(--red)" : pct >= 85 ? "var(--amber)" : "var(--green)"}"></div></div><small class="suave">${n} de ${lim}${pct >= 100 ? " · revisão vencida" : ""}</small>`; })();
+        const semana = agora - 7 * 86400000;
+        const linhasCiclos = C ? todos.map(agv => {
+            const c = C.ciclosDe("agv", agv.id);
+            const falhas = typeof Atividade !== "undefined" && Atividade.contarFalhas ? Atividade.contarFalhas(agv.id, semana) : null;
+            return `<tr><td><strong>${esc(agv.id)}</strong> <span class="suave">${esc(agv.nome || "")}</span></td><td>Atta</td><td>${barraCiclos(c.n, limAtta)}</td>
+                <td>${c.desde ? hora(c.desde) : `<span class="suave">—</span>`}</td>
+                <td>${falhas == null ? "--" : `<button type="button" class="btn-link" data-manut-falhas="${esc(agv.id)}">${falhas} na semana</button>`}</td>
+                <td class="usuarios-acao">${pode ? `<button type="button" class="btn btn-mini" data-manut-zerar="agv|${esc(agv.id)}">Zerar</button>` : ""}</td></tr>`;
+        }).concat(cicloCarrinhos(C, limCar, barraCiclos, pode)).join("") : "";
+
         const linhasHist = historico.slice(0, 60).map(r => `<tr>
             <td><strong>${esc(r.agv)}</strong></td>
             <td>${esc(r.motivo)}${r.nota ? `<br><small class="suave">${esc(r.nota)}</small>` : ""}</td>
@@ -378,11 +393,28 @@ const Manutencao = (function () {
                 ${todos.length ? `<div class="tabela-rolagem"><table class="tabela-usuarios"><thead><tr><th>AGV</th><th>Modelo</th><th>Rodado</th><th>Revisão</th><th>Última manutenção</th><th>Cópias da config.</th><th></th></tr></thead><tbody>${linhasFrota}</tbody></table></div>`
                     : `<div class="empty-state">Nenhum AGV cadastrado.</div>`}
             </section>
+            ${C ? `<section class="card card-sem-padding">
+                <div class="card-barra"><div><h2>Ciclos e falhas <span class="pilula ambar">experimental</span></h2><div class="card-sub">Pedidos e viagens desde a última revisão. O limite de cada um fica em Regras (padrão: desligado). As falhas abrem a linha do tempo do Atta.</div></div>
+                    ${pode ? `<button type="button" class="btn btn-mini" data-manut-limites>Limites</button>` : ""}</div>
+                ${linhasCiclos ? `<div class="tabela-rolagem"><table class="tabela-usuarios"><thead><tr><th>O quê</th><th>Tipo</th><th>Ciclos</th><th>Desde</th><th>Falhas</th><th></th></tr></thead><tbody>${linhasCiclos}</tbody></table></div>` : `<div class="empty-state">Nada contado ainda.</div>`}
+            </section>` : ""}
             <section class="card card-sem-padding">
                 <div class="card-barra"><div><h2>Histórico</h2><div class="card-sub">Manutenções encerradas nos últimos 90 dias</div></div></div>
                 ${historico.length ? `<div class="tabela-rolagem"><table class="tabela-usuarios"><thead><tr><th>AGV</th><th>Motivo</th><th>Período</th><th>Duração</th><th>Quem</th></tr></thead><tbody>${linhasHist}</tbody></table></div>`
                     : `<div class="empty-state">Nenhuma manutenção encerrada ainda.</div>`}
             </section>`);
+    }
+
+    // os carrinhos: de rota (Almoxarifado) e os de troca de cada posto
+    function cicloCarrinhos(C, lim, barra, pode) {
+        const l = [];
+        if (typeof Almox !== "undefined") Almox.carrinhos().forEach(c => l.push([c.id, `carrinho de rota${c.nome ? " · " + c.nome : ""}`]));
+        (typeof Despacho !== "undefined" ? Despacho.postos() : []).forEach(p => (p.carrinhos || []).forEach(c => l.push([`${p.id}/${c.id}`, `troca · ${p.nome || p.id} · ${c.nome}`])));
+        return l.map(([id, tipo]) => {
+            const c = C.ciclosDe("carrinho", id);
+            return `<tr><td><strong>${esc(id)}</strong></td><td>${esc(tipo)}</td><td>${barra(c.n, lim)}</td><td>${c.desde ? hora(c.desde) : `<span class="suave">—</span>`}</td><td></td>
+                <td class="usuarios-acao">${pode ? `<button type="button" class="btn btn-mini" data-manut-zerar="carrinho|${esc(id)}">Zerar</button>` : ""}</td></tr>`;
+        });
     }
 
     function abrir() {
@@ -391,7 +423,28 @@ const Manutencao = (function () {
         desenhar();
     }
 
-    document.addEventListener("click", evento => {
+    document.addEventListener("click", async evento => {
+        const z = evento.target.closest("[data-manut-zerar],[data-manut-falhas],[data-manut-limites]");
+        if (z) {
+            evento.stopPropagation();
+            if (z.dataset.manutFalhas) { Atividade.falhasDo(z.dataset.manutFalhas); return; }
+            if (z.hasAttribute("data-manut-limites")) {
+                const ks = ["ciclosRevisaoAtta", "ciclosRevisaoCarrinho"];
+                const dica = k => { const o = Configuracao.origem(k); return o.origem === "padrao" ? "padrão: desligado (0)" : `mudado por ${o.por || "alguém"}${o.em ? " em " + new Date(o.em).toLocaleDateString("pt-BR") : ""}`; };
+                const v = await ui.formulario({ titulo: "Ciclos para revisão (experimental)", texto: "0 = desligado. Um ciclo do Atta = um pedido ou uma viagem concluída; do carrinho = uma viagem ou uma ida e volta da troca.", confirmar: "Salvar",
+                    campos: ks.map(k => ({ nome: k, rotulo: Configuracao.definicao(k).nome, tipo: "number", valor: Configuracao.valor(k), dica: dica(k) })) });
+                if (!v) return;
+                for (const k of ks) { const r = await Configuracao.salvar(k, v[k]); if (!r.ok) { ui.aviso(r.erro, "erro"); break; } }
+                desenhar();
+                return;
+            }
+            const [tipo, id] = z.dataset.manutZerar.split("|");
+            if (!(await ui.confirmar({ titulo: `Zerar os ciclos de ${id}?`, texto: "Use depois da revisão. A contagem recomeça agora.", confirmar: "Zerar" }))) return;
+            const r = await Configuracao.zerarCiclos(tipo, id);
+            if (!r.ok) ui.aviso(r.erro, "erro");
+            desenhar();
+            return;
+        }
         const alvo = evento.target.closest("[data-manut-entrar],[data-manut-editar],[data-manut-sair],[data-manut-alternar],[data-manut-abrir],[data-manut-doc]");
         if (!alvo) return;
         evento.stopPropagation();

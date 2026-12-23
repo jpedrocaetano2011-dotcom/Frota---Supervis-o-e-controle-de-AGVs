@@ -363,6 +363,11 @@ function salvarAgvsFrota() {
 }
 
 
+// 0.40: o que o gerador de missões dos fluxos precisa: os postos (com os fluxos) e a planta publicada
+function contextoFluxos() {
+    return { postos: window.Nuvem ? Nuvem.postos() : [], planta: typeof plantaPublicada === "function" ? plantaPublicada() : null };
+}
+
 function obterMissaoPorId(id) {
 
     if (!id) {
@@ -378,8 +383,19 @@ function obterMissaoPorId(id) {
     const casa = /^CASA-(.+)$/.exec(String(id));
     if (casa) return { id: String(id), nome: `Voltar ao berço ${casa[1]}`, prioridade: 2, etapas: [{ tipo: "IR_PARA", destino: casa[1], exato: true }] };
 
+    // 0.40: ordem de frota (OF-<ponto>): ir para um berço, uma espera ou uma estação depois da missão atual
+    const ordem = /^OF-(.+)$/.exec(String(id));
+    if (ordem) {
+        const pl = typeof plantaPublicada === "function" ? plantaPublicada() : null;
+        const no = pl ? (pl.nos || []).find(n => n.id === ordem[1]) : null;
+        if (!no) return null;
+        const tipo = { BERCO: "berço", ESPERA: "espera", ESTACAO: "estação" }[no.tipo] || "ponto";
+        return { id: String(id), nome: `Ordem de frota: ir para ${tipo} ${no.nome || no.id}`, prioridade: 0, ordemFrota: true, etapas: [{ tipo: "IR_PARA", destino: no.id, exato: true }] };
+    }
     // 0.39: a viagem do almoxarifado (VG<viagem>-<n>) é montada na hora pelo carrinho de rota
     if (/^VG\d+-\d+$/.test(String(id))) return typeof Almox !== "undefined" ? Almox.missaoDaViagem(id) : null;
+    // 0.40: as missões dos fluxos dos postos (F<n>-<variante>) também são montadas na hora
+    if (typeof Fluxos !== "undefined" && Fluxos.ehGerada(id)) return Fluxos.missao(id, contextoFluxos());
 
     const missoesSalvas =
         localStorage.getItem("missoesAGV");

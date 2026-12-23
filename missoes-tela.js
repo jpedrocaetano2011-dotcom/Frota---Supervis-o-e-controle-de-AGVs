@@ -67,7 +67,7 @@ const MissoesTela = (function () {
     let fechados = new Set();
     try { fechados = new Set(JSON.parse(localStorage.getItem("missoesGruposFechados") || "[]")); } catch (e) { /* ignora */ }
 
-    const podeEditar = () => !window.Nuvem || Nuvem.pode("operar");
+    const podeEditar = () => !somenteLeitura() && (!window.Nuvem || Nuvem.pode("operar"));
     const planta = () => plantaPublicada();
 
     /* ========================================================
@@ -288,7 +288,11 @@ const MissoesTela = (function () {
        GAVETA (lista de missões)
        ======================================================== */
 
-    const FILTROS = [["todas", "Todas"], ["uso", "Em uso"], ["problema", "Com problema"], ["transferencia", "Transferência"], ["troca", "Troca"]];
+    const FILTROS = [["todas", "Todas"], ["livres", "Livres"], ["geradas", "Dos fluxos"], ["uso", "Em uso"], ["problema", "Com problema"]];
+    // 0.40: as missões que os fluxos dos postos geram (só para ver e testar)
+    const geradas = () => (typeof Fluxos !== "undefined" && typeof contextoFluxos === "function" ? Fluxos.missoes(contextoFluxos()) : []);
+    const ehGerada = id => typeof Fluxos !== "undefined" && Fluxos.ehGerada(id);
+    const somenteLeitura = () => Boolean(missaoEmEdicao && ehGerada(missaoEmEdicao.id));
 
     function postosQueUsam(id) {
         return (typeof Despacho !== "undefined" ? Despacho.postos() : []).filter(p => (p.botoes || []).some(b => b.missao === id));
@@ -301,29 +305,29 @@ const MissoesTela = (function () {
         if (revVista !== null && revVista !== (p.revisao || 0) && missaoEmEdicao) { revVista = p.revisao || 0; renderizarEditor(); }
         const busca = ($("buscaMissoes")?.value || "").trim().toLowerCase();
         const nova = missaoEmEdicao && !missoes.some(m => m.id === missaoEmEdicao.id);
-        const todas = nova ? missoes.concat([missaoEmEdicao]) : missoes.slice();
-        const contagem = { todas: todas.length, uso: 0, problema: 0, transferencia: 0, troca: 0 };
+        const doFluxo = geradas().map(m => Object.assign({}, m, { grupo: `Dos fluxos · ${String(m.grupo || "").replace(/^Posto /, "")}` }));
+        const todas = (nova && !ehGerada(missaoEmEdicao.id) ? missoes.concat([missaoEmEdicao]) : missoes.slice()).concat(doFluxo);
+        const contagem = { todas: todas.length, livres: 0, geradas: doFluxo.length, uso: 0, problema: 0 };
         const itens = todas.map(m => {
-            const fonte = missaoEmEdicao && missaoEmEdicao.id === m.id ? missaoEmEdicao : m;
+            const fonte = missaoEmEdicao && missaoEmEdicao.id === m.id && !m.gerada ? missaoEmEdicao : m;
             const a = analiseDe(fonte);
             const usos = usoDaMissao(m.id);
             const x = { m: fonte, a, usos, problema: !a.ok, postos: postosQueUsam(m.id) };
             if (usos.length) contagem.uso++;
             if (x.problema) contagem.problema++;
-            if (fonte.modelo === "transferencia") contagem.transferencia++;
-            if (fonte.modelo === "troca") contagem.troca++;
+            if (!m.gerada) contagem.livres++;
             return x;
         });
         const resumo = $("missoesResumo");
-        if (resumo) resumo.textContent = `${todas.length} miss${todas.length === 1 ? "ão" : "ões"}${p.nos.length ? "" : " · publique a planta para ver as rotas"}`;
+        if (resumo) resumo.textContent = `${contagem.livres} livre${contagem.livres === 1 ? "" : "s"}${doFluxo.length ? ` · ${doFluxo.length} dos fluxos` : ""}${p.nos.length ? "" : " · publique a planta para ver as rotas"}`;
         const chips = $("mtFiltros");
         if (chips) ui.trocarHtml(chips, FILTROS.filter(([k]) => k === "todas" || contagem[k]).map(([k, t]) =>
             `<button type="button" class="mt-filtro ${filtro === k ? "ativo" : ""} ${k === "problema" ? "vermelho" : ""}" data-mt-filtro="${k}" aria-pressed="${filtro === k}">${t} <b>${contagem[k]}</b></button>`).join(""));
-        const passa = x => (filtro === "todas" || (filtro === "uso" && x.usos.length) || (filtro === "problema" && x.problema) || x.m.modelo === filtro) &&
+        const passa = x => (filtro === "todas" || (filtro === "uso" && x.usos.length) || (filtro === "problema" && x.problema) || (filtro === "livres" && !x.m.gerada) || (filtro === "geradas" && x.m.gerada)) &&
             (!busca || `${x.m.id} ${x.m.nome} ${x.m.grupo || ""} ${(x.m.etapas || []).map(tituloEtapa).join(" ")}`.toLowerCase().includes(busca));
         const vis = itens.filter(passa);
         if (!todas.length) {
-            ui.trocarHtml(caixa, `<div class="vazio mt-lista-vazia">Nenhuma missão ainda.<br>Comece por um modelo: <b>+ Nova</b>.</div>`);
+            ui.trocarHtml(caixa, `<div class="vazio mt-lista-vazia">Nenhuma missão ainda.<br>As missões de troca, entre postos e retirada nascem dos fluxos (Operação › Postos). Para o resto, <b>+ Nova</b>.</div>`);
             return;
         }
         if (!vis.length) { ui.trocarHtml(caixa, `<div class="vazio mt-lista-vazia">Nada encontrado${busca ? ` para “${esc(busca)}”` : ""}.</div>`); return; }
@@ -346,6 +350,7 @@ const MissoesTela = (function () {
                         ${x.usos.length ? `<span class="mt-tag verde" title="${esc(x.usos.join(" · "))}">em uso</span>` : ""}
                         ${x.postos.length ? `<span class="mt-tag" title="Botão de ${esc(x.postos.map(q => q.nome || q.id).join(", "))}">${x.postos.length === 1 ? esc(x.postos[0].id) : x.postos.length + " postos"}</span>` : ""}
                         ${naoSalva ? `<span class="mt-tag ambar">não salva</span>` : ""}
+                        ${x.m.gerada ? `<span class="mt-tag" title="Gerada pelo fluxo ${esc(x.m.fluxo)}: muda no cadastro do posto">do fluxo</span>` : ""}
                     </span>
                 </button>`;
             }).join("");
@@ -369,7 +374,7 @@ const MissoesTela = (function () {
        ======================================================== */
 
     function missaoAlteradaTela() {
-        if (!missaoEmEdicao) return false;
+        if (!missaoEmEdicao || somenteLeitura()) return false;
         const salva = missoes.find(m => m.id === missaoEmEdicao.id);
         return !salva || JSON.stringify(salva) !== JSON.stringify(missaoEmEdicao);
     }
@@ -383,12 +388,26 @@ const MissoesTela = (function () {
     function renderizarEstado() {
         const t = $("tituloConstrutorMissao");
         if (!t || !missaoEmEdicao) return;
-        const nova = !missoes.some(m => m.id === missaoEmEdicao.id);
-        const alterada = missaoAlteradaTela();
-        t.textContent = nova ? "nova, ainda não salva" : alterada ? "alterações não salvas" : "salva";
-        t.className = "mt-estado " + (nova || alterada ? "ambar" : "verde");
+        const gerada = somenteLeitura();
+        const nova = !gerada && !missoes.some(m => m.id === missaoEmEdicao.id);
+        const alterada = !gerada && missaoAlteradaTela();
+        t.textContent = gerada ? "do fluxo · só leitura" : nova ? "nova, ainda não salva" : alterada ? "alterações não salvas" : "salva";
+        t.className = "mt-estado " + (gerada ? "" : nova || alterada ? "ambar" : "verde");
         $("mtId").textContent = missaoEmEdicao.id;
-        ["btnDuplicarMissaoAtual", "btnExcluirMissaoAtual", "btnEnviarMissaoAGV"].forEach(id => { const b = $(id); if (b) b.disabled = nova; });
+        ["btnDuplicarMissaoAtual", "btnEnviarMissaoAGV"].forEach(id => { const b = $(id); if (b) b.disabled = nova; });
+        const ex = $("btnExcluirMissaoAtual"); if (ex) { ex.disabled = nova; ex.hidden = gerada; }
+        const dup = $("btnDuplicarMissaoAtual"); if (dup) dup.textContent = gerada ? "Copiar como missão livre" : "Duplicar";
+        ["btnSalvarMissao", "btnCancelarMissao"].forEach(id => { const b = $(id); if (b) b.hidden = gerada; });
+        const paleta = $("adicionarEtapa"); if (paleta) paleta.hidden = gerada;
+        const faixa = $("mtGerada");
+        if (faixa) {
+            faixa.hidden = !gerada;
+            if (gerada) {
+                const posto = (typeof Despacho !== "undefined" ? Despacho.postos() : []).find(p => p.id === missaoEmEdicao.posto);
+                faixa.innerHTML = `<span>Esta missão é montada pelo fluxo <b>${esc(missaoEmEdicao.fluxo)}</b> do posto <b>${esc(posto ? posto.nome || posto.id : missaoEmEdicao.posto)}</b>, com o que está configurado lá. Para mudar o caminho, mude o fluxo. Dá para ver o Atta fazer e enviar para um Atta (o virtual também) para testar.</span>
+                    <button type="button" class="btn btn-mini" data-mt="abrirPosto">Abrir o posto</button>`;
+            }
+        }
         const salvar = $("btnSalvarMissao");
         if (salvar) salvar.classList.toggle("pulsando", nova || alterada);
     }
@@ -847,7 +866,7 @@ const MissoesTela = (function () {
     }
 
     async function editar(id) {
-        const m = missoes.find(x => x.id === id);
+        const m = missoes.find(x => x.id === id) || geradas().find(x => x.id === id);
         if (!m) return;
         if (missaoEmEdicao && missaoEmEdicao.id !== id && !(await podeTrocar())) return;
         pararSimulacao();
@@ -870,7 +889,7 @@ const MissoesTela = (function () {
     function salvar() {
         if (window.Nuvem && !Nuvem.exigir("operar", "salvar missões")) return;
         if (typeof Licenca !== "undefined" && !Licenca.exigir("missoes")) return;
-        if (!missaoEmEdicao) return;
+        if (!missaoEmEdicao || somenteLeitura()) return;
         const nome = ($("nomeMissao")?.value || "").trim();
         if (!nome) { ui.aviso("Dê um nome para a missão.", "aviso"); $("nomeMissao")?.focus(); return; }
         if (!missaoEmEdicao.etapas.length) { ui.aviso("Adicione pelo menos uma etapa.", "aviso"); return; }
@@ -878,6 +897,7 @@ const MissoesTela = (function () {
         if (semDestino >= 0) { ui.aviso(`Etapa ${semDestino + 1}: escolha o destino (ou clique numa estação no mapa).`, "aviso"); abrirEtapa(semDestino); return; }
         const semCanal = missaoEmEdicao.etapas.findIndex(e => (e.tipo === "ESPERAR_SINAL" && !e.sinal) || (e.tipo === "ACIONAR" && !e.saida));
         if (semCanal >= 0) { ui.aviso(`Etapa ${semCanal + 1}: escolha ${missaoEmEdicao.etapas[semCanal].tipo === "ACIONAR" ? "a saída" : "o sinal"} do Eciton I/O.`, "aviso"); abrirEtapa(semCanal); return; }
+        if (terminaCarregada(missaoEmEdicao)) { ui.aviso("A missão termina com o Atta carregado. Ponha “Entregar carga” depois do último “Pegar carga”: senão o Atta nunca fica livre para o próximo pedido.", "aviso"); return; }
         missaoEmEdicao.nome = nome;
         const g = ($("grupoMissao")?.value || "").trim().slice(0, 40);
         if (g) missaoEmEdicao.grupo = g; else delete missaoEmEdicao.grupo;
@@ -903,13 +923,15 @@ const MissoesTela = (function () {
 
     async function duplicar() {
         if (!missaoEmEdicao) return;
-        const m = missoes.find(x => x.id === missaoEmEdicao.id);
+        const m = missoes.find(x => x.id === missaoEmEdicao.id) || (somenteLeitura() ? missaoEmEdicao : null);
         if (!m) return;
         if (window.Nuvem && !Nuvem.exigir("operar", "criar missões")) return;
         if (!(await podeTrocar())) return;
         const copia = JSON.parse(JSON.stringify(m));
+        ["gerada", "posto", "fluxo", "variante", "carrinho", "modelo"].forEach(k => delete copia[k]);
         copia.id = gerarIdMissao();
         copia.nome = `${copia.nome} (cópia)`;
+        if (copia.grupo && /^(Posto |Dos fluxos)/.test(copia.grupo)) delete copia.grupo;
         missoes.push(copia);
         salvarMissoesNoNavegador();
         missaoEmEdicao = null;
@@ -977,39 +999,12 @@ const MissoesTela = (function () {
         renderizarLista();
     }
 
-    /* ========================================================
-       NOVA MISSÃO: MODELOS
-       ======================================================== */
-
-    const DESENHO_MODELO = {
-        transferencia: `<svg viewBox="0 0 160 70" aria-hidden="true"><path d="M8 58h144" class="m-chao"/><rect x="10" y="38" width="30" height="12" rx="3" class="m-atta"/><rect x="42" y="30" width="34" height="20" rx="3" class="m-carro"/><path d="M78 40h10" class="m-seta"/><rect x="92" y="26" width="26" height="24" rx="3" class="m-posto"/><rect x="122" y="26" width="26" height="24" rx="3" class="m-posto"/><path d="M98 20h14M128 20h14" class="m-caixa"/></svg>`,
-        troca: `<svg viewBox="0 0 160 70" aria-hidden="true"><path d="M8 58h144" class="m-chao"/><rect x="14" y="26" width="34" height="24" rx="3" class="m-carro"/><text x="31" y="42" class="m-num">1</text><rect x="58" y="26" width="34" height="24" rx="3" class="m-carro vazio"/><text x="75" y="42" class="m-num">2</text><path d="M100 38c14-16 28-16 42 0" class="m-seta"/><rect x="112" y="40" width="30" height="10" rx="3" class="m-atta"/></svg>`,
-        branco: `<svg viewBox="0 0 160 70" aria-hidden="true"><path d="M8 58h144" class="m-chao"/><circle cx="34" cy="34" r="9" class="m-ponto"/><path d="M44 34h30" class="m-tracejado"/><circle cx="84" cy="34" r="9" class="m-ponto"/><path d="M94 34h30" class="m-tracejado"/><path d="M134 26v16M126 34h16" class="m-mais"/></svg>`
-    };
-
+    // 0.40: "+ Nova" abre uma missão livre em branco. Troca, transferência, reposição,
+    // entre postos e retirada não se escrevem mais aqui: saem dos fluxos do posto.
     async function escolherModelo() {
         if (window.Nuvem && !Nuvem.exigir("operar", "criar missões")) return;
         if (!(await podeTrocar())) return;
-        const tipo = await new Promise(resolver => {
-            const fundo = document.createElement("div");
-            fundo.className = "modal-overlay ativo";
-            fundo.innerHTML = `<div class="modal mt-modelos" role="dialog" aria-modal="true" aria-labelledby="mtModTit">
-                <div class="modal-cabecalho"><div><h2 id="mtModTit">Nova missão</h2><p>Comece por um modelo. Depois dá para mudar tudo no mapa.</p></div></div>
-                <div class="modal-corpo mt-modelos-grade">
-                    <button type="button" class="mt-modelo" data-modelo="transferencia">${DESENHO_MODELO.transferencia}<b>Transferência</b><small>O carrinho de rota sai do supermercado, encosta em cada posto e passa as caixas. Uma missão.</small></button>
-                    <button type="button" class="mt-modelo" data-modelo="troca">${DESENHO_MODELO.troca}<b>Troca</b><small>Dois carrinhos por posto: o Atta leva o vazio e traz o cheio. Cria as 4 missões, o posto e os botões do supermercado.</small></button>
-                    <button type="button" class="mt-modelo" data-modelo="branco">${DESENHO_MODELO.branco}<b>Em branco</b><small>Monte etapa por etapa, clicando nas estações do mapa.</small></button>
-                </div>
-                <div class="modal-acoes"><button type="button" class="btn" data-modelo="">Voltar</button></div></div>`;
-            const fechar = v => { fundo.remove(); resolver(v); };
-            fundo.addEventListener("click", e => { if (e.target === fundo) fechar(null); const b = e.target.closest("[data-modelo]"); if (b) fechar(b.dataset.modelo || null); });
-            document.addEventListener("keydown", function tecla(e) { if (e.key === "Escape") { document.removeEventListener("keydown", tecla, true); if (fundo.isConnected) fechar(null); } }, true);
-            document.body.appendChild(fundo);
-            fundo.querySelector(".mt-modelo")?.focus();
-        });
-        if (tipo === "branco") return novaEmBranco();
-        if (tipo === "transferencia") return novaTransferencia();
-        if (tipo === "troca") return novaTroca();
+        novaEmBranco();
     }
 
     function novaEmBranco() {
@@ -1020,135 +1015,13 @@ const MissoesTela = (function () {
         setTimeout(() => $("nomeMissao")?.focus(), 30);
     }
 
-    const opcoesEstacoes = (vazio) => [["", vazio]].concat(destinosMissao().filter(d => d.tipo === "ESTACAO").map(d => [d.id, d.nome ? `${d.nome} (${d.id})` : d.id]));
-
-    async function novaTransferencia() {
-        const est = opcoesEstacoes("—");
-        if (est.length < 3) { ui.aviso("Publique uma planta com pelo menos duas estações (o supermercado e um posto).", "aviso"); return; }
-        const sinais = canais().filter(c => c.tipo === "sinal");
-        const v = await ui.formulario({
-            titulo: "Transferência",
-            texto: "O Atta sai do supermercado com o carrinho de rota, para em cada posto encostando no carrinho do posto, espera a transferência das caixas e volta.",
-            confirmar: "Criar a missão",
-            campos: [
-                { nome: "nome", rotulo: "Nome", valor: "Abastecer a linha", obrigatorio: true, max: 60, largo: true },
-                { nome: "sup", rotulo: "Supermercado (sai e volta)", opcoes: est, valor: est[1][0] },
-                { nome: "chegada", rotulo: "Em cada posto", opcoes: [["encostar", "Encosta de frente"], ["encostar_re", "Encosta de ré"], ["", "Para na tag"]], valor: "encostar" },
-                { nome: "p1", rotulo: "1º posto", opcoes: est, valor: est[2]?.[0] || "" },
-                { nome: "p2", rotulo: "2º posto", opcoes: est, valor: "" },
-                { nome: "p3", rotulo: "3º posto", opcoes: est, valor: "" },
-                { nome: "p4", rotulo: "4º posto", opcoes: est, valor: "" },
-                { nome: "espera", rotulo: "Como o Atta sabe que acabou a transferência", tipo: "radio", valor: "confirmacao", opcoes: [
-                    ["confirmacao", "O operador confirma no tablet do posto", "ou aperta START MISSÃO no Atta"],
-                    ["tempo", "Tempo fixo", "segue depois dos segundos abaixo"]].concat(sinais.length ? [["sinal", "Sinal do Eciton I/O", `o primeiro sinal: ${sinais[0].nome || sinais[0].id}`]] : []) },
-                { nome: "segundos", rotulo: "Segundos (tempo fixo, ou o máximo da confirmação)", tipo: "number", valor: "60" },
-                { nome: "encostoMm", rotulo: "Anda depois da tag (mm)", tipo: "number", valor: String(Planta.ENCOSTO.padrao) },
-                { nome: "avisar", rotulo: "Avisar o posto quando o Atta chegar (tela cheia com som)", tipo: "checkbox", valor: true },
-                { nome: "pegar", rotulo: "Pega o carrinho de rota no supermercado e deixa lá na volta", tipo: "checkbox", valor: true }
-            ]
-        });
-        if (!v) return;
-        const postos = [v.p1, v.p2, v.p3, v.p4].filter(Boolean);
-        if (!v.sup || !postos.length) { ui.aviso("Escolha o supermercado e pelo menos um posto.", "aviso"); return; }
-        const s = Math.max(1, Math.round(Number(v.segundos) || 60));
-        const espera = () => v.espera === "tempo" ? { tipo: "AGUARDAR", tempo: s }
-            : v.espera === "sinal" ? { tipo: "ESPERAR_SINAL", sinal: sinais[0].id, max: s * 3, estouro: "alertar" }
-            : { tipo: "AGUARDAR_CONFIRMACAO", mensagem: "Transferência feita?", max: s, estouro: "alertar" };
-        const etapas = [{ tipo: "IR_PARA", destino: v.sup }];
-        if (v.pegar) etapas.push({ tipo: "CARREGAR" });
-        postos.forEach(p => {
-            const ir = { tipo: "IR_PARA", destino: p };
-            if (v.chegada) { ir.chegada = v.chegada; ir.encostoMm = Math.max(Planta.ENCOSTO.minimo, Math.min(Planta.ENCOSTO.maximo, Math.round(Number(v.encostoMm) || Planta.ENCOSTO.padrao))); }
-            etapas.push(ir);
-            if (v.avisar) etapas.push({ tipo: "AVISAR", mensagem: "Atta chegou com o carrinho de rota" });
-            etapas.push(espera());
-        });
-        etapas.push({ tipo: "IR_PARA", destino: v.sup });
-        if (v.pegar) etapas.push({ tipo: "DESCARREGAR" });
-        const m = { id: gerarIdMissao(), nome: v.nome.trim() || "Abastecer a linha", etapas, grupo: "Transferência", modelo: "transferencia" };
-        if (etapas.length > Planta.LIMITES.etapasPorMissao) { ui.aviso(`Ficou com ${etapas.length} etapas (máximo ${Planta.LIMITES.etapasPorMissao}). Use menos postos por missão.`, "aviso"); return; }
-        missaoEmEdicao = m;
-        aberta = null;
-        renderizarLista();
-        renderizarEditor();
-        ui.aviso("Missão montada. Confira no mapa e salve.", "info");
-    }
-
-    async function novaTroca() {
-        const est = opcoesEstacoes("—");
-        if (est.length < 4) { ui.aviso("Publique uma planta com o supermercado e as duas vagas dos carrinhos (três estações).", "aviso"); return; }
-        const postos = typeof Despacho !== "undefined" ? Despacho.postos() : [];
-        let n = 1;
-        while (postos.some(p => p.id === "P" + n)) n++;
-        const v = await ui.formulario({
-            titulo: "Troca",
-            texto: "Dois carrinhos por posto, cada um com a sua vaga e a sua tag. Quando o carrinho em uso acaba, o operador chama a troca: o Atta leva o vazio ao supermercado. Quando o supermercado termina de encher, aperta “pronto” e o Atta traz de volta à mesma vaga.",
-            confirmar: "Criar",
-            campos: [
-                { nome: "id", rotulo: "ID do posto", valor: "P" + n, obrigatorio: true, max: 16 },
-                { nome: "nome", rotulo: "Nome do posto", valor: "", obrigatorio: true, max: 60, placeholder: "Ex.: Montagem 2" },
-                { nome: "sup", rotulo: "Supermercado", opcoes: est, valor: est[1][0], largo: true },
-                { nome: "v1", rotulo: "Vaga do Carrinho 1", opcoes: est, valor: est[2][0] },
-                { nome: "t1", rotulo: "Tag do Carrinho 1 (opcional)", valor: "", max: 10, placeholder: "ex.: 0C00A1B2C3" },
-                { nome: "v2", rotulo: "Vaga do Carrinho 2", opcoes: est, valor: est[3][0] },
-                { nome: "t2", rotulo: "Tag do Carrinho 2 (opcional)", valor: "", max: 10 },
-                { nome: "botoesSup", rotulo: "Criar os botões “Carrinho N pronto” no posto do supermercado", tipo: "checkbox", valor: true }
-            ]
-        });
-        if (!v) return;
-        const id = v.id.trim();
-        if (!/^[A-Za-z0-9_-]{1,16}$/.test(id)) { ui.aviso("ID do posto: até 16 letras, números, - ou _.", "aviso"); return; }
-        if (!v.sup || !v.v1 || !v.v2) { ui.aviso("Escolha o supermercado e as duas vagas.", "aviso"); return; }
-        if (v.v1 === v.v2) { ui.aviso("Cada carrinho tem a sua vaga: escolha duas estações diferentes.", "aviso"); return; }
-        const tag = t => { const x = Planta.normalizarRfid ? Planta.normalizarRfid(t || "") : String(t || "").trim().toUpperCase(); return x ? String(x).slice(0, 10) : ""; };
-        const nomePosto = v.nome.trim();
-        const criadas = [];
-        const carrinhos = [[1, v.v1, tag(v.t1)], [2, v.v2, tag(v.t2)]].map(([k, vaga, t]) => {
-            const comTag = t ? { carrinho: t } : {};
-            const levar = { id: gerarIdMissaoNovo(criadas), nome: `${id} · levar o Carrinho ${k} vazio`, grupo: `Troca · ${id}`, modelo: "troca",
-                etapas: [{ tipo: "IR_PARA", destino: vaga }, Object.assign({ tipo: "CARREGAR" }, comTag), { tipo: "IR_PARA", destino: v.sup }, { tipo: "DESCARREGAR" }] };
-            criadas.push(levar);
-            const trazer = { id: gerarIdMissaoNovo(criadas), nome: `${id} · trazer o Carrinho ${k} cheio`, grupo: `Troca · ${id}`, modelo: "troca",
-                etapas: [{ tipo: "IR_PARA", destino: v.sup }, Object.assign({ tipo: "CARREGAR" }, comTag), { tipo: "IR_PARA", destino: vaga }, { tipo: "DESCARREGAR" }] };
-            criadas.push(trazer);
-            return { id: "C" + k, nome: `Carrinho ${k}`, tag: t, vaga, missao: levar.id, devolver: trazer.id };
-        });
-        missoes.push(...criadas);
-        salvarMissoesNoNavegador();
-        // o posto (tipo troca) e os botões do supermercado
-        const modelos = mid => (typeof Postos !== "undefined" && Postos.modelosCompativeis ? Postos.modelosCompativeis(mid).map(m => m.id) : []);
-        const antigo = postos.find(p => p.id === id);
-        const posto = Object.assign({ usuarios: [], permiteUrgente: false }, antigo || {}, {
-            id, nome: nomePosto, ponto: v.v1, tipo: "troca", carrinhos,
-            botoes: carrinhos.map(c => ({ rotulo: `Trocar o ${c.nome}`, missao: c.missao, modelos: modelos(c.missao), carrinho: c.id }))
-        });
-        let problemas = [];
-        try { if (!(await Nuvem.salvarPosto(posto, antigo ? id : null))) problemas.push(`o posto ${id}`); }
-        catch (e) { problemas.push(`o posto ${id} (${Nuvem.traduzirErro(e)})`); }
-        if (v.botoesSup) {
-            const novos = carrinhos.map(c => ({ rotulo: `${c.nome} do ${id} pronto`, missao: c.devolver, modelos: modelos(c.devolver), carga: `${c.nome} do ${nomePosto || id}` }));
-            const atuais = typeof Despacho !== "undefined" ? Despacho.postos() : [];
-            let sup = atuais.find(p => p.ponto === v.sup && (p.tipo || "chamada") === "chamada" && (p.botoes || []).length + novos.length <= 6);
-            if (!sup) {
-                let k = 1, sid = "SUPER";
-                while (atuais.some(p => p.id === sid)) sid = "SUPER" + (++k);
-                sup = { id: sid, nome: `Supermercado${k > 1 ? " " + k : ""}`, ponto: v.sup, tipo: "chamada", botoes: [], usuarios: [], permiteUrgente: false, novo: true };
-            }
-            const ehNovo = sup.novo; delete sup.novo;
-            const s2 = Object.assign({}, sup, { botoes: (sup.botoes || []).concat(novos) });
-            try { if (!(await Nuvem.salvarPosto(s2, ehNovo ? null : sup.id))) problemas.push(`os botões do supermercado`); }
-            catch (e) { problemas.push(`os botões do supermercado (${Nuvem.traduzirErro(e)})`); }
-        }
-        renderizarLista();
-        missaoEmEdicao = null;
-        editar(criadas[0].id);
-        ui.aviso(problemas.length ? `Missões criadas (${criadas.map(m => m.id).join(", ")}), mas não deu para salvar ${problemas.join(" e ")}. Quem configura postos é o administrador.`
-            : `Troca do ${id} pronta: 4 missões, o posto ${id} com os dois carrinhos e os botões “pronto” no supermercado.`, problemas.length ? "aviso" : "sucesso");
-    }
-    // gerarIdMissao olha só "missoes": as criadas juntas ainda não estão lá
-    function gerarIdMissaoNovo(criadas) {
-        const ns = missoes.concat(criadas).map(m => Number(String(m.id).replace(/^M/, ""))).filter(Number.isFinite);
-        return `M${String((ns.length ? Math.max(...ns) : 0) + 1).padStart(3, "0")}`;
+    // A missão termina com o Atta carregado? (missão livre tem de acabar sem carga)
+    function terminaCarregada(m) {
+        const missao = typeof m === "string" ? (missoes.find(x => x.id === m) || null) : m;
+        if (!missao) return false;
+        let carregado = false;
+        (missao.etapas || []).forEach(e => { if (e.tipo === "CARREGAR") carregado = true; else if (e.tipo === "DESCARREGAR") carregado = false; });
+        return carregado;
     }
 
     /* ========================================================
@@ -1196,11 +1069,12 @@ const MissoesTela = (function () {
             const nova = ev.target.closest("[data-nova-etapa]");
             if (nova) { adicionar(nova.dataset.novaEtapa); return; }
             const mod = ev.target.closest("[data-mt-modelo]");
-            if (mod) { const t = mod.dataset.mtModelo; if (t === "branco") novaEmBranco(); else if (t === "troca") novaTroca(); else if (t === "transferencia") novaTransferencia(); else escolherModelo(); return; }
+            if (mod) { escolherModelo(); return; }
             const b = ev.target.closest("[data-mt]");
             if (!b) return;
             const acao = b.dataset.mt;
             if (acao === "ver") { verAttaFazer(); return; }
+            if (acao === "abrirPosto") { const id = missaoEmEdicao?.posto; if (id) { mudarTela("postos"); setTimeout(() => Postos.abrir(id), 30); } return; }
             const li = b.closest("[data-i]");
             const i = li ? Number(li.dataset.i) : null;
             if (acao === "abrir" && i != null) { if (ev.target.closest(".mt-etapa-acoes")) return; abrirEtapa(i); return; }
@@ -1243,7 +1117,7 @@ const MissoesTela = (function () {
 
     if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", ligar); else ligar();
 
-    return { abrirTela, renderizarLista, renderizarEditor, editar, escolherModelo, analisar, salvar, adicionar, pararSimulacao, TIPOS };
+    return { abrirTela, renderizarLista, renderizarEditor, editar, escolherModelo, analisar, salvar, adicionar, pararSimulacao, terminaCarregada, TIPOS };
 })();
 
 /* nomes antigos que outras telas chamam */

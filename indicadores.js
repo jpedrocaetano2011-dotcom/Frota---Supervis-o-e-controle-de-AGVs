@@ -219,7 +219,8 @@ const Indicadores = (function () {
             pedidos = (p.data || []).map(x => ({ id: x.id, missao: x.missao, posto: x.posto, agv: x.agv, estado: x.estado, urgente: x.urgente,
                 criadoEm: ms(x.criado_em), atribuidoEm: ms(x.atribuido_em), iniciadoEm: ms(x.iniciado_em), concluidoEm: ms(x.concluido_em),
                 origem: x.origem || "manual", acabaEm: ms(x.acaba_em), adiantado: Boolean(x.adiantado),
-                carga: x.carga || "", referencia: x.referencia || "", criadoPor: x.criado_por_nome || "", motivo: x.motivo || "", externoId: x.externo_id || "" }));
+                carga: x.carga || "", referencia: x.referencia || "", criadoPor: x.criado_por_nome || "", motivo: x.motivo || "", externoId: x.externo_id || "",
+                parada: Boolean(x.parada), paradaEm: ms(x.parada_em), paradaFim: ms(x.parada_fim) }));
         } else {
             const d = Registro.lerLocal();
             estados = d.estados; eventos = d.eventos.filter(x => ms(x.em) >= desde);
@@ -311,7 +312,7 @@ const Indicadores = (function () {
             frota: { util: util(total), disp: disp(total) },
             entregas: {
                 pedidos: d.pedidos.length, concluidos: conc.length, falharam: d.pedidos.filter(p => p.estado === "falhou").length,
-                cancelados: d.pedidos.filter(p => p.estado === "cancelado").length, abertos: d.pedidos.filter(p => ["pendente", "atribuido", "em_execucao"].includes(p.estado)).length,
+                cancelados: d.pedidos.filter(p => p.estado === "cancelado").length, abertos: d.pedidos.filter(p => ["preparando", "pendente", "atribuido", "em_execucao"].includes(p.estado)).length,
                 atendimentoMedio: media(atendimento), atendimentoP90: p90(atendimento), esperaMedia: media(espera),
                 porHora: Array.from({ length: 24 }, (_, h) => conc.filter(p => new Date(p.concluidoEm).getHours() === h).length),
                 // 0.21: quando os pedidos nascem (a demanda), por hora do dia, média por dia do período
@@ -546,9 +547,45 @@ const Indicadores = (function () {
         return Object.values(soma).sort((a, b) => b.s - a.s);
     }
 
+    // 0.40: urgentes e linha parada por posto (pedidos do despacho + reposição/transferência)
+    function urgencias(d) {
+        const porPosto = {};
+        const linha = id => porPosto[id] || (porPosto[id] = { posto: id, urgentes: 0, paradas: 0, minParado: 0, abertas: 0 });
+        const conta = (x, posto) => {
+            if (!posto) return;
+            const l = linha(posto);
+            if (x.urgente && !x.parada) l.urgentes++;
+            if (x.parada) {
+                l.paradas++;
+                const fim = x.paradaFim || (["concluido", "entregue", "cancelado", "falhou"].includes(x.estado) ? x.concluidoEm || x.entregueEm : Date.now());
+                if (x.paradaEm && fim) l.minParado += Math.max(0, (Math.min(fim, d.ate) - Math.max(x.paradaEm, d.desde)) / 60000);
+                if (!x.paradaFim && !["concluido", "entregue", "cancelado", "falhou"].includes(x.estado)) l.abertas++;
+            }
+        };
+        (d.pedidos || []).forEach(p => conta(p, p.posto));
+        if (typeof Almox !== "undefined") Almox.reposicoes().filter(x => x.criadoEm >= d.desde && x.criadoEm < d.ate).forEach(x => conta(x, x.posto));
+        const lista = Object.values(porPosto).filter(x => x.urgentes || x.paradas).sort((a, b) => (b.minParado - a.minParado) || (b.urgentes - a.urgentes));
+        return { lista, paradas: lista.reduce((s, x) => s + x.paradas, 0), minParado: lista.reduce((s, x) => s + x.minParado, 0), urgentes: lista.reduce((s, x) => s + x.urgentes, 0) };
+    }
+    function htmlUrgencias(r) {
+        const u = urgencias(r.d);
+        if (!u.lista.length) return "";
+        const postos = window.Nuvem ? Nuvem.postos() : [];
+        const nome = id => postos.find(p => p.id === id)?.nome || id;
+        const limite = id => { const lim = typeof Configuracao !== "undefined" ? Configuracao.valor("urgentesPorTurno", postos.find(p => p.id === id)) : 0; return lim ? `${lim} por turno` : "sem limite"; };
+        return `<div class="ind-tiles">
+                ${tile("Linha parada", ui.milhar(u.paradas), u.paradas ? `${ui.numero(u.minParado, 0)} min parados no total` : "nenhuma no período")}
+                ${tile("Minutos de linha parada", ui.numero(u.minParado, 0), u.paradas ? `média de ${ui.numero(u.minParado / u.paradas, 0)} min até o material chegar` : "")}
+                ${tile("Pedidos urgentes", ui.milhar(u.urgentes), "sem contar linha parada")}
+            </div>
+            <section class="card ind-card"><h3>Urgentes e linha parada por posto</h3>${tabela(["Posto", "Urgentes", "Linhas paradas", "Minutos parados", "Limite de urgentes"],
+                u.lista.map(x => [`<b>${esc(nome(x.posto))}</b> <span class="suave mono">${esc(x.posto)}</span>`, ui.milhar(x.urgentes), ui.milhar(x.paradas) + (x.abertas ? ` <span class="pilula vermelho">${x.abertas} agora</span>` : ""), ui.numero(x.minParado, 0), esc(limite(x.posto))]))}
+                <p class="suave">Linha parada conta do “Linha parada” no tablet até o material chegar ao posto. O limite de urgentes fica em Regras › Operação (cada posto pode ter o seu).</p></section>`;
+    }
+
     function htmlEntregas(r) {
         const e = r.entregas;
-        return `
+        return `${htmlUrgencias(r)}
             <div class="ind-tiles">
                 ${tile("Pedidos", ui.milhar(e.pedidos), `${e.abertos} ainda abertos · ${e.urgentes} urgentes`)}
                 ${tile("Concluídos", ui.milhar(e.concluidos), e.pedidos ? pct(e.concluidos / e.pedidos) + " dos pedidos" : "")}

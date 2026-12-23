@@ -75,7 +75,7 @@ const Atividade = (function () {
     // ficam só no histórico do Atta: o pedido já conta (FILA_ENVIADA) e a recusa é do Atta
     const SO_DO_ATTA = /^(FILA_ENVIADA|CONFIGURACAO_REJEITADA)$/;
     // eventos dos Atta que não valem a linha do tempo (dezenas por missão)
-    const IGNORAR = /^(CHECKPOINT|TRECHO_CONCLUIDO|ETAPA_INICIADA|ETAPA_CONCLUIDA|MANOBRA_INICIADA|GIRO_CHEGADA|TROCA_LATERAL|RFID_ESPERADO|TESTE_LEDS|CONFIRMACAO_RECEBIDA|FILA_ADICIONADA|MISSAO_CARREGADA|HEARTBEAT|TRAFEGO_AGUARDANDO|TRAFEGO_LIBERADO)$/;
+    const IGNORAR = /^(CHECKPOINT|TRECHO_CONCLUIDO|ENCOSTO_CONFIRMADO|ETAPA_INICIADA|ETAPA_CONCLUIDA|MANOBRA_INICIADA|GIRO_CHEGADA|TROCA_LATERAL|RFID_ESPERADO|TESTE_LEDS|CONFIRMACAO_RECEBIDA|FILA_ADICIONADA|MISSAO_CARREGADA|HEARTBEAT|TRAFEGO_AGUARDANDO|TRAFEGO_LIBERADO)$/;
     const FRASES = {
         MANUTENCAO_INICIADA: "pôs {agv} em manutenção", MANUTENCAO_ALTERADA: "mudou a manutenção de {agv}", MANUTENCAO_ENCERRADA: "tirou {agv} da manutenção",
         CONFIGURACAO_ENVIADA: "mandou configuração para {agv}", RESTAURACAO_SOLICITADA: "voltou {agv} ao padrão de fábrica",
@@ -99,7 +99,10 @@ const Atividade = (function () {
         "comando/confirmar_etapa": "COMANDO_CONFIRMAR", "comando/calibracao_qtr": "COMANDO_CALIBRACAO", "comando/calibracao_mecanica": "COMANDO_CALIBRACAO",
         "comando/broker": "COMANDO_BROKER"
     };
-    const FILTROS = [["todos", "Tudo"], ["pessoas", "Pessoas"], ["alarmes", "Alarmes"], ["pedidos", "Pedidos"], ["atta", "Eventos dos Atta"], ["eciton", "Eciton (automático)"]];
+    const FILTROS = [["todos", "Tudo"], ["falhas", "Falhas"], ["pessoas", "Pessoas"], ["alarmes", "Alarmes"], ["pedidos", "Pedidos"], ["atta", "Eventos dos Atta"], ["eciton", "Eciton (automático)"]];
+    // 0.40: o que conta como falha de um Atta (a "linha de falhas" de cada um)
+    const RE_FALHA = /^(MISSAO_ERRO|MISSAO_INTERROMPIDA|CARREGAMENTO_REJEITADO|ENCOSTO_NAO_CONFIRMADO|ENCOSTO_TENTANDO|TAG_NAO_LIDA|ESPERA_ESGOTADA|ESPERA_ALERTA|MODULO_FALHA|FALHA_.*|EMERGENCIA.*|.*_ERRO|.*_FALHOU|PEDIDO_FALHOU)$/;
+    const ehFalha = it => it.tipo === "alarme" || (it.tipo === "evento" && RE_FALHA.test(it.codigo || "")) || (it.tipo === "pedido" && it.codigo === "PEDIDO_FALHOU");
     const PERIODOS = [["turno", "Turno"], ["12", "12 h"], ["24", "24 h"], ["168", "7 dias"]];
 
     let itens = [];
@@ -445,6 +448,7 @@ const Atividade = (function () {
             if (it.em < de) return false;
             if (filtro === "pessoas" && !dePessoa(it)) return false;
             if (filtro === "alarmes" && it.tipo !== "alarme") return false;
+            if (filtro === "falhas" && !ehFalha(it)) return false;
             if (filtro === "pedidos" && it.tipo !== "pedido") return false;
             if (filtro === "atta" && it.tipo !== "evento") return false;
             if (filtro === "eciton" && !(it.tipo === "acao" && it.auto)) return false;
@@ -497,7 +501,7 @@ const Atividade = (function () {
         }
         ui.trocarHtml(caixa.querySelector("#ltPeriodos"), PERIODOS.map(([k, n]) => `<button type="button" data-lt-periodo="${k}" class="${periodo === k ? "ativo" : ""}" aria-pressed="${periodo === k}">${n}</button>`).join(""));
         const base = todosItens().filter(it => it.em >= inicioDoPeriodo());
-        const conta = { todos: base.length, pessoas: base.filter(dePessoa).length, alarmes: base.filter(x => x.tipo === "alarme").length, pedidos: base.filter(x => x.tipo === "pedido").length,
+        const conta = { todos: base.length, falhas: base.filter(ehFalha).length, pessoas: base.filter(dePessoa).length, alarmes: base.filter(x => x.tipo === "alarme").length, pedidos: base.filter(x => x.tipo === "pedido").length,
                         atta: base.filter(x => x.tipo === "evento").length, eciton: base.filter(x => x.tipo === "acao" && x.auto).length };
         ui.trocarHtml(caixa.querySelector("#ltFiltros"), FILTROS.map(([k, n]) => `<button type="button" class="filtro ${filtro === k ? "ativo" : ""}" data-lt-filtro="${k}" aria-pressed="${filtro === k}">${n}<span class="n"> ${conta[k]}</span></button>`).join(""));
         const sel = caixa.querySelector("#ltAgv");
@@ -563,6 +567,16 @@ const Atividade = (function () {
         desenhar();
         carregarPeriodo();
     }
+    // 0.40: as falhas de um Atta (o cartão da frota e a Manutenção abrem por aqui)
+    function falhasDo(agvId) {
+        filtro = "falhas"; agvFiltro = String(agvId || ""); if (periodo === "turno") periodo = "168"; limite = 200;
+        if (typeof mudarTela === "function") mudarTela("linhaTempo");
+        setTimeout(() => { abrir(); }, 30);
+    }
+    // contagem de falhas por Atta no período (Manutenção usa)
+    function contarFalhas(agvId, desde) {
+        return todosItens().filter(it => it.agv === agvId && it.em >= desde && ehFalha(it)).length;
+    }
 
     /* ---------------- partida ---------------- */
 
@@ -577,7 +591,7 @@ const Atividade = (function () {
     }
 
     return {
-        iniciar, abrir, desenhar, desenharFaixa, acaoSite, registrar, comando, eventoAgv, enviarPendentes, carregarPeriodo,
+        iniciar, abrir, desenhar, desenharFaixa, acaoSite, registrar, comando, eventoAgv, enviarPendentes, carregarPeriodo, falhasDo, contarFalhas, ehFalha,
         itens: () => itens.slice(), textoItem, dePessoa, ouvir: f => ouvintes.add(f), adicionar, agendarDesenho,
         _estado: () => ({ pendentes: pendentes.length, carregadoDesde, filtro, periodo })
     };

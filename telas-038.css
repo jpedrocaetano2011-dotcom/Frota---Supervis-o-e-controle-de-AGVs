@@ -579,6 +579,7 @@
 }
 @media (min-width: 901px) {
     body.menu-recolhido .sidebar { flex-basis: 68px; width: 68px; padding-left: 8px; padding-right: 8px; overflow-x: hidden; }
+    body.menu-recolhido .faixa-atividade { left: 68px; }
     body.menu-recolhido .sidebar .marca { padding: 4px 0 10px; align-items: center; }
     body.menu-recolhido .sidebar .marca-logo { width: 46px; }
     body.menu-recolhido .sidebar .marca-eciton, body.menu-recolhido .sidebar .marca-sub, body.menu-recolhido .sidebar .marca-cliente { display: none !important; }

@@ -386,9 +386,10 @@ const informacoesTelas = {
     agvVirtual: ["AGV virtual", "O firmware real rodando no navegador, num mundo montado a partir da planta publicada"],
     rotina: ["Turnos e berços", "O calendário da fábrica e a rotina de cada AGV"],
     despacho: ["Despacho", "Pedidos de missão: o sistema escolhe o AGV, ou vai o AGV que você fixar"],
-    postos: ["Postos", "Botões de cada posto, quem usa e se aceita pedido urgente"],
+    postos: ["Postos", "Os fluxos de material de cada posto, os botões extras e o jeito do tablet"],
+    regras: ["Regras da operação", "Prioridades, urgentes e os números de cada modo de entrega, com quem mudou"],
     posto: ["Posto", ""],
-    almoxarifado: ["Almoxarifado", "Abastecimento por bandejas: monte o carrinho de rota na ordem de entrega e acompanhe as saídas"],
+    almoxarifado: ["Almoxarifado", "A fila de preparo de todos os modos: monte, marque pronto ou a falta de material, e acompanhe as saídas"],
     usuarios: ["Usuários", "Quem acessa o sistema e o que cada um pode fazer"],
     modelos: ["Modelos", "Catálogo do Atta: ficha técnica, foto e documentação de cada modelo"],
     manutencao: ["Manutenção", "AGVs fora da operação, uso da frota, cópias da configuração e documentação"],
@@ -437,7 +438,7 @@ function mudarTela(nomeTela) {
     // 0.39: o almoxarifado só tem a tela dele e os indicadores (aba Abastecimento)
     if (document.body.classList.contains("papel-almoxarifado") && !["almoxarifado", "indicadores"].includes(nomeTela)) nomeTela = "almoxarifado";
     // papel Manutenção: sem planta, missões, despacho, postos, rotina e usuários
-    if (document.body.classList.contains("papel-manutencao") && ["despacho", "programacao", "missoes", "controlePlanta", "postos", "rotina", "usuarios", "posto", "estudo"].includes(nomeTela)) nomeTela = "frota";
+    if (document.body.classList.contains("papel-manutencao") && ["despacho", "programacao", "missoes", "controlePlanta", "postos", "regras", "rotina", "usuarios", "posto", "estudo"].includes(nomeTela)) nomeTela = "frota";
     // 0.22: os estudos de frota são só da E4M (o fornecedor; sem nuvem, a bancada)
     if (["estudo", "estudos", "licencas"].includes(nomeTela) && typeof Nuvem !== "undefined" && Nuvem.emNuvem && (Nuvem.emNuvem() || document.body.classList.contains("modo-demo")) && Nuvem.papel() !== "fornecedor") nomeTela = "frota";
     if (nomeTela !== "posto") document.body.classList.remove("tela-posto");
@@ -467,6 +468,7 @@ function mudarTela(nomeTela) {
     if (nomeTela === "despacho" && typeof Despacho !== "undefined") Despacho.abrir();
     if (nomeTela === "despacho" && typeof TrafegoOperacao !== "undefined") TrafegoOperacao.renderizar();
     if (nomeTela === "postos" && typeof Postos !== "undefined") Postos.abrir();
+    if (nomeTela === "regras" && typeof Configuracao !== "undefined") Configuracao.abrir();
     if (nomeTela === "posto" && typeof TelaPosto !== "undefined") TelaPosto.abrir();
     if (nomeTela === "almoxarifado" && typeof Almox !== "undefined") Almox.abrir();
     if (nomeTela !== "almoxarifado") document.body.classList.remove("almox-tv");
@@ -809,7 +811,10 @@ function renderizarControleFilaAGV() {
     const agv = agvAtual();
     if (!agv) return;
 
-    const missoesDisponiveis = Array.isArray(missoes) ? missoes : [];
+    // 0.40: as livres e, depois, as geradas pelos fluxos dos postos (para mandar direto a este Atta)
+    let geradas = [];
+    try { if (typeof Fluxos !== "undefined") geradas = Fluxos.missoes(contextoFluxos()); } catch (e) { geradas = []; }
+    const missoesDisponiveis = (Array.isArray(missoes) ? missoes : []).concat(geradas);
     // 0.16.1: as que este AGV não pode fazer ficam apagadas, com o motivo
     const motivos = missoesDisponiveis.map(m => porQueMissaoNaoServe(agv, m));
     const assinatura = agv.id + "|" + missoesDisponiveis.map((m, i) => `${m.id}:${m.nome}:${motivos[i] || ""}`).join("|");

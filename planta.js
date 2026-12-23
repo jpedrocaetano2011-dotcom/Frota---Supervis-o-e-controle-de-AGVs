@@ -20,7 +20,8 @@
      // (pontos de parada do tipo ESTACAO), cada acesso com a sua tag e a
      // sua orientacao de chegada. "IR PARA" uma estacao escolhe o acesso
      // pelo caminho mais curto.
-     estacoes: [ { id, nome, maquina, modelos?, carga?, lado?, altura? } ]
+     estacoes: [ { id, nome, maquina, modelos?, carga?, lado?, altura?, funcao? } ]
+     //   funcao (0.40) = posto (padrão) | supermercado | expedicao | vaga (ver fluxos.js)
      //   modelos = só esses modelos atendem (0.14)
      //   carga (0.16) = o que a estação troca: KIT (Atta G) | CARRINHO (Atta E) |
      //   ESTEIRA (Atta R) | COMBOIO (parada do Atta T); vazio = qualquer módulo
@@ -1159,6 +1160,7 @@
             if (!CARGAS[e.carga]) delete e.carga;
             if (!["ESQ", "DIR", "FRENTE"].includes(e.lado)) delete e.lado;
             if (Number(e.altura) > 0) e.altura = Math.round(Number(e.altura)); else delete e.altura;
+            if (!["supermercado", "expedicao", "vaga"].includes(e.funcao)) delete e.funcao;   // 0.40: sem função = posto de linha
         });
         p.nos.forEach(no => {
             no.x = Number(no.x) || 0;
@@ -2173,12 +2175,18 @@
         // 0.38: encostar = depois de chegar (e girar), anda "mm" devagar só pela distância, com barreira curta;
         // antes de sair dali, afasta o mesmo tanto (de ré, se encostou de frente).
         let encostado = null;   // { ponto, orientacao, mm, re, indice }
+        // 0.40: o modelo com sensor indutivo no para-choque confere o encosto (o firmware 0.40 para
+        // ao ver o alvo; sem ver, avança um pouco mais uma vez e, se não vir, a etapa CONFERIR_ENCOSTO
+        // espera o operador). velEncosto: m/s da Configuração (Frota › Modelos).
+        const confirmarEncosto = () => Math.max(0, Math.min(2, Number(perfilAgora()?.encostoConfirmar) || 0));
         const trechoEncosto = (no, o, mm, re, indice, afastando) => {
             const tag = noPorId(planta, no)?.rfid || "";
             const lateral = afastando ? !re : re;     // anda para trás sem girar = LATERAL de ré
+            const vel = Number(opcoes.velEncosto) > 0 ? Math.min(0.2, Number(opcoes.velEncosto)) : null;
             const t = { origem: no, destino: no, tipo: lateral ? "LATERAL" : "LINHA", angulo: lateral ? normalizarAngulo(o + 180) : o,
-                comprimento: arred(mm / 1000, 3), velocidade: lateral ? ENCOSTO.velocidadeRe : ENCOSTO.velocidade, barreira: ENCOSTO.barreira, encosto: 1,
+                comprimento: arred(mm / 1000, 3), velocidade: vel || (lateral ? ENCOSTO.velocidadeRe : ENCOSTO.velocidade), barreira: ENCOSTO.barreira, encosto: 1,
                 rfidOrigem: afastando ? "" : tag, rfidDestino: "", frente: o };
+            if (!afastando && confirmarEncosto()) t.confirmar = confirmarEncosto();
             if (lateral) t.orientacao = o;
             return { indice, tipo: "MOVIMENTO", origem: no, destino: no, orientacaoInicial: o, orientacaoFinal: o, orientacaoChegada: -1, trechos: [t], encosto: afastando ? "afastar" : "encostar" };
         };
@@ -2203,6 +2211,7 @@
                     const mm = Math.max(ENCOSTO.minimo, Math.min(ENCOSTO.maximo, Math.round(Number(etapa.encostoMm) || ENCOSTO.padrao)));
                     const re = etapa.chegada === "encostar_re";
                     etapas.push(trechoEncosto(ponto, orientacao, mm, re, i, false));
+                    if (confirmarEncosto()) etapas.push({ indice: i, tipo: "CONFERIR_ENCOSTO" });
                     // 0.39: encostar de novo no mesmo posto (cada encosto solta uma bandeja do carrinho de rota).
                     // esperaEncostoS: fica encostado esse tempo, para a bandeja passar inteira e as vazias entrarem
                     // (a bandeja nunca pode ficar pendurada entre os dois carrinhos).
@@ -2212,6 +2221,7 @@
                     for (let k = 1; k < vezes; k++) {
                         etapas.push(trechoEncosto(ponto, orientacao, mm, re, i, true));
                         etapas.push(trechoEncosto(ponto, orientacao, mm, re, i, false));
+                        if (confirmarEncosto()) etapas.push({ indice: i, tipo: "CONFERIR_ENCOSTO" });
                         if (espera) etapas.push({ indice: i, tipo: "AGUARDAR", tempo: espera });
                     }
                     encostado = { ponto, orientacao, mm, re, indice: i };

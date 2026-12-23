@@ -96,7 +96,13 @@ const EstudoTela = (function () {
 
     /* ---------------- dados da planta ---------------- */
     const planta = () => (typeof plantaPublicada === "function" ? plantaPublicada() : null);
-    const listaMissoes = () => (typeof missoes !== "undefined" && Array.isArray(missoes) ? missoes : []);
+    // 0.40: as missões geradas pelos fluxos dos postos entram junto com as livres
+    const listaMissoes = () => {
+        const livres = typeof missoes !== "undefined" && Array.isArray(missoes) ? missoes : [];
+        let geradas = [];
+        try { if (typeof Fluxos !== "undefined" && typeof contextoFluxos === "function") geradas = Fluxos.missoes(contextoFluxos()); } catch (e) { geradas = []; }
+        return geradas.length ? livres.concat(geradas.filter(g => !livres.some(m => m.id === g.id))) : livres;
+    };
     const listaPostos = () => (typeof Despacho !== "undefined" && Despacho.postos ? Despacho.postos() : []);
     const listaProgramacoes = () => (typeof Programacao !== "undefined" && Programacao.lista ? Programacao.lista() : []);
     const pontos = () => (planta()?.nos || []).filter(n => ["ESTACAO", "ESPERA", "BERCO"].includes(n.tipo));

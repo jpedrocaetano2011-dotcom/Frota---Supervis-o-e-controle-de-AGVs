@@ -413,10 +413,10 @@ const Usuarios = (() => {
 
     // Pede um PIN novo (duas vezes). Devolve o PIN ou null.
     async function pedirPin(quem) {
-        const pin = await ui.perguntar({ titulo: `PIN de ${quem}`, texto: "4 a 8 números. Usado para autorizar pedido urgente no tablet do posto.", tipo: "password", inputmode: "numeric" });
+        const pin = await ui.perguntar({ titulo: `PIN de ${quem}`, texto: "4 a 8 números. Usado para autorizar pedido urgente no tablet do posto.", tipo: "pin" });
         if (pin == null) return null;
         if (!/^[0-9]{4,8}$/.test(pin)) { ui.aviso("O PIN tem de 4 a 8 números.", "aviso"); return null; }
-        const de_novo = await ui.perguntar({ titulo: "Repita o PIN", tipo: "password", inputmode: "numeric" });
+        const de_novo = await ui.perguntar({ titulo: "Repita o PIN", tipo: "pin" });
         if (de_novo == null) return null;
         if (de_novo !== pin) { ui.aviso("Os dois PINs não batem.", "aviso"); return null; }
         return pin;

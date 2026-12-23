@@ -23,6 +23,7 @@ const ModoTv = (function () {
                 <div class="tv-relogio mono" id="tvRelogio">--:--</div>
                 <button type="button" class="btn btn-mini tv-sair" data-tv="sair">Sair do modo TV (Esc)</button>
             </header>
+            <div id="tvFaixaUrgentes" hidden></div>
             <div class="tv-corpo">
                 <section class="tv-mapa"><div id="tvMapa"></div></section>
                 <aside class="tv-lado">

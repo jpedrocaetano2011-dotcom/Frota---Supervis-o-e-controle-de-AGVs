@@ -1662,7 +1662,8 @@ function passoDaEtapa(agv, indice) {
 function opcoesRotaAgv(agv, comCargaAtual = true) {
     const perfil = typeof Modelos !== "undefined" && Modelos.perfil ? Modelos.perfil(agv) : null;
     if (!perfil) return {};
-    return { perfil, carregado: comCargaAtual && typeof garraCarregada === "function" ? Boolean(garraCarregada(agv)) : false };
+    return { perfil, carregado: comCargaAtual && typeof garraCarregada === "function" ? Boolean(garraCarregada(agv)) : false,
+        velEncosto: typeof Configuracao !== "undefined" ? Configuracao.valor("velEncostoMs") : null };   // 0.40
 }
 
 function descreverEtapaMissao(etapa) {

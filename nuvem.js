@@ -686,52 +686,90 @@
     }
 
     /* ---------- postos (0.13) ---------- */
-    // 0.39: part numbers e circuito (banco antigo: lê sem eles)
+    // 0.40: o posto tem a estação, os fluxos e o jeito do tablet; "botoes" guarda só os extras
+    // (missão livre). Os botões dos fluxos são gerados na hora (Fluxos.botoes).
     function lerPostos(id) {
-        const base = "id, nome, ponto, botoes, permite_urgente, usuarios, pin_pessoal, tipo, carrinhos";
-        return cliente.from("postos").select(base + ", part_numbers, circuito").eq("empresa_id", id).order("id")
+        const base = "id, nome, ponto, botoes, permite_urgente, usuarios, pin_pessoal";
+        return cliente.from("postos").select(base + ", estacao, fluxos, tablet, ativo, excecoes").eq("empresa_id", id).order("id")
             .then(r => r.error ? cliente.from("postos").select(base).eq("empresa_id", id).order("id") : r);
     }
     function postoDoBanco(x) {
-        return { id: x.id, nome: x.nome, ponto: x.ponto || "", botoes: Array.isArray(x.botoes) ? x.botoes : [],
-                 permiteUrgente: Boolean(x.permite_urgente), usuarios: Array.isArray(x.usuarios) ? x.usuarios : [], pinPessoal: Boolean(x.pin_pessoal),
-                 tipo: x.tipo || "chamada", carrinhos: Array.isArray(x.carrinhos) ? x.carrinhos : [],
-                 partNumbers: Array.isArray(x.part_numbers) ? x.part_numbers : [], circuito: x.circuito || "" };
+        return { id: x.id, nome: x.nome, ponto: x.ponto || "", estacao: x.estacao || x.ponto || "", ativo: x.ativo !== false,
+                 botoes: Array.isArray(x.botoes) ? x.botoes : [], fluxos: Array.isArray(x.fluxos) ? x.fluxos : [],
+                 tablet: x.tablet && typeof x.tablet === "object" ? x.tablet : {},
+                 excecoes: x.excecoes && typeof x.excecoes === "object" ? x.excecoes : {},
+                 permiteUrgente: Boolean(x.permite_urgente), usuarios: Array.isArray(x.usuarios) ? x.usuarios : [], pinPessoal: Boolean(x.pin_pessoal) };
     }
-    function postos() {
+    // Os postos como as telas usam: normalizados, com os botões gerados pelos fluxos
+    // + os extras. A lista crua (o que se grava) fica em postosCrus().
+    let cacheVivos = { chave: null, planta: null, lista: [] };
+    function postosCrus() {
         if (modo === "nuvem" && dados) return dados.postos;
         try { return JSON.parse(ler("postosFrota") || "[]"); } catch (e) { return []; }
+    }
+    function postos() {
+        const cru = modo === "nuvem" && dados ? dados.postos : (ler("postosFrota") || "[]");
+        // a planta publicada entra na conta: os botões dos fluxos dependem das estações dela
+        const planta = typeof plantaPublicada === "function" ? (() => { try { return plantaPublicada(); } catch (e) { return null; } })() : null;
+        if (cacheVivos.chave === cru && cacheVivos.planta === planta) return cacheVivos.lista;
+        let lista = typeof cru === "string" ? (() => { try { return JSON.parse(cru); } catch (e) { return []; } })() : cru;
+        if (!Array.isArray(lista)) lista = [];
+        if (typeof Fluxos !== "undefined") {
+            const norm = lista.map(p => Fluxos.normalizarPosto(p));
+            lista = norm.map(p => Fluxos.vivo(p, { postos: norm, planta }));
+        }
+        cacheVivos = { chave: cru, planta, lista };
+        return lista;
     }
     function gravarPostosLocal(lista) {
         if (modo === "nuvem" && dados) dados.postos = lista;
         gravar("postosFrota", JSON.stringify(lista));
+        cacheVivos = { chave: null, planta: null, lista: [] };
+    }
+    // O que vai para o banco: só os extras em "botoes" (os gerados nascem dos fluxos)
+    function postoParaGravar(posto) {
+        const p = typeof Fluxos !== "undefined" ? Fluxos.normalizarPosto(posto) : posto;
+        const extras = (p.extras || (p.botoes || []).filter(b => b && !b.gerado)).map(b => {
+            const c = Object.assign({}, b); delete c.gerado; delete c.fluxo; delete c.interno; delete c.variante; return c;
+        });
+        return { id: p.id, nome: p.nome, ponto: p.estacao || p.ponto || "", estacao: p.estacao || p.ponto || "", ativo: p.ativo !== false,
+                 botoes: extras, fluxos: p.fluxos || [], tablet: p.tablet || {}, excecoes: p.excecoes || {}, permiteUrgente: Boolean(p.permiteUrgente),
+                 usuarios: p.usuarios || [], pinPessoal: Boolean(p.pinPessoal) };
     }
     async function salvarPosto(posto, idAntigo) {
-        const lista = postos().filter(p => p.id !== posto.id && p.id !== idAntigo).concat([posto]).sort((a, b) => a.id.localeCompare(b.id));
+        const g = postoParaGravar(posto);
+        const lista = postosCrus().filter(p => p.id !== g.id && p.id !== idAntigo).concat([g]).sort((a, b) => a.id.localeCompare(b.id));
         if (modo === "nuvem") {
             if (!exigir("administrar", "configurar postos")) return false;
-            if (idAntigo && idAntigo !== posto.id) {
+            if (idAntigo && idAntigo !== g.id) {
                 const { error } = await cliente.from("postos").delete().eq("empresa_id", empresa.id).eq("id", idAntigo);
                 if (error) throw error;
             }
             const linha = {
-                empresa_id: empresa.id, id: posto.id, nome: posto.nome, ponto: posto.ponto || "",
-                botoes: posto.botoes || [], permite_urgente: Boolean(posto.permiteUrgente), usuarios: posto.usuarios || [],
-                pin_pessoal: Boolean(posto.pinPessoal),
-                tipo: ["chamada", "transferencia", "troca", "reposicao"].includes(posto.tipo) ? posto.tipo : "chamada",   // 0.38 (0.39: reposicao)
-                carrinhos: (posto.carrinhos || []).slice(0, 4),
-                part_numbers: (posto.partNumbers || []).slice(0, 120).map(i => ({ pn: String(i.pn || "").slice(0, 30), nome: String(i.nome || "").slice(0, 60), cor: String(i.cor || "") })),   // 0.39
-                circuito: posto.circuito || ""
+                empresa_id: empresa.id, id: g.id, nome: g.nome, ponto: g.ponto, estacao: g.estacao, ativo: g.ativo,
+                botoes: g.botoes, fluxos: g.fluxos, tablet: g.tablet, excecoes: g.excecoes, permite_urgente: g.permiteUrgente, usuarios: g.usuarios,
+                pin_pessoal: g.pinPessoal
             };
-            let { error } = await cliente.from("postos").upsert(linha);
-            // banco antes da 0.39 (sem part_numbers): grava o resto
-            if (error && /part_numbers|circuito/.test(error.message || "") && posto.tipo !== "reposicao") {
-                delete linha.part_numbers; delete linha.circuito;
-                ({ error } = await cliente.from("postos").upsert(linha));
-            }
-            if (error) throw error;
+            const { error } = await cliente.from("postos").upsert(linha);
+            if (error) throw /fluxos|estacao|tablet|ativo|excecoes/.test(error.message || "") ? new Error("O banco ainda não tem os campos da 0.40: rode o 01_esquema.sql no Supabase.") : error;
         }
         gravarPostosLocal(lista);
+        return true;
+    }
+    // 0.40: vários postos de uma vez (os que nascem ao publicar a planta)
+    async function salvarPostos(novos) {
+        if (!novos.length) return true;
+        const gs = novos.map(postoParaGravar);
+        if (modo === "nuvem") {
+            if (!exigir("administrar", "configurar postos")) return false;
+            const { error } = await cliente.from("postos").upsert(gs.map(g => ({
+                empresa_id: empresa.id, id: g.id, nome: g.nome, ponto: g.ponto, estacao: g.estacao, ativo: g.ativo,
+                botoes: g.botoes, fluxos: g.fluxos, tablet: g.tablet, excecoes: g.excecoes, permite_urgente: g.permiteUrgente, usuarios: g.usuarios, pin_pessoal: g.pinPessoal })));
+            if (error) throw /fluxos|estacao|tablet|ativo|excecoes/.test(error.message || "") ? new Error("O banco ainda não tem os campos da 0.40: rode o 01_esquema.sql no Supabase.") : error;
+        }
+        const ids = new Set(gs.map(g => g.id));
+        gravarPostosLocal(postosCrus().filter(p => !ids.has(p.id)).concat(gs).sort((a, b) => a.id.localeCompare(b.id)));
+        if (typeof window !== "undefined" && typeof window.aoMudarPostos === "function") { try { window.aoMudarPostos(); } catch (e) { /* ignora */ } }
         return true;
     }
     async function removerPosto(id) {
@@ -740,7 +778,7 @@
             const { error } = await cliente.from("postos").delete().eq("empresa_id", empresa.id).eq("id", id);
             if (error) throw error;
         }
-        gravarPostosLocal(postos().filter(p => p.id !== id));
+        gravarPostosLocal(postosCrus().filter(p => p.id !== id));
         return true;
     }
     async function recarregarPostos() {
@@ -1157,7 +1195,7 @@
         PAPEIS,
         ajustarFrota, plantaDaNuvem, conexaoMqtt, sincronizarMissoesFrota, enxugarPlanta, hidratarPlanta,
         salvarMissoes, salvarPlanta, salvarAgv, salvarRotina, removerAgv, terminarGravacoes, sincronizarPlanta,
-        postos, salvarPosto, removerPosto, recarregarPostos,
+        postos, postosCrus, salvarPosto, salvarPostos, removerPosto, recarregarPostos,
         cliente: () => cliente,
         usuario: () => usuario,
         perfil: () => perfil,

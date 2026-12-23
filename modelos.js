@@ -68,6 +68,9 @@ const Modelos = (function () {
         ["guiamento", "precisao_parada_mm", "Precisão de parada", "± mm"],
         ["guiamento", "sensores", "Sensores", ""],
         ["guiamento", "cobertura", "Cobertura dos sensores", ""],
+        // 0.40: encosto confirmado (precisa do firmware 0.40)
+        ["guiamento", "encosto_indutivo", "Sensor indutivo no para-choque (confirma o encosto)", "sim/não"],
+        ["guiamento", "encosto_pico", "Confirma também pelo pico de corrente / encoder", "sim/não"],
         ["energia", "energia", "Bateria", ""],
         ["energia", "autonomia_h", "Autonomia", "h"],
         ["energia", "recarga", "Recarga", ""],
@@ -270,8 +273,11 @@ const Modelos = (function () {
         const reboque = m.modulo === "T";
         const comprimento = num(f.comprimento_mm, null);
         const frente = comprimento ? comprimento / 2000 : 0.2;
+        // 0.40: 0 = não confere o encosto; 1 = pelo sensor indutivo; 2 = indutivo e pico de corrente/encoder
+        const indutivo = simNao(f.encosto_indutivo, false);
         const base = { modulo: m.modulo, guia: m.guiamento, frente, nome: m.nome, gira: true, lateral: true, raioMinimo: 0, comboio: 0,
-            velocidade: velocidades(m, agvOuModelo && agvOuModelo !== m ? agvOuModelo : null) };
+            velocidade: velocidades(m, agvOuModelo && agvOuModelo !== m ? agvOuModelo : null),
+            encostoConfirmar: indutivo ? (simNao(f.encosto_pico, false) ? 2 : 1) : 0 };
         const comCarga = Object.assign({}, base, {
             gira: simNao(f.gira_carregado, !reboque),
             lateral: simNao(f.lateral_carregado, !reboque),

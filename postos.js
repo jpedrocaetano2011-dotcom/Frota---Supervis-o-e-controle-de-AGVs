@@ -1,42 +1,34 @@
 /* ============================================================
    POSTOS — cadastro (Operação › Postos) e a tela do posto (tablet)
    ============================================================
-   Posto = um lugar que pede missões. 0.38: três tipos:
-     chamada        botões que chamam missões (pedir kit, levar vazio)
-     transferencia  o carrinho do posto recebe as caixas do carrinho de rota
-     troca          dois carrinhos (Carrinho 1 e 2), cada um com a sua vaga e a
-                    sua tag; o Atta leva o vazio e traz o cheio à mesma vaga
-     reposicao      (0.39) estante com muitos part numbers: o tablet marca o que
-                    acabou e quantas bandejas; o almoxarifado monta o carrinho
-                    de rota e o Atta solta a bandeja no encosto
-   Cadastro: lista à esquerda, o posto escolhido no painel à direita.
-   "Quem atende" sai sozinho da missão (os modelos que servem); o resto fica
-   escondido em "mudar". O supermercado também é um posto (botões "pronto").
-   A tela do posto é uma página só: mostra os postos do usuário logado
-   (1 posto: tela inteira; 2: lado a lado; 3 ou mais: abas), com um desenho
-   por tipo. O que pede atenção (confirmar, aviso) sobe em tela cheia com som.
+   0.40: o posto nasce de uma estação de função "posto" (ao publicar a
+   planta) e tem FLUXOS: caminhos de material que chegam ou saem dele
+   (fluxos.js). Cada fluxo diz o modo (troca, transferência, reposição,
+   entre postos, retirada), de onde ou para onde e os detalhes do modo. Os
+   botões do tablet e as missões saem dos fluxos; os botões extras chamam
+   uma missão livre (escrita em Missões).
+   Cadastro: lista à esquerda, o posto escolhido no painel à direita, com os
+   fluxos (Receber / Enviar), os botões extras, o jeito do tablet (com a
+   prévia) e as opções.
+   A tela do posto (tablet) mostra um cartão por fluxo: o que está
+   acontecendo cresce e sobe; o que pede atenção sobe em tela cheia com som.
 */
 
-const TIPOS_POSTO = {
-    chamada: { nome: "Chamada", texto: "Botões que chamam missões: pedir kit, levar o vazio." },
-    transferencia: { nome: "Transferência", texto: "O carrinho de rota encosta e passa as caixas para o carrinho do posto." },
-    troca: { nome: "Troca", texto: "Dois carrinhos: o Atta leva o vazio e traz o cheio à mesma vaga." },
-    reposicao: { nome: "Reposição", texto: "Estante de muitos itens: o tablet marca o que acabou; a bandeja chega no carrinho de rota." }
-};
-
-// desenhos pequenos de cada tipo (cadastro) e ícones dos módulos (botões do tablet)
+// desenhos pequenos de cada modo (cadastro, lista) e ícones dos módulos (botões do tablet)
 const DESENHO_TIPO = {
     chamada: `<svg viewBox="0 0 64 40" aria-hidden="true"><rect x="8" y="6" width="22" height="28" rx="4" class="d-tablet"/><rect x="12" y="11" width="14" height="7" rx="2" class="d-botao"/><rect x="12" y="21" width="14" height="7" rx="2" class="d-botao"/><path d="M36 20h18M48 14l6 6-6 6" class="d-seta"/></svg>`,
     transferencia: `<svg viewBox="0 0 64 40" aria-hidden="true"><path d="M2 34h60" class="d-chao"/><rect x="4" y="22" width="12" height="7" rx="2" class="d-atta"/><rect x="17" y="14" width="16" height="15" rx="2" class="d-carro"/><rect x="38" y="14" width="18" height="15" rx="2" class="d-posto"/><path d="M33 10h6" class="d-seta"/></svg>`,
     troca: `<svg viewBox="0 0 64 40" aria-hidden="true"><path d="M2 34h60" class="d-chao"/><rect x="5" y="12" width="20" height="17" rx="2" class="d-carro"/><text x="15" y="24" class="d-n">1</text><rect x="32" y="12" width="20" height="17" rx="2" class="d-carro vazio"/><text x="42" y="24" class="d-n">2</text><path d="M54 8c4 4 4 10 0 14" class="d-seta"/></svg>`,
-    reposicao: `<svg viewBox="0 0 64 40" aria-hidden="true"><path d="M2 34h60" class="d-chao"/><rect x="4" y="22" width="12" height="7" rx="2" class="d-atta"/><rect x="17" y="10" width="17" height="19" rx="2" class="d-carro"/><path d="M19 16h13M19 22h13" class="d-seta"/><rect x="40" y="18" width="16" height="11" rx="2" class="d-posto"/><path d="M42 23h12" class="d-seta"/></svg>`
+    reposicao: `<svg viewBox="0 0 64 40" aria-hidden="true"><path d="M2 34h60" class="d-chao"/><rect x="4" y="22" width="12" height="7" rx="2" class="d-atta"/><rect x="17" y="10" width="17" height="19" rx="2" class="d-carro"/><path d="M19 16h13M19 22h13" class="d-seta"/><rect x="40" y="18" width="16" height="11" rx="2" class="d-posto"/><path d="M42 23h12" class="d-seta"/></svg>`,
+    entre_postos: `<svg viewBox="0 0 64 40" aria-hidden="true"><path d="M2 34h60" class="d-chao"/><rect x="4" y="14" width="16" height="15" rx="2" class="d-posto"/><rect x="44" y="14" width="16" height="15" rx="2" class="d-posto"/><path d="M23 21h16M34 16l5 5-5 5" class="d-seta"/></svg>`,
+    retirada: `<svg viewBox="0 0 64 40" aria-hidden="true"><path d="M2 34h60" class="d-chao"/><rect x="4" y="14" width="16" height="15" rx="2" class="d-posto"/><path d="M42 16h16l-3 13H45z" class="d-carro"/><path d="M23 21h14M32 16l5 5-5 5" class="d-seta"/></svg>`
 };
 // 0.39: cores dos cartões da estante (o operador acha o item pela cor)
 const CORES_CARTAO = [["amarelo", "Amarelo", "#F5C431"], ["rosa", "Rosa", "#F08CC8"], ["azul", "Azul", "#6FA8F0"], ["laranja", "Laranja", "#F39A4C"],
     ["vermelho", "Vermelho", "#F06A6A"], ["branco", "Branco", "#E9EDF2"], ["verde", "Verde", "#7ED39A"], ["roxo", "Roxo", "#B79CF0"], ["cinza", "Cinza", "#AEB8C4"]];
 const corCartao = c => (CORES_CARTAO.find(x => x[0] === c) || CORES_CARTAO[5])[2];
 const ICONE_MODULO = {
-    E: `<svg viewBox="0 0 48 48" aria-hidden="true"><rect x="8" y="10" width="32" height="20" rx="3" class="i-carga"/><path d="M12 30v6M36 30v6" class="i-traco"/><circle cx="12" cy="39" r="3" class="i-roda"/><circle cx="36" cy="39" r="3" class="i-roda"/><path d="M14 17h20M14 23h20" class="i-traco fino"/></svg>`,
+    E: `<svg viewBox="0 0 48 48" aria-hidden="true"><rect x="8" y="10" width="32" height="20" rx="3" class="i-carga"/><path d="M12 30v6M36 30v6" class="i-traco"/><circle cx="12" cy="39" r="3" class="i-roda"/><circle cx="36" cy="39" r="3" class="i-roda"/></svg>`,
     G: `<svg viewBox="0 0 48 48" aria-hidden="true"><rect x="13" y="18" width="22" height="16" rx="2" class="i-carga"/><path d="M8 12v20M40 12v20M8 12h8M40 12h-8" class="i-traco"/></svg>`,
     R: `<svg viewBox="0 0 48 48" aria-hidden="true"><rect x="12" y="10" width="24" height="16" rx="2" class="i-carga"/><path d="M6 32h36" class="i-traco"/><circle cx="12" cy="36" r="3" class="i-roda"/><circle cx="24" cy="36" r="3" class="i-roda"/><circle cx="36" cy="36" r="3" class="i-roda"/></svg>`,
     T: `<svg viewBox="0 0 48 48" aria-hidden="true"><rect x="4" y="22" width="14" height="10" rx="2" class="i-atta"/><path d="M18 27h6" class="i-traco"/><rect x="24" y="14" width="20" height="18" rx="2" class="i-carga"/><circle cx="29" cy="36" r="3" class="i-roda"/><circle cx="39" cy="36" r="3" class="i-roda"/></svg>`,
@@ -48,20 +40,14 @@ const Postos = (function () {
     const esc = t => escaparHtml(t);
     let usuariosPosto = [];      // nuvem: [{ id, nome, email }] com papel posto
     let selecionado = null;      // id do posto aberto no painel ("" = novo)
-    let rascunho = null;         // cópia em edição
-    let filtroTipo = "todos";
-    let abertoAtende = new Set();   // botões com "quem atende" aberto
+    let rascunho = null;         // cópia em edição (o posto cru: fluxos, extras, tablet...)
+    let filtro = "todos";
+    let abertos = new Set();     // fluxos abertos para editar (id do fluxo)
+    let abertoAtende = new Set();   // "f:<id do fluxo>" ou "b:<índice do extra>"
 
     const podeEditar = () => !window.Nuvem || Nuvem.pode("administrar");
-    const tipoDe = p => (p && TIPOS_POSTO[p.tipo] ? p.tipo : "chamada");
-
-    function pontosDaPlanta() {
-        const planta = plantaPublicada();
-        const estacoes = (planta.estacoes || []).map(e => ({ id: e.id, texto: `${e.nome || "estação"} (${e.id})` }));
-        const nos = planta.nos.filter(n => n.tipo === "ESTACAO" && !planta.estacoes.some(e => e.id === n.id))
-            .map(n => ({ id: n.id, texto: `${n.nome ? n.nome + " " : ""}(${n.id})` }));
-        return estacoes.concat(nos);
-    }
+    const ctx = (postos) => ({ planta: plantaPublicada(), postos: postos || Despacho.postos() });
+    const nomeModelo = id => (typeof Modelos !== "undefined" ? Modelos.nome(id) : id);
 
     async function carregarUsuarios() {
         if (!window.Nuvem || !Nuvem.emNuvem() || !Nuvem.pode("administrar")) { usuariosPosto = []; return; }
@@ -71,7 +57,7 @@ const Postos = (function () {
 
     // Módulos que a missão pede, pelas estações dela (0.16): kit = G, carrinho = E...
     function modulosDaMissao(idMissao) {
-        const m = (missoes || []).find(x => x.id === idMissao);
+        const m = typeof obterMissaoPorId === "function" ? obterMissaoPorId(idMissao) : (missoes || []).find(x => x.id === idMissao);
         const planta = typeof plantaPublicada === "function" ? plantaPublicada() : null;
         if (!m || !planta) return [];
         const mods = new Set();
@@ -90,7 +76,26 @@ const Postos = (function () {
         const mods = modulosDaMissao(idMissao);
         return lista.filter(m => !mods.length || (mods.length === 1 && mods[0] === m.modulo));
     }
-    const nomeModelo = id => (typeof Modelos !== "undefined" ? Modelos.nome(id) : id);
+    // Modelos que servem para o fluxo: os módulos do modo, ou o que a estação do posto recebe
+    function modelosDoFluxo(p, f) {
+        const lista = typeof Modelos !== "undefined" ? Modelos.disponiveis() : [];
+        const modo = Fluxos.MODOS[f.modo];
+        const est = Fluxos.estacao(plantaPublicada(), p.estacao);
+        const carga = est?.carga && Planta.CARGAS[est.carga] ? Planta.CARGAS[est.carga].modulo : null;
+        const mods = modo?.modulos || (carga ? [carga] : null);
+        return lista.filter(m => !mods || mods.includes(m.modulo));
+    }
+    const modulosDaFrota = () => [...new Set((typeof Modelos !== "undefined" ? Modelos.disponiveis() : []).map(m => m.modulo))];
+
+    // estações de uma função, para os selects: [id, "Nome (ID)"]
+    function opcoesEstacoes(funcao, atual) {
+        const planta = plantaPublicada();
+        const l = Fluxos.estacoesDe(planta, funcao).map(e => [e.id, e.nome ? `${e.nome} (${e.id})` : e.id]);
+        if (atual && !l.some(([id]) => id === atual)) l.push([atual, `${atual} (não é ${Fluxos.FUNCOES[funcao].curto.toLowerCase()} na planta)`]);
+        return l;
+    }
+    const options = (lista, atual, vazio) => (vazio != null ? `<option value="">${esc(vazio)}</option>` : "") +
+        lista.map(([v, t]) => `<option value="${esc(v)}" ${String(v) === String(atual ?? "") ? "selected" : ""}>${esc(t)}</option>`).join("");
 
     /* ========================================================
        LISTA
@@ -99,22 +104,46 @@ const Postos = (function () {
     function pedidosAbertos(id) {
         return Despacho.lista().filter(p => p.posto === id && Despacho.ESTADOS_ATIVOS.includes(p.estado)).length;
     }
+    // situação do posto na lista: desativado, sem fluxos, falta configurar, ok
+    function situacao(p) {
+        if (p.ativo === false) return { k: "desativado", texto: "desativado", cor: "cinza" };
+        if (!(p.fluxos || []).length && !(p.extras || []).length) return { k: "sem", texto: "sem fluxos", cor: "ambar" };
+        const c = ctx();
+        if (!Fluxos.estacao(c.planta, p.estacao)) return { k: "falta", texto: "estação fora da planta", cor: "vermelho" };
+        if ((p.fluxos || []).some(f => Fluxos.problemasDoFluxo(p, f, c).length)) return { k: "falta", texto: "falta configurar", cor: "vermelho" };
+        return { k: "ok", texto: "", cor: "" };
+    }
+
+    // O que falta configurar na operação (planta, postos, almoxarifado)
+    function htmlPendencias() {
+        const c = ctx();
+        const l = Fluxos.pendencias(Object.assign({}, c, { postos: Nuvem.postosCrus().map(p => Fluxos.normalizarPosto(p)), vagas: typeof Almox !== "undefined" ? Almox.vagas() : [] }));
+        if (!l.length) return "";
+        const erros = l.filter(x => x.nivel === "erro").length;
+        return `<details class="pc-pendencias ${erros ? "erro" : ""}"><summary>${l.length} pendência${l.length > 1 ? "s" : ""}${erros ? ` · ${erros} impede${erros > 1 ? "m" : ""} pedidos` : ""}</summary>
+            <ul>${l.slice(0, 30).map(x => `<li class="${x.nivel}">${x.posto ? `<button type="button" class="btn-link" data-pc-posto="${esc(x.posto)}">${esc(x.texto)}</button>` : x.tela === "almoxarifado" ? `<button type="button" class="btn-link" data-pc="irAlmox">${esc(x.texto)}</button>` : esc(x.texto)}</li>`).join("")}</ul></details>`;
+    }
 
     function htmlLista(lista) {
         const busca = (document.getElementById("pcBusca")?.value || "").trim().toLowerCase();
-        const cont = { todos: lista.length, chamada: 0, transferencia: 0, troca: 0, reposicao: 0 };
-        lista.forEach(p => cont[tipoDe(p)]++);
-        const vis = lista.filter(p => (filtroTipo === "todos" || tipoDe(p) === filtroTipo) && (!busca || `${p.id} ${p.nome} ${p.ponto}`.toLowerCase().includes(busca)));
-        const chips = [["todos", "Todos"], ["chamada", "Chamada"], ["transferencia", "Transferência"], ["troca", "Troca"], ["reposicao", "Reposição"]].filter(([k]) => k === "todos" || cont[k])
-            .map(([k, t]) => `<button type="button" class="mt-filtro ${filtroTipo === k ? "ativo" : ""}" data-pc-filtro="${k}" aria-pressed="${filtroTipo === k}">${t} <b>${cont[k]}</b></button>`).join("");
+        const sits = new Map(lista.map(p => [p.id, situacao(p)]));
+        const cont = { todos: lista.length, sem: 0, falta: 0, desativado: 0 };
+        lista.forEach(p => { const k = sits.get(p.id).k; if (cont[k] != null) cont[k]++; });
+        if (filtro !== "todos" && !cont[filtro]) filtro = "todos";
+        const vis = lista.filter(p => (filtro === "todos" || sits.get(p.id).k === filtro) && (!busca || `${p.id} ${p.nome} ${p.estacao}`.toLowerCase().includes(busca)));
+        const chips = [["todos", "Todos"], ["sem", "Sem fluxos"], ["falta", "Falta configurar"], ["desativado", "Desativados"]].filter(([k]) => k === "todos" || cont[k])
+            .map(([k, t]) => `<button type="button" class="mt-filtro ${filtro === k ? "ativo" : ""}" data-pc-filtro="${k}" aria-pressed="${filtro === k}">${t} <b>${cont[k]}</b></button>`).join("");
         const itens = vis.map(p => {
-            const t = tipoDe(p), n = pedidosAbertos(p.id);
+            const n = pedidosAbertos(p.id), s = sits.get(p.id);
             const sel = p.id === selecionado;
-            const sub = t === "troca" ? `${(p.carrinhos || []).length} carrinhos` : t === "reposicao" ? `${(p.partNumbers || []).length} part numbers` : `${(p.botoes || []).length} botõ${(p.botoes || []).length === 1 ? "ão" : "es"}`;
+            const modos = [...new Set((p.fluxos || []).map(f => f.modo))];
+            const desenho = DESENHO_TIPO[modos[0]] || DESENHO_TIPO.chamada;
+            const nf = (p.fluxos || []).length;
+            const sub = nf ? `${nf} fluxo${nf === 1 ? "" : "s"}` : (p.extras || []).length ? `${p.extras.length} botão extra${p.extras.length === 1 ? "" : "s"}` : "sem fluxos";
             const tablet = (p.usuarios || []).length;
-            return `<button type="button" class="pc-item ${sel ? "selecionado" : ""}" data-pc-posto="${esc(p.id)}" aria-current="${sel}">
-                <span class="pc-item-desenho">${DESENHO_TIPO[t]}</span>
-                <span class="pc-item-txt"><b>${esc(p.nome || p.id)}</b><small><span class="mono">${esc(p.id)}</span> · ${TIPOS_POSTO[t].nome} · ${sub}${p.ponto ? "" : " · <em>sem ponto</em>"}</small></span>
+            return `<button type="button" class="pc-item ${sel ? "selecionado" : ""} ${p.ativo === false ? "desativado" : ""}" data-pc-posto="${esc(p.id)}" aria-current="${sel}">
+                <span class="pc-item-desenho">${desenho}</span>
+                <span class="pc-item-txt"><b>${esc(p.nome || p.id)}</b><small><span class="mono">${esc(p.id)}</span> · ${sub}${s.texto ? ` · <em class="pc-sit ${s.cor}">${s.texto}</em>` : ""}</small></span>
                 <span class="pc-item-dir">${n ? `<span class="mt-tag ambar" title="Pedidos em aberto">${n}</span>` : ""}${window.Nuvem?.emNuvem() ? `<span class="pc-tablet ${tablet ? "ok" : ""}" title="${tablet ? "Com tablet" : "Sem tablet ligado"}">${ui.icone("visao")}</span>` : ""}</span>
             </button>`;
         }).join("");
@@ -127,7 +156,8 @@ const Postos = (function () {
                 </div></div>
             <label class="busca"><svg class="icone icone-p" viewBox="0 0 24 24" aria-hidden="true"><path d="M11 4a7 7 0 1 0 0 14a7 7 0 1 0 0-14zM20 20l-4-4"/></svg><input id="pcBusca" placeholder="Buscar posto" aria-label="Buscar posto" value="${esc(busca)}"></label>
             <div class="mt-filtros">${chips}</div>
-            <div class="pc-itens">${itens || `<p class="suave pc-vazio">${lista.length ? "Nada encontrado." : "Nenhum posto ainda. Um posto é quem pede missões pelo tablet: “Prensa 1”, com os botões “Pedir kit” e “Levar vazio”."}</p>`}</div>
+            ${htmlPendencias()}
+            <div class="pc-itens">${itens || `<p class="suave pc-vazio">${lista.length ? "Nada encontrado." : "Nenhum posto ainda. Cada estação de função “Posto de linha” vira um posto quando você publica a planta (Planta › estação › Função)."}</p>`}</div>
         </aside>`;
     }
 
@@ -139,18 +169,19 @@ const Postos = (function () {
         `<option value="${esc(m.id)}" ${m.id === sel ? "selected" : ""}>${esc(m.id)} · ${esc(m.nome || "")}</option>`).join("") +
         (sel && !(missoes || []).some(m => m.id === sel) ? `<option value="${esc(sel)}" selected>${esc(sel)} (não existe)</option>` : "");
 
-    // "Quem atende": automático pelos modelos que servem; "mudar" abre o resto
-    function htmlQuemAtende(b, i, pode) {
-        if (typeof Modelos === "undefined" || !Modelos.disponiveis().length || !b.missao) return "";
-        const servem = modelosCompativeis(b.missao).map(m => m.id);
-        const marcados = (b.modelos || []).length ? b.modelos : servem;
-        const auto = !(b.modelos || []).length || (marcados.length === servem.length && marcados.every(x => servem.includes(x)));
-        const preferidos = new Set(b.preferidos || []);
+    // "Quem atende": automático pelos modelos que servem; "mudar" abre o resto.
+    // alvo: o fluxo ou o botão extra (têm os mesmos campos); chave: "f:F3" ou "b:0"
+    function htmlQuemAtende(alvo, servemLista, chave, pode) {
+        if (typeof Modelos === "undefined" || !Modelos.disponiveis().length) return "";
+        const servem = servemLista.map(m => m.id);
+        const marcados = (alvo.modelos || []).length ? alvo.modelos.filter(x => servem.includes(x)) : servem;
+        const auto = !(alvo.modelos || []).length || (marcados.length === servem.length && marcados.every(x => servem.includes(x)));
+        const preferidos = new Set(alvo.preferidos || []);
         const resumo = `${marcados.map(nomeModelo).join(", ") || "nenhum modelo serve"}${auto ? " · automático" : ""}${preferidos.size ? ` · prefere ${[...preferidos].join(", ")}` : ""}`;
-        const aberto = abertoAtende.has(i);
+        const aberto = abertoAtende.has(chave);
         const frota = typeof agvs !== "undefined" ? Object.values(agvs).filter(a => marcados.includes(a.modelo)) : [];
-        const espera = Number(b.esperaPreferidoS ?? 120);
-        return `<div class="pc-atende" data-atende="${i}">
+        const espera = Number(alvo.esperaPreferidoS ?? 120);
+        return `<div class="pc-atende" data-atende="${esc(chave)}">
             <button type="button" class="pc-atende-resumo" data-pc="atende" aria-expanded="${aberto}"><span>Quem atende</span><b>${esc(resumo)}</b><em>${aberto ? "fechar" : "mudar"}</em></button>
             ${aberto ? `<div class="pc-atende-corpo">
                 <div class="pc-checks">${Modelos.disponiveis().map(m => {
@@ -158,123 +189,262 @@ const Postos = (function () {
                     return `<label class="rotina-check ${ok ? "" : "nao-serve"}"><input type="checkbox" data-campo="modelo" data-modelo="${esc(m.id)}" ${marcados.includes(m.id) ? "checked" : ""} ${ok ? "" : "disabled"} ${pode}><span>${esc(m.nome)}</span></label>`;
                 }).join("")}</div>
                 ${frota.length ? `<div class="pc-checks"><span class="pc-mini-rot">Preferidos</span>${frota.map(a => `<label class="rotina-check"><input type="checkbox" data-campo="preferido" data-agv="${esc(a.id)}" ${preferidos.has(a.id) ? "checked" : ""} ${pode}><span>${esc(a.id)}</span></label>`).join("")}</div>
-                <div class="pc-checks ${preferidos.size ? "" : "apagado"}"><label class="rotina-check"><input type="checkbox" data-campo="soEstes" ${b.soEstes ? "checked" : ""} ${pode}><span>Só estes (espera se estiverem ocupados)</span></label>
+                <div class="pc-checks ${preferidos.size ? "" : "apagado"}"><label class="rotina-check"><input type="checkbox" data-campo="soEstes" ${alvo.soEstes ? "checked" : ""} ${pode}><span>Só estes (espera se estiverem ocupados)</span></label>
                     <label class="pc-mini-rot">sem eles, outro depois de <select data-campo="esperaPreferidoS" ${pode}>${[[60, "1 min"], [120, "2 min"], [300, "5 min"], [600, "10 min"]].map(([v, t]) => `<option value="${v}" ${v === espera ? "selected" : ""}>${t}</option>`).join("")}</select></label></div>` : ""}
             </div>` : ""}
         </div>`;
     }
+    // lê "quem atende" de um bloco aberto para o alvo
+    function lerQuemAtende(bloco, alvo) {
+        const atende = bloco.querySelector(":scope > .pc-atende .pc-atende-corpo, :scope .pc-atende-corpo");
+        if (!atende) return;
+        const modelos = [...atende.querySelectorAll('[data-campo="modelo"]')].filter(c => c.checked && !c.disabled).map(c => c.dataset.modelo);
+        const preferidos = [...atende.querySelectorAll('[data-campo="preferido"]')].filter(c => c.checked).map(c => c.dataset.agv);
+        if (modelos.length) alvo.modelos = modelos; else delete alvo.modelos;
+        if (preferidos.length) {
+            alvo.preferidos = preferidos;
+            alvo.soEstes = Boolean(atende.querySelector('[data-campo="soEstes"]')?.checked);
+            alvo.esperaPreferidoS = Number(atende.querySelector('[data-campo="esperaPreferidoS"]')?.value) || 120;
+        } else { delete alvo.preferidos; delete alvo.soEstes; }
+    }
 
-    function htmlBotoes(p, pode) {
-        const botoes = (p.botoes || []).map((b, i) => {
+    /* ---------------- os fluxos ---------------- */
+
+    // A missão do fluxo em palavras ("vai à vaga S3, pega o carrinho...") e o tempo estimado
+    function previaDoFluxo(p, f) {
+        const c = ctx(previaPostos(p));
+        const planta = c.planta;
+        const nome = id => Fluxos.nomeEstacao(planta, id);
+        const modo = Fluxos.MODOS[f.modo];
+        if (modo?.viagem) {
+            const enc = f.modo === "reposicao" ? "encosta uma vez por bandeja deste posto" : f.espera === "tempo" ? `encosta e espera ${f.segundos} s` : "encosta e espera o operador confirmar a transferência";
+            return `<p class="pc-previa-txt">O almoxarifado monta a viagem num carrinho de rota${f.de ? ` no ${esc(nome(f.de))}` : ""}. O Atta pega o carrinho na vaga, vai aos postos na ordem, ${enc}, e devolve o carrinho na vaga.</p>`;
+        }
+        const b = Fluxos.botoesDoFluxo(p, f, c).filter(x => !x.interno)[0];
+        const m = b ? Fluxos.missao(b.missao, c) : null;
+        if (!m) return `<p class="pc-previa-txt suave">A prévia aparece quando o fluxo estiver completo.</p>`;
+        const passos = m.etapas.map(e => e.tipo === "IR_PARA" ? `vai a ${nome(e.destino)}` : e.tipo === "CARREGAR" ? (e.carrinho ? `pega o carrinho (confere a tag ${e.carrinho})` : "pega a carga") : e.tipo === "DESCARREGAR" ? "deixa a carga" : e.tipo.toLowerCase());
+        let tempo = "";
+        try {
+            const est = Despachante.prever(planta, m, null, null);
+            if (est && est.ok && est.tempo > 0) tempo = ` · cerca de ${Despacho.textoTempo(Math.round(est.tempo))}`;
+        } catch (e) { /* sem prévia de tempo */ }
+        const extra = f.modo === "troca" ? `<p class="pc-previa-txt suave">Depois o almoxarifado monta o carrinho e marca “pronto”; o Atta traz o carrinho cheio de volta à mesma vaga.</p>` : "";
+        return `<ol class="pc-previa-passos">${passos.map(t => `<li>${esc(t)}</li>`).join("")}</ol><p class="pc-previa-tempo">${esc(m.id)}${tempo}</p>${extra}`;
+    }
+    // os postos com o rascunho no lugar do salvo (a prévia e as descrições usam o que está na tela)
+    function previaPostos(p) {
+        const crus = (window.Nuvem ? Nuvem.postosCrus() : []).filter(x => x.id !== p.id && x.id !== selecionado).concat([p]);
+        const norm = crus.map(x => Fluxos.normalizarPosto(x));
+        return norm.map(x => Fluxos.vivo(x, { postos: norm }));
+    }
+
+    function resumoProgramacao(p, f) {
+        if (typeof Programacao === "undefined") return "";
+        const modo = Fluxos.MODOS[f.modo];
+        if (modo?.viagem) {
+            const ci = typeof Almox !== "undefined" ? Almox.circuitos().find(c => c.id === f.circuito) : null;
+            return ci ? `pelo circuito ${esc(ci.nome)} (a cada ${ci.cadaMin} min)${(ci.programados || []).includes(p.id) ? ", 1 bandeja em toda saída" : ""}` : "não (pedido pelo tablet)";
+        }
+        const missao = f.modo === "troca" ? Programacao.TROCA : Fluxos.botoesDoFluxo(p, f, ctx()).filter(x => !x.interno)[0]?.missao;
+        const prog = missao ? Programacao.programa(p.id, missao) : null;
+        if (!prog || !prog.ativo) return "não";
+        return esc(Programacao.comoPede(prog) || "sim");
+    }
+
+    function htmlPnsCadastro(f, pode) {
+        const pns = f.partNumbers || [];
+        const opCor = sel => CORES_CARTAO.map(([k, r]) => `<option value="${k}" ${k === sel ? "selected" : ""}>${r}</option>`).join("");
+        const linhas = pns.map((i, n) => `<div class="pc-pn" data-pn="${n}">
+                <span class="pc-pn-cor" style="background:${corCartao(i.cor)}" aria-hidden="true"></span>
+                <input type="text" data-campo="pn" name="pn-${n}" autocomplete="off" data-lpignore="true" value="${esc(i.pn)}" maxlength="30" class="mono" placeholder="Part number" aria-label="Part number ${n + 1}" ${pode}>
+                <input type="text" data-campo="pnNome" name="pn-nome-${n}" autocomplete="off" data-lpignore="true" value="${esc(i.nome || "")}" maxlength="60" placeholder="Descrição (opcional)" aria-label="Descrição do part number ${n + 1}" ${pode}>
+                <select data-campo="pnCor" aria-label="Cor do cartão do part number ${n + 1}" ${pode}>${opCor(i.cor || "branco")}</select>
+                ${pode ? "" : `<button type="button" class="btn btn-mini" data-pc="tirarPn" aria-label="Tirar o part number ${esc(i.pn || n + 1)}">×</button>`}
+            </div>`).join("");
+        return `<div class="pc-secao-pn"><span class="pc-rot">Part numbers da estante <small class="suave">${pns.length}/${Fluxos.LIMITE_PNS} · a cor é a do cartão da caixa</small></span>
+                ${pns.length ? `<form class="pc-pns" autocomplete="off" onsubmit="return false">${linhas}</form>` : `<p class="suave">Nenhum part number ainda. O tablet mostra estes itens para o operador marcar o que acabou.</p>`}
+                ${pode ? "" : `<div class="pc-pn-acoes"><button type="button" class="btn btn-mini" data-pc="maisPn">+ Part number</button><button type="button" class="btn btn-mini" data-pc="colarPns">Colar uma lista</button></div>`}</div>`;
+    }
+
+    function htmlFluxoCorpo(p, f, pode) {
+        const modo = Fluxos.MODOS[f.modo];
+        const campos = [];
+        const placeholder = { troca: "Ex.: Chapa", transferencia: "Ex.: Componentes", reposicao: "Ex.: Fixadores", entre_postos: "Ex.: Peça estampada", retirada: "Ex.: Sucata" }[f.modo];
+        campos.push(`<label class="mt-campo"><span>Material</span><input type="text" data-campo="fNome" value="${esc(f.nome || "")}" maxlength="40" placeholder="${esc(placeholder)}" ${pode}></label>`);
+        if (modo.de) campos.push(`<label class="mt-campo"><span>De qual supermercado</span><select data-campo="fDe" ${pode}>${options(opcoesEstacoes("supermercado", f.de), f.de, "— escolha —")}</select></label>`);
+        if (f.modo === "entre_postos") {
+            const outros = Despacho.postos().filter(x => x.id !== p.id && x.id !== selecionado && x.ativo !== false).map(x => [x.id, `${x.nome || x.id} (${x.id})`]);
+            campos.push(`<label class="mt-campo"><span>Para qual posto</span><select data-campo="fParaPosto" ${pode}>${options(outros, f.paraPosto, "— escolha —")}</select></label>`);
+        }
+        if (f.modo === "retirada") campos.push(`<label class="mt-campo"><span>Para qual expedição</span><select data-campo="fPara" ${pode}>${options(opcoesEstacoes("expedicao", f.para), f.para, "— escolha —")}</select></label>`);
+        campos.push(`<label class="mt-campo"><span>Prioridade</span><select data-campo="fPrioridade" ${pode}>${options([[0, "Baixa"], [1, "Normal"], [2, "Alta"]], f.prioridade ?? 1)}</select></label>`);
+        let blocos = "";
+        if (f.modo === "troca") {
+            const vagas = opcoesEstacoes("vaga");
+            blocos += `<div class="pc-carrinhos">${(f.carrinhos || []).map((c, i) => `<div class="pc-carrinho" data-carrinho="${i}">
+                <div class="pc-carrinho-desenho">${desenhoCarrinho(i + 1, "cheio", true)}</div>
+                <div class="pc-carrinho-campos">
+                    <label class="mt-campo"><span>Nome</span><input type="text" data-campo="cNome" value="${esc(c.nome || `Carrinho ${i + 1}`)}" maxlength="30" ${pode}></label>
+                    <label class="mt-campo"><span>Tag do carrinho</span><input type="text" data-campo="cTag" value="${esc(c.tag || "")}" maxlength="10" placeholder="qualquer" spellcheck="false" autocomplete="off" class="mono" ${pode}></label>
+                    <label class="mt-campo largo"><span>Vaga (onde ele fica no posto)</span><select data-campo="cVaga" ${pode}>${options(opcoesEstacoes("vaga", c.vaga), c.vaga, "— escolha —")}</select></label>
+                    ${!pode && (f.carrinhos || []).length > 1 ? `<button type="button" class="btn btn-mini" data-pc="tirarCarrinho">Tirar o ${esc(c.nome)}</button>` : ""}
+                </div>
+            </div>`).join("")}</div>
+            ${!pode && (f.carrinhos || []).length < Fluxos.LIMITE_CARRINHOS ? `<button type="button" class="btn btn-mini" data-pc="maisCarrinho">+ Carrinho</button>` : ""}
+            ${vagas.length ? "" : `<p class="mt-nota">A planta ainda não tem nenhuma estação de função “Vaga”. Marque as vagas dos carrinhos no editor da planta.</p>`}`;
+        }
+        if (f.modo === "transferencia") {
+            campos.push(`<label class="mt-campo"><span>Como o Atta sabe que acabou</span><select data-campo="fEspera" ${pode}>${options([["confirmacao", "O operador confirma no tablet"], ["tempo", "Tempo fixo"]], f.espera)}</select></label>`);
+            if (f.espera === "tempo") campos.push(`<label class="mt-campo"><span>Segundos encostado</span><input type="number" data-campo="fSegundos" value="${esc(f.segundos ?? 60)}" min="10" max="900" step="5" ${pode}></label>`);
+        }
+        if (modo.viagem) {
+            const circuitos = typeof Almox !== "undefined" ? Almox.circuitos().map(c => [c.id, c.nome]) : [];
+            campos.push(`<label class="mt-campo"><span>Circuito (opcional)</span><select data-campo="fCircuito" ${pode}>${options(circuitos, f.circuito, "— pedido avulso —")}</select></label>`);
+            if (f.modo === "reposicao") campos.push(`<label class="mt-campo"><span>Tempo encostado por bandeja (s)</span><input type="number" data-campo="fEncostoS" value="${esc(f.encostoS ?? "")}" min="0" max="60" step="1" placeholder="${typeof Configuracao !== "undefined" ? `${Configuracao.valor("esperaEncostoS")} (das Regras)` : "padrão"}" ${pode}></label>`);
+            blocos += htmlPnsCadastro(f, pode);
+        }
+        return `<div class="pc-fluxo-corpo">
+            <div class="pc-fluxo-campos">${campos.join("")}</div>
+            ${blocos}
+            ${htmlQuemAtende(f, modelosDoFluxo(p, f), "f:" + f.id, pode)}
+            <div class="pc-previa"><span class="pc-rot">O que o Atta faz</span>${previaDoFluxo(p, f)}</div>
+            ${pode ? "" : `<div class="pc-fluxo-acoes"><button type="button" class="btn btn-mini btn-perigo-suave" data-pc="tirarFluxo">Tirar este fluxo</button></div>`}
+        </div>`;
+    }
+
+    function htmlFluxo(p, f, i, pode) {
+        const c = ctx(previaPostos(p));
+        const aberto = abertos.has(f.id);
+        const probs = Fluxos.problemasDoFluxo(p, f, c);
+        const modo = Fluxos.MODOS[f.modo];
+        return `<div class="pc-fluxo ${aberto ? "aberto" : ""} ${probs.length ? "com-problema" : ""}" data-fluxo="${i}" data-fluxo-id="${esc(f.id)}">
+            <div class="pc-fluxo-topo">
+                <span class="pc-fluxo-desenho">${DESENHO_TIPO[f.modo] || ""}</span>
+                <span class="pc-fluxo-sentido ${modo.sentido}">${Fluxos.SENTIDOS[modo.sentido]}</span>
+                <span class="pc-fluxo-nome"><b>${esc(Fluxos.nomeFluxo(f))}</b><small>${esc(Fluxos.descrever(p, f, c))}</small></span>
+                <button type="button" class="btn btn-mini" data-pc="abrirFluxo" aria-expanded="${aberto}">${aberto ? "Fechar" : "Editar"}</button>
+            </div>
+            ${probs.length ? `<ul class="pc-fluxo-prob">${probs.map(t => `<li>${esc(t.charAt(0).toUpperCase() + t.slice(1))}.</li>`).join("")}</ul>` : ""}
+            <div class="pc-fluxo-auto"><span>Pedir sozinho: <b>${resumoProgramacao(p, f)}</b></span>${selecionado !== "" && !modo.viagem && typeof Programacao !== "undefined" && Programacao.podeProgramar() ? `<button type="button" class="btn-link" data-pc="programar">Programar</button>` : ""}</div>
+            ${aberto ? htmlFluxoCorpo(p, f, pode) : ""}
+        </div>`;
+    }
+
+    /* ---------------- botões extras (missão livre) ---------------- */
+
+    function htmlExtras(p, pode) {
+        const botoes = (p.extras || []).map((b, i) => {
             const mods = modulosDaMissao(b.missao);
             return `<div class="pc-botao" data-botao="${i}">
                 <div class="pc-botao-topo"><span class="pc-botao-icone">${ICONE_MODULO[mods.length === 1 ? mods[0] : ""] || ICONE_MODULO[""]}</span>
-                    <input type="text" data-campo="rotulo" value="${esc(b.rotulo || "")}" placeholder="Rótulo (ex.: Pedir kit)" aria-label="Rótulo do botão ${i + 1}" maxlength="40" ${pode}>
-                    ${pode ? "" : ""}<button type="button" class="pc-tirar" data-pc="tirarBotao" aria-label="Tirar o botão ${i + 1}" title="Tirar" ${pode}>${ui.icone("x")}</button></div>
-                <label class="mt-campo"><span>Missão</span><select data-campo="missao" aria-label="Missão do botão ${i + 1}" ${pode}>${opcoesMissao(b.missao)}</select></label>
-                <label class="mt-campo"><span>O que leva (opcional)</span><input type="text" data-campo="carga" value="${esc(b.carga || "")}" maxlength="120" placeholder="Kit chicote 45" ${pode}></label>
-                ${htmlQuemAtende(b, i, pode)}
+                    <input type="text" data-campo="rotulo" value="${esc(b.rotulo || "")}" placeholder="Rótulo (ex.: Buscar o carrinho da manutenção)" aria-label="Rótulo do botão extra ${i + 1}" maxlength="40" ${pode}>
+                    <button type="button" class="pc-tirar" data-pc="tirarBotao" aria-label="Tirar o botão extra ${i + 1}" title="Tirar" ${pode}>${ui.icone("x")}</button></div>
+                <label class="mt-campo"><span>Missão livre</span><select data-campo="missao" aria-label="Missão do botão extra ${i + 1}" ${pode}>${opcoesMissao(b.missao)}</select></label>
+                <label class="mt-campo"><span>O que leva (opcional)</span><input type="text" data-campo="carga" value="${esc(b.carga || "")}" maxlength="120" placeholder="Ex.: Carrinho da manutenção" ${pode}></label>
+                ${b.missao ? htmlQuemAtende(b, modelosCompativeis(b.missao), "b:" + i, pode) : ""}
             </div>`;
         }).join("");
         return `<div class="pc-botoes">${botoes}
-            ${(p.botoes || []).length < 6 && !pode ? `<button type="button" class="pc-botao-novo" data-pc="maisBotao">${ui.icone("mais")}<span>Botão</span></button>` : ""}</div>`;
+            ${(p.extras || []).length < 6 && !pode ? `<button type="button" class="pc-botao-novo" data-pc="maisBotao">${ui.icone("mais")}<span>Botão extra</span></button>` : ""}</div>`;
     }
 
-    function htmlCarrinhos(p, pode) {
-        const pontos = pontosDaPlanta();
-        const cs = (p.carrinhos && p.carrinhos.length ? p.carrinhos : [{ id: "C1", nome: "Carrinho 1" }, { id: "C2", nome: "Carrinho 2" }]);
-        return `<div class="pc-carrinhos">${cs.map((c, i) => `<div class="pc-carrinho" data-carrinho="${i}">
-            <div class="pc-carrinho-desenho">${desenhoCarrinho(i + 1, "cheio", true)}</div>
-            <div class="pc-carrinho-campos">
-                <label class="mt-campo"><span>Nome</span><input type="text" data-campo="cNome" value="${esc(c.nome || `Carrinho ${i + 1}`)}" maxlength="30" ${pode}></label>
-                <label class="mt-campo"><span>Tag do carrinho</span><input type="text" data-campo="cTag" value="${esc(c.tag || "")}" maxlength="10" placeholder="qualquer" spellcheck="false" class="mono" ${pode}></label>
-                <label class="mt-campo largo"><span>Vaga (onde ele fica no posto)</span><select data-campo="cVaga" ${pode}><option value="">—</option>${pontos.map(o => `<option value="${esc(o.id)}" ${o.id === c.vaga ? "selected" : ""}>${esc(o.texto)}</option>`).join("")}</select></label>
-                <label class="mt-campo"><span>Levar vazio (missão)</span><select data-campo="cMissao" ${pode}>${opcoesMissao(c.missao)}</select></label>
-                <label class="mt-campo"><span>Trazer cheio (missão)</span><select data-campo="cDevolver" ${pode}>${opcoesMissao(c.devolver)}</select></label>
-            </div>
-        </div>`).join("")}</div>
-        <p class="mt-nota">O tablet mostra os dois carrinhos e um botão “Trocar” em cada. “Trazer cheio” sai pelo botão “pronto” do supermercado (Missões › + Nova › Troca cria tudo junto).</p>`;
-    }
+    /* ---------------- o tablet: ordem, nomes, esconder, sempre grande ---------------- */
 
-    // missões de transferência que passam neste posto
-    function rotasQuePassam(p) {
-        if (!p.ponto) return [];
-        const planta = plantaPublicada();
-        const nos = new Set((Planta.candidatosDestino(planta, p.ponto)?.nos || []).map(n => n.id).concat([p.ponto]));
-        return (missoes || []).filter(m => (m.etapas || []).some(e => e.tipo === "IR_PARA" && (e.destino === p.ponto || nos.has(e.destino))) &&
-            (m.modelo === "transferencia" || (m.etapas || []).some(e => e.chegada)));
+    // as "peças" do tablet: um cartão por fluxo + o cartão dos botões extras
+    function pecasDoTablet(p) {
+        const l = (p.fluxos || []).map(f => ({ id: f.id, nome: Fluxos.nomeFluxo(f), modo: f.modo, f }));
+        if ((p.extras || []).length) l.push({ id: "extras", nome: "Outros botões", modo: "chamada" });
+        const ordem = (p.tablet && p.tablet.ordem) || [];
+        return l.sort((a, b) => (ordem.indexOf(a.id) + 1 || 99) - (ordem.indexOf(b.id) + 1 || 99));
+    }
+    function htmlTabletCfg(p, pode) {
+        const pecas = pecasDoTablet(p);
+        if (!pecas.length) return `<p class="suave">Adicione um fluxo para ver o tablet.</p>`;
+        const t = p.tablet || {};
+        const c = ctx(previaPostos(p));
+        const linhas = pecas.map((x, i) => {
+            const botoes = x.f ? Fluxos.botoesDoFluxo(p, x.f, c).filter(b => !b.interno) : [];
+            return `<div class="pc-tab-linha" data-peca="${esc(x.id)}">
+                <span class="pc-tab-ordem">${!pode ? `<button type="button" class="btn btn-mini btn-icone" data-pc="subirPeca" aria-label="Subir ${esc(x.nome)}" ${i === 0 ? "disabled" : ""}>↑</button><button type="button" class="btn btn-mini btn-icone" data-pc="descerPeca" aria-label="Descer ${esc(x.nome)}" ${i === pecas.length - 1 ? "disabled" : ""}>↓</button>` : ""}</span>
+                <span class="pc-tab-nome"><b>${esc(x.nome)}</b>${botoes.map(b => `<label class="pc-tab-rotulo"><span class="suave">Botão</span><input type="text" data-campo="tNome" data-missao="${esc(b.missao)}" value="${esc((t.nomes || {})[b.missao] || "")}" placeholder="${esc(b.rotulo)}" maxlength="40" ${pode}></label>`).join("")}</span>
+                <label class="rotina-check"><input type="checkbox" data-campo="tOculto" ${(t.ocultos || []).includes(x.id) ? "checked" : ""} ${pode}><span>Esconder do tablet</span></label>
+                <label class="rotina-check"><input type="checkbox" data-campo="tGrande" ${(t.grandes || []).includes(x.id) ? "checked" : ""} ${pode}><span>Sempre grande</span></label>
+            </div>`;
+        }).join("");
+        return `<div class="pc-tablet-cfg">${linhas}</div>
+            <div class="pc-tablet-previa" aria-label="Prévia do tablet">${typeof TelaPosto !== "undefined" ? TelaPosto.htmlPrevia(Fluxos.vivo(Fluxos.normalizarPosto(p), c)) : ""}</div>`;
     }
 
     function htmlPainel(p, criando) {
         const pode = podeEditar() ? "" : "disabled";
-        const t = tipoDe(p);
-        const pontos = pontosDaPlanta();
         const salvo = !criando && Despacho.postos().find(x => x.id === selecionado);
-        const alterado = criando || !salvo || JSON.stringify(normalizarParaComparar(salvo)) !== JSON.stringify(normalizarParaComparar(p));
+        const alterado = criando || !salvo || JSON.stringify(paraComparar(salvo)) !== JSON.stringify(paraComparar(p));
         const usuarios = window.Nuvem && Nuvem.emNuvem()
             ? `<section class="pc-secao"><h3>Tablets</h3>${usuariosPosto.length ? `<div class="pc-checks">${usuariosPosto.map(u => `<label class="rotina-check"><input type="checkbox" data-usuario="${esc(u.id)}" ${(p.usuarios || []).includes(u.id) ? "checked" : ""} ${pode}><span>${esc(u.nome || u.email)}</span></label>`).join("")}</div>`
                 : `<p class="suave">Nenhum usuário com papel Posto. Convide em Usuários (um por posto).</p>`}</section>` : "";
-        let corpo = "";
-        if (t === "troca") corpo = `<section class="pc-secao"><h3>Os dois carrinhos</h3>${htmlCarrinhos(p, pode)}</section>`;
-        else if (t === "reposicao") corpo = htmlReposicaoCadastro(p, pode);
-        else {
-            const rotas = t === "transferencia" ? rotasQuePassam(p) : [];
-            corpo = (t === "transferencia" ? `<section class="pc-secao"><h3>Rotas que passam aqui</h3>${rotas.length ? `<ul class="pc-rotas">${rotas.map(m => `<li><button type="button" class="btn-link" data-pc="abrirMissao" data-missao="${esc(m.id)}">${esc(m.id)} · ${esc(m.nome)}</button></li>`).join("")}</ul>` : `<p class="suave">Nenhuma missão de transferência encosta em ${esc(p.ponto || "—")}. Crie em Missões › + Nova › Transferência.</p>`}</section>` : "") +
-                `<section class="pc-secao"><h3>Botões do tablet ${t === "transferencia" ? "<small class='suave'>(opcional: chamar a rota agora, levar vazio)</small>" : ""}</h3>${htmlBotoes(p, pode)}</section>`;
-        }
+        const estacoes = opcoesEstacoes("posto", p.estacao);
+        const fluxos = p.fluxos || [];
+        const grupo = (sentido, titulo) => {
+            const l = fluxos.map((f, i) => [f, i]).filter(([f]) => Fluxos.MODOS[f.modo]?.sentido === sentido);
+            return l.length ? `<div class="pc-fluxos-grupo"><span class="pc-rot">${titulo}</span>${l.map(([f, i]) => htmlFluxo(p, f, i, pode)).join("")}</div>` : "";
+        };
+        const desativado = p.ativo === false;
         return `<section class="card pc-painel" data-painel-posto="${esc(criando ? "" : p.id)}">
             <div class="pc-topo">
                 <div class="mt-titulo">
                     <input type="text" class="mt-nome" data-campo="nome" value="${esc(p.nome || "")}" placeholder="Nome do posto" maxlength="60" aria-label="Nome do posto" ${pode}>
                     <div class="mt-meta">
                         <label class="mt-meta-campo">ID <input type="text" data-campo="id" value="${esc(p.id)}" maxlength="16" class="mono pc-id" ${pode}></label>
-                        <label class="mt-meta-campo">Ponto <select data-campo="ponto" ${pode}><option value="">— sem ponto —</option>${pontos.map(o => `<option value="${esc(o.id)}" ${o.id === p.ponto ? "selected" : ""}>${esc(o.texto)}</option>`).join("")}${p.ponto && !pontos.some(o => o.id === p.ponto) ? `<option value="${esc(p.ponto)}" selected>${esc(p.ponto)} (não existe na planta)</option>` : ""}</select></label>
+                        <label class="mt-meta-campo">Estação <select data-campo="estacao" ${pode}>${options(estacoes, p.estacao, "— escolha —")}</select></label>
                         <span class="mt-estado ${alterado ? "ambar" : "verde"}">${criando ? "novo, ainda não salvo" : alterado ? "alterações não salvas" : "salvo"}</span>
                     </div>
                 </div>
                 <div class="mt-acoes">
-                    ${!criando ? `<button type="button" class="btn" data-pc="abrirTela">Abrir a tela do posto</button>` : ""}
+                    ${!criando && !desativado ? `<button type="button" class="btn" data-pc="abrirTela">Abrir a tela do posto</button>` : ""}
                     ${podeEditar() ? `<details class="mt-mais"><summary class="btn btn-icone" aria-label="Mais" title="Mais"><svg class="icone" viewBox="0 0 24 24"><path d="M5 12h.01M12 12h.01M19 12h.01"/></svg></summary>
-                        <div class="mt-mais-menu"><button type="button" class="perigo" data-pc="${criando ? "descartar" : "excluir"}">${criando ? "Descartar" : "Excluir o posto"}</button></div></details>` : ""}
+                        <div class="mt-mais-menu">${criando ? `<button type="button" class="perigo" data-pc="descartar">Descartar</button>`
+                            : `<button type="button" data-pc="${desativado ? "reativar" : "desativar"}">${desativado ? "Reativar o posto" : "Desativar o posto"}</button><button type="button" class="perigo" data-pc="excluir">Excluir o posto</button>`}</div></details>` : ""}
                     ${podeEditar() ? `<button type="button" class="btn btn-primario" data-pc="salvar">Salvar</button>` : ""}
                 </div>
             </div>
-            <div class="pc-tipos" role="radiogroup" aria-label="Tipo de posto">${Object.entries(TIPOS_POSTO).map(([k, x]) =>
-                `<label class="pc-tipo ${t === k ? "ativo" : ""}"><input type="radio" name="pcTipo" data-campo="tipo" value="${k}" ${t === k ? "checked" : ""} ${pode}>${DESENHO_TIPO[k]}<span><b>${x.nome}</b><small>${x.texto}</small></span></label>`).join("")}</div>
+            ${desativado ? `<p class="mt-nota pc-aviso-desativado">Posto desativado: a estação dele saiu da planta ou deixou de ser “Posto de linha”. O tablet não pede nada; o histórico continua.</p>` : ""}
             <div class="pc-corpo">
-                ${corpo}
+                <section class="pc-secao pc-secao-fluxos"><h3>Fluxos <small class="suave">o material que chega e o que sai deste posto</small></h3>
+                    ${fluxos.length ? grupo("chega", "Receber") + grupo("sai", "Enviar") : `<p class="suave">Nenhum fluxo ainda. Um fluxo é um caminho de material: a chapa que chega por troca de carrinho, a peça que sai para a solda, a sucata que vai para a caçamba.</p>`}
+                    ${!pode && fluxos.length < Fluxos.LIMITE_FLUXOS ? `<button type="button" class="btn" data-pc="maisFluxo">+ Adicionar fluxo</button>` : ""}
+                </section>
+                <section class="pc-secao"><h3>Botões extras <small class="suave">chamam uma missão livre (Missões), para o que nenhum fluxo cobre</small></h3>${htmlExtras(p, pode)}</section>
+                <section class="pc-secao pc-secao-tablet"><h3>Tablet <small class="suave">ordem dos cartões, nomes dos botões e a prévia</small></h3>${htmlTabletCfg(p, pode)}</section>
                 <section class="pc-secao pc-lado">
                     <h3>Opções</h3>
-                    <label class="rotina-check"><input type="checkbox" data-campo="permiteUrgente" ${p.permiteUrgente ? "checked" : ""} ${pode}><span>Aceita pedido urgente (com o PIN de um líder)</span></label>
-                    ${!criando && typeof Programacao !== "undefined" ? `<details class="pc-pessoas"><summary>Pessoas do posto e PIN pessoal</summary>${Programacao.htmlPessoas(p, podeEditar())}</details>` : ""}
+                    <label class="rotina-check"><input type="checkbox" data-campo="permiteUrgente" ${p.permiteUrgente ? "checked" : ""} ${pode}><span>Aceita pedido urgente e linha parada (com o PIN de um líder)</span></label>
+                    ${htmlExcecoes(p, pode)}
+                    ${!criando && typeof Programacao !== "undefined" ? `<details class="pc-pessoas"><summary>Pessoas do posto e PIN pessoal</summary>${Programacao.htmlPessoas(Fluxos.vivo(Fluxos.normalizarPosto(p), ctx()), podeEditar())}</details>` : ""}
                 </section>
                 ${usuarios}
             </div>
         </section>`;
     }
-    // 0.39: Reposição: os part numbers da estante (com a cor do cartão) e o circuito do carrinho de rota
-    function htmlReposicaoCadastro(p, pode) {
-        const pns = p.partNumbers || [];
-        const circuitos = typeof Almox !== "undefined" ? Almox.circuitos() : [];
-        const noCircuito = circuitos.filter(c => c.postos.includes(p.id)).map(c => c.nome);
-        const opCor = sel => CORES_CARTAO.map(([k, r]) => `<option value="${k}" ${k === sel ? "selected" : ""}>${r}</option>`).join("");
-        const linhas = pns.map((i, n) => `<div class="pc-pn" data-pn="${n}">
-                <span class="pc-pn-cor" style="background:${corCartao(i.cor)}" aria-hidden="true"></span>
-                <input type="text" data-campo="pn" value="${esc(i.pn)}" maxlength="30" class="mono" placeholder="Part number" aria-label="Part number ${n + 1}" ${pode}>
-                <input type="text" data-campo="pnNome" value="${esc(i.nome || "")}" maxlength="60" placeholder="Descrição (opcional)" aria-label="Descrição" ${pode}>
-                <select data-campo="pnCor" aria-label="Cor do cartão" ${pode}>${opCor(i.cor || "branco")}</select>
-                ${pode ? "" : `<button type="button" class="btn btn-mini" data-pc="tirarPn" aria-label="Tirar ${esc(i.pn)}">×</button>`}
-            </div>`).join("");
-        return `<section class="pc-secao pc-secao-pn"><h3>Part numbers da estante <small class="suave">${pns.length}/120 · a cor é a do cartão da caixa</small></h3>
-                ${pns.length ? `<div class="pc-pns">${linhas}</div>` : `<p class="suave">Nenhum part number ainda. O tablet mostra estes itens para o operador marcar o que acabou.</p>`}
-                ${pode ? "" : `<div class="pc-pn-acoes"><button type="button" class="btn btn-mini" data-pc="maisPn">+ Part number</button><button type="button" class="btn btn-mini" data-pc="colarPns">Colar uma lista</button></div>`}
-            </section>
-            <section class="pc-secao"><h3>Como chega</h3>
-                <p class="suave">O almoxarifado monta as bandejas num carrinho de rota. O Atta encosta neste posto uma vez por bandeja: cada encosto solta a cheia e recolhe a vazia.</p>
-                <p>${noCircuito.length ? `No circuito ${esc(noCircuito.join(", "))}.` : `Em nenhum circuito ainda: o pedido sai numa viagem avulsa. Cadastre os circuitos no Almoxarifado › Configurar.`}</p>
-                ${p.ponto ? "" : `<p class="vermelho">Escolha o ponto da planta onde o Atta encosta.</p>`}
-            </section>`;
+
+    // Exceções do posto (0.40): o valor que vale só aqui, no lugar do de Regras › Operação
+    function htmlExcecoes(p, pode) {
+        if (typeof Configuracao === "undefined") return "";
+        const ex = (p.excecoes || {}).urgentesPorTurno;
+        const geral = Configuracao.valor("urgentesPorTurno");
+        const o = Configuracao.origem("urgentesPorTurno", p);
+        return `<div class="pc-excecoes"><span class="pc-rot">Exceção deste posto</span>
+            <label class="mt-campo"><span>Urgentes por turno</span><input type="number" data-campo="exUrgentes" min="0" max="50" step="1" value="${ex && ex.v != null ? esc(ex.v) : ""}" placeholder="${esc(geral ? `${geral} (da operação)` : "sem limite (da operação)")}" ${pode}></label>
+            <small class="suave">${o.origem === "posto" ? `deste posto · por ${esc(o.por || "alguém")}${o.em ? ` em ${new Date(o.em).toLocaleDateString("pt-BR")}` : ""} · vazio volta ao da operação` : "vazio = o valor de Regras › Operação · 0 = sem limite"}</small></div>`;
     }
+
+    const paraComparar = p => {
+        const n = Fluxos.normalizarPosto(p);
+        return { id: n.id, nome: n.nome || "", estacao: n.estacao, ativo: n.ativo, permiteUrgente: Boolean(n.permiteUrgente), pinPessoal: Boolean(n.pinPessoal),
+            usuarios: (n.usuarios || []).slice().sort(), fluxos: n.fluxos, tablet: n.tablet, excecoes: Object.fromEntries(Object.entries(n.excecoes || {}).map(([k, o]) => [k, o && o.v])),
+            extras: (n.extras || []).map(b => ({ rotulo: b.rotulo || "", missao: b.missao || "", carga: b.carga || "", modelos: b.modelos || [], preferidos: b.preferidos || [], soEstes: Boolean(b.soEstes) })) };
+    };
+
     function lerColagem(texto) {
         // uma linha por item: "PN; descrição; cor" (aceita tab ou vírgula; a cor é opcional)
         const cores = new Map(CORES_CARTAO.map(([k, r]) => [r.toLowerCase(), k]).concat(CORES_CARTAO.map(([k]) => [k, k])));
@@ -284,50 +454,72 @@ const Postos = (function () {
             return { pn: (c[0] || "").slice(0, 30), nome: (cores.has((c[1] || "").toLowerCase()) ? "" : c[1] || "").slice(0, 60), cor: cor || "branco" };
         }).filter(i => i.pn);
     }
-    const normalizarParaComparar = p => ({ id: p.id, nome: p.nome || "", ponto: p.ponto || "", tipo: tipoDe(p), permiteUrgente: Boolean(p.permiteUrgente), pinPessoal: Boolean(p.pinPessoal),
-        usuarios: (p.usuarios || []).slice().sort(), botoes: (p.botoes || []).map(b => ({ rotulo: b.rotulo || "", missao: b.missao || "", carga: b.carga || "", modelos: b.modelos || [], preferidos: b.preferidos || [], soEstes: Boolean(b.soEstes) })),
-        carrinhos: tipoDe(p) === "troca" ? (p.carrinhos || []) : [],
-        partNumbers: tipoDe(p) === "reposicao" ? (p.partNumbers || []).map(i => ({ pn: i.pn, nome: i.nome || "", cor: i.cor || "" })) : [] });
 
     // Lê o painel (os campos que estão na tela) para o rascunho
     function lerPainel(painel) {
         if (!painel || !rascunho) return rascunho;
-        const v = c => painel.querySelector(`[data-campo="${c}"]`);
+        const v = c => painel.querySelector(`.pc-topo [data-campo="${c}"], .pc-lado [data-campo="${c}"]`);
         const r = rascunho;
         if (v("nome")) r.nome = v("nome").value.trim();
         if (v("id")) r.id = v("id").value.trim();
-        if (v("ponto")) r.ponto = v("ponto").value;
-        const tipo = painel.querySelector('[data-campo="tipo"]:checked');
-        if (tipo) r.tipo = tipo.value;
+        if (v("estacao")) { r.estacao = v("estacao").value; r.ponto = r.estacao; }
         if (v("permiteUrgente")) r.permiteUrgente = v("permiteUrgente").checked;
-        if (v("pinPessoal")) r.pinPessoal = v("pinPessoal").checked;
-        const pns = [...painel.querySelectorAll("[data-pn]")];
-        if (pns.length || r.tipo === "reposicao") r.partNumbers = pns.map(l => ({ pn: l.querySelector('[data-campo="pn"]').value.trim(), nome: l.querySelector('[data-campo="pnNome"]').value.trim(), cor: l.querySelector('[data-campo="pnCor"]').value }));
-        const linhas = [...painel.querySelectorAll("[data-botao]")];
-        if (linhas.length || !["troca", "reposicao"].includes(r.tipo)) r.botoes = linhas.map(l => {
+        const exU = painel.querySelector('[data-campo="exUrgentes"]');
+        if (exU) {
+            r.excecoes = Object.assign({}, r.excecoes || {});
+            const t = exU.value.trim();
+            if (t === "") delete r.excecoes.urgentesPorTurno;
+            else {
+                const n = Math.max(0, Math.min(50, Math.round(Number(t) || 0)));
+                if (!r.excecoes.urgentesPorTurno || r.excecoes.urgentesPorTurno.v !== n)
+                    r.excecoes.urgentesPorTurno = { v: n, por: (window.Nuvem && Nuvem.usuario && (Nuvem.usuario()?.nome || Nuvem.usuario()?.email)) || "este navegador", em: Date.now() };
+            }
+        }
+        // fluxos abertos
+        painel.querySelectorAll(".pc-fluxo[data-fluxo]").forEach(bloco => {
+            const f = (r.fluxos || [])[Number(bloco.dataset.fluxo)];
+            const corpo = bloco.querySelector(".pc-fluxo-corpo");
+            if (!f || !corpo) return;
+            const q = c => corpo.querySelector(`[data-campo="${c}"]`);
+            if (q("fNome")) f.nome = q("fNome").value.trim();
+            if (q("fDe")) f.de = q("fDe").value;
+            if (q("fParaPosto")) f.paraPosto = q("fParaPosto").value;
+            if (q("fPara")) f.para = q("fPara").value;
+            if (q("fPrioridade")) f.prioridade = Number(q("fPrioridade").value);
+            if (q("fEspera")) f.espera = q("fEspera").value;
+            if (q("fSegundos")) f.segundos = Math.max(10, Math.min(900, Math.round(Number(q("fSegundos").value) || 60)));
+            if (q("fCircuito")) f.circuito = q("fCircuito").value;
+            if (q("fEncostoS")) { const s = q("fEncostoS").value.trim(); if (s === "") delete f.encostoS; else f.encostoS = Math.max(0, Math.min(60, Math.round(Number(s) || 0))); }
+            const cs = [...corpo.querySelectorAll("[data-carrinho]")];
+            if (cs.length) f.carrinhos = cs.map((l, i) => {
+                const g = c => l.querySelector(`[data-campo="${c}"]`)?.value || "";
+                const tag = Planta.normalizarRfid ? Planta.normalizarRfid(g("cTag")) : g("cTag").trim().toUpperCase();
+                return { id: "C" + (i + 1), nome: g("cNome").trim() || `Carrinho ${i + 1}`, tag: tag ? String(tag).slice(0, 10) : "", vaga: g("cVaga") };
+            });
+            const pns = [...corpo.querySelectorAll("[data-pn]")];
+            if (pns.length || Fluxos.MODOS[f.modo]?.viagem) f.partNumbers = pns.map(l => ({ pn: l.querySelector('[data-campo="pn"]').value.trim(), nome: l.querySelector('[data-campo="pnNome"]').value.trim(), cor: l.querySelector('[data-campo="pnCor"]').value }));
+            lerQuemAtende(corpo, f);
+        });
+        // botões extras
+        const linhas = [...painel.querySelectorAll(".pc-botoes [data-botao]")];
+        r.extras = linhas.map(l => {
+            const antes = (r.extras || [])[Number(l.dataset.botao)] || {};
             const b = { rotulo: l.querySelector('[data-campo="rotulo"]').value.trim(), missao: l.querySelector('[data-campo="missao"]').value };
-            const antes = (r.botoes || [])[Number(l.dataset.botao)] || {};
             const carga = (l.querySelector('[data-campo="carga"]')?.value || "").trim().slice(0, 120);
             if (carga) b.carga = carga;
-            const atende = l.querySelector(".pc-atende-corpo");
-            if (atende) {
-                const modelos = [...atende.querySelectorAll('[data-campo="modelo"]')].filter(c => c.checked && !c.disabled).map(c => c.dataset.modelo);
-                const preferidos = [...atende.querySelectorAll('[data-campo="preferido"]')].filter(c => c.checked).map(c => c.dataset.agv);
-                if (modelos.length) b.modelos = modelos;
-                if (preferidos.length) {
-                    b.preferidos = preferidos;
-                    if (atende.querySelector('[data-campo="soEstes"]')?.checked) b.soEstes = true;
-                    b.esperaPreferidoS = Number(atende.querySelector('[data-campo="esperaPreferidoS"]')?.value) || 120;
-                }
-            } else ["modelos", "preferidos", "soEstes", "esperaPreferidoS", "carrinho"].forEach(k => { if (antes[k] !== undefined && antes.missao === b.missao) b[k] = antes[k]; });
+            if (l.querySelector(".pc-atende-corpo")) lerQuemAtende(l, b);
+            else ["modelos", "preferidos", "soEstes", "esperaPreferidoS"].forEach(k => { if (antes[k] !== undefined && antes.missao === b.missao) b[k] = antes[k]; });
             return b;
         });
-        const cs = [...painel.querySelectorAll("[data-carrinho]")];
-        if (cs.length) r.carrinhos = cs.map((l, i) => {
-            const q = c => l.querySelector(`[data-campo="${c}"]`)?.value || "";
-            const tag = Planta.normalizarRfid ? Planta.normalizarRfid(q("cTag")) : q("cTag").trim().toUpperCase();
-            return { id: "C" + (i + 1), nome: q("cNome").trim() || `Carrinho ${i + 1}`, tag: tag ? String(tag).slice(0, 10) : "", vaga: q("cVaga"), missao: q("cMissao"), devolver: q("cDevolver") };
-        });
+        // tablet
+        const t = r.tablet = Object.assign({ ordem: [], nomes: {}, ocultos: [], grandes: [] }, r.tablet || {});
+        const tl = [...painel.querySelectorAll(".pc-tab-linha[data-peca]")];
+        if (tl.length) {
+            t.ocultos = tl.filter(l => l.querySelector('[data-campo="tOculto"]')?.checked).map(l => l.dataset.peca);
+            t.grandes = tl.filter(l => l.querySelector('[data-campo="tGrande"]')?.checked).map(l => l.dataset.peca);
+            t.nomes = {};
+            painel.querySelectorAll('[data-campo="tNome"]').forEach(i => { const s = i.value.trim(); if (s) t.nomes[i.dataset.missao] = s.slice(0, 40); });
+        }
         r.usuarios = painel.querySelector("[data-usuario]") ? [...painel.querySelectorAll("[data-usuario]")].filter(c => c.checked).map(c => c.dataset.usuario) : (r.usuarios || []);
         return r;
     }
@@ -340,15 +532,16 @@ const Postos = (function () {
         if (selecionado && selecionado !== "" && !lista.some(p => p.id === selecionado)) selecionado = lista[0]?.id || null;
         const criando = selecionado === "";
         if (!rascunho || (!criando && rascunho._de !== selecionado)) {
-            const base = lista.find(p => p.id === selecionado);
-            rascunho = base ? Object.assign(JSON.parse(JSON.stringify(base)), { _de: base.id }) : null;
+            const cru = (window.Nuvem ? Nuvem.postosCrus() : []).find(p => p.id === selecionado);
+            rascunho = cru ? Object.assign(Fluxos.normalizarPosto(JSON.parse(JSON.stringify(cru))), { _de: cru.id }) : null;
             abertoAtende = new Set();
+            abertos = new Set();
         }
         // não redesenha o painel por cima de quem está digitando
         const foco = document.activeElement;
         const painelAtual = caixa.querySelector(".pc-painel");
-        const digitando = foco && painelAtual && painelAtual.contains(foco) && foco.matches("input[type=text], input:not([type]), input[type=password]");
-        const painel = rascunho ? htmlPainel(rascunho, criando) : `<section class="card pc-painel pc-painel-vazio"><h2>Nenhum posto</h2><p class="suave">Crie o primeiro com <b>+ Posto</b>, ou pelos modelos em Missões › + Nova (a Troca cria o posto e os botões do supermercado).</p></section>`;
+        const digitando = foco && painelAtual && painelAtual.contains(foco) && foco.matches("input[type=text], input[type=number], input:not([type])");
+        const painel = rascunho ? htmlPainel(rascunho, criando) : `<section class="card pc-painel pc-painel-vazio"><h2>Nenhum posto</h2><p class="suave">Os postos nascem da planta: marque as estações com a função “Posto de linha” no editor da planta e publique. Depois, configure aqui os fluxos de cada posto.</p></section>`;
         if (digitando) {
             const l = caixa.querySelector(".pc-lista");
             if (l) { const d = document.createElement("div"); d.innerHTML = htmlLista(lista); ui.trocarHtml(l, d.firstElementChild.innerHTML, true); }
@@ -365,31 +558,84 @@ const Postos = (function () {
         atual.replaceWith(d.firstElementChild);
     }
 
-    async function abrir() {
+    async function abrir(id) {
         await carregarUsuarios();
+        if (id) { selecionado = id; rascunho = null; }
         desenhar();
+        // a planta publicada antes da 0.40 (ou numa aba sem permissão) ainda não gerou os postos
+        if (!id) await sincronizarComPlanta(plantaPublicada(), false);
     }
 
+    function sujo() {
+        if (!rascunho) return false;
+        if (selecionado === "") return true;
+        const salvo = Despacho.postos().find(p => p.id === selecionado);
+        return Boolean(salvo && JSON.stringify(paraComparar(salvo)) !== JSON.stringify(paraComparar(rascunho)));
+    }
     async function selecionar(id) {
         const painel = document.querySelector("#postosLista .pc-painel");
         if (rascunho && painel) lerPainel(painel);
-        const salvo = selecionado ? Despacho.postos().find(p => p.id === selecionado) : null;
-        const sujo = rascunho && (selecionado === "" || (salvo && JSON.stringify(normalizarParaComparar(salvo)) !== JSON.stringify(normalizarParaComparar(rascunho))));
-        if (sujo && id !== selecionado && !(await ui.confirmar({ titulo: "Descartar alterações?", texto: `O posto ${rascunho.id || "novo"} tem mudanças não salvas.`, confirmar: "Descartar", perigo: true }))) return;
+        if (sujo() && id !== selecionado && !(await ui.confirmar({ titulo: "Descartar alterações?", texto: `O posto ${rascunho.id || "novo"} tem mudanças não salvas.`, confirmar: "Descartar", perigo: true }))) return;
         selecionado = id;
         rascunho = null;
         desenhar();
     }
 
-    // troca: os botões saem dos carrinhos (Trocar o Carrinho 1, 2)
-    function botoesDaTroca(p) {
-        return (p.carrinhos || []).filter(c => c.missao).map(c => {
-            const antes = (p.botoes || []).find(b => b.carrinho === c.id || b.missao === c.missao) || {};
-            const b = { rotulo: `Trocar o ${c.nome}`, missao: c.missao, carrinho: c.id };
-            ["modelos", "preferidos", "soEstes", "esperaPreferidoS"].forEach(k => { if (antes[k] !== undefined && antes.missao === c.missao) b[k] = antes[k]; });
-            return b;
+    /* ---------------- + Adicionar fluxo: três perguntas ---------------- */
+
+    async function adicionarFluxo() {
+        const planta = plantaPublicada();
+        const est = Fluxos.estacao(planta, rascunho.estacao);
+        const sentido = await ui.formulario({
+            titulo: "Novo fluxo · 1 de 3", texto: "O material chega a este posto ou sai dele?", confirmar: "Continuar",
+            campos: [{ nome: "sentido", rotulo: "Sentido", tipo: "radio", valor: "chega", opcoes: [
+                ["chega", "Chega material", "o posto recebe: troca de carrinho, transferência, reposição por bandejas"],
+                ["sai", "Sai material", "o posto manda: para outro posto ou para uma expedição"]] }]
         });
+        if (!sentido) return;
+        const modos = Fluxos.modosPara(sentido.sentido, est, modulosDaFrota());
+        const bons = modos.filter(m => m.ok);
+        const ruins = modos.filter(m => !m.ok);
+        if (!bons.length) { ui.aviso(`Nenhum modo serve aqui: ${ruins.map(m => `${m.nome} (${m.motivo})`).join("; ")}.`, "aviso"); return; }
+        const futuros = Object.values(Fluxos.MODOS_FUTUROS).map(m => `${m.nome} (Atta ${m.modulo}, em breve)`);
+        const modo = await ui.formulario({
+            titulo: "Novo fluxo · 2 de 3", texto: `Como o material ${sentido.sentido === "chega" ? "chega" : "sai"}?${ruins.length ? ` Não servem aqui: ${ruins.map(m => `${m.nome} (${m.motivo})`).join("; ")}.` : ""}${futuros.length ? ` Previstos: ${futuros.join(", ")}.` : ""}`,
+            confirmar: "Continuar",
+            campos: [{ nome: "modo", rotulo: "Modo", tipo: "radio", valor: bons[0].id, opcoes: bons.map(m => [m.id, m.nome, m.texto]) }]
+        });
+        if (!modo) return;
+        const def = Fluxos.MODOS[modo.modo];
+        let onde = null;
+        if (def.de) {
+            const sups = opcoesEstacoes("supermercado");
+            if (!sups.length) { ui.aviso("A planta ainda não tem nenhuma estação de função “Supermercado”. Marque o supermercado no editor da planta e publique.", "aviso"); return; }
+            onde = await ui.formulario({ titulo: "Novo fluxo · 3 de 3", texto: "De qual supermercado o material vem?", confirmar: "Criar o fluxo",
+                campos: [{ nome: "de", rotulo: "Supermercado", opcoes: sups, valor: sups[0][0], largo: true }, { nome: "nome", rotulo: "Material (opcional)", valor: "", max: 40, placeholder: "Ex.: Chapa" }] });
+        } else if (def.para === "posto") {
+            const outros = Despacho.postos().filter(x => x.id !== rascunho.id && x.id !== selecionado && x.ativo !== false).map(x => [x.id, `${x.nome || x.id} (${x.id})`]);
+            if (!outros.length) { ui.aviso("Não há outro posto ativo para receber. Crie o posto de destino primeiro (estação de função “Posto de linha”).", "aviso"); return; }
+            onde = await ui.formulario({ titulo: "Novo fluxo · 3 de 3", texto: "Para qual posto o material vai?", confirmar: "Criar o fluxo",
+                campos: [{ nome: "paraPosto", rotulo: "Posto de destino", opcoes: outros, valor: outros[0][0], largo: true }, { nome: "nome", rotulo: "Material (opcional)", valor: "", max: 40, placeholder: "Ex.: Peça estampada" }] });
+        } else if (def.para === "expedicao") {
+            const exps = opcoesEstacoes("expedicao");
+            if (!exps.length) { ui.aviso("A planta ainda não tem nenhuma estação de função “Expedição”. Marque a expedição (ou a caçamba) no editor da planta e publique.", "aviso"); return; }
+            onde = await ui.formulario({ titulo: "Novo fluxo · 3 de 3", texto: "Para qual expedição o material vai?", confirmar: "Criar o fluxo",
+                campos: [{ nome: "para", rotulo: "Expedição", opcoes: exps, valor: exps[0][0], largo: true }, { nome: "nome", rotulo: "Material (opcional)", valor: "", max: 40, placeholder: "Ex.: Sucata" }] });
+        }
+        if (!onde) return;
+        const todos = (window.Nuvem ? Nuvem.postosCrus() : []).filter(x => x.id !== rascunho._de).concat([rascunho]);
+        const f = Fluxos.normalizarFluxo({
+            id: Fluxos.novoIdFluxo(todos), modo: modo.modo, nome: onde.nome || "", de: onde.de, paraPosto: onde.paraPosto, para: onde.para,
+            carrinhos: modo.modo === "troca" ? [{ nome: "Carrinho 1" }, { nome: "Carrinho 2" }] : undefined,
+            segundos: modo.modo === "transferencia" && typeof Configuracao !== "undefined" ? Configuracao.valor("esperaTransfS") : undefined
+        });
+        rascunho.fluxos = (rascunho.fluxos || []).concat([f]);
+        abertos.add(f.id);
+        redesenharPainel();
+        setTimeout(() => document.querySelector(`#postosLista [data-fluxo-id="${f.id}"]`)?.scrollIntoView({ block: "nearest", behavior: "smooth" }), 30);
     }
+
+    /* ---------------- salvar ---------------- */
 
     async function salvar() {
         const painel = document.querySelector("#postosLista .pc-painel");
@@ -398,42 +644,72 @@ const Postos = (function () {
         delete p._de;
         if (!/^[A-Za-z0-9_-]{1,16}$/.test(p.id)) { ui.aviso("ID do posto: até 16 letras, números, - ou _.", "aviso"); return; }
         if (!p.nome) { ui.aviso("Dê um nome ao posto.", "aviso"); return; }
-        if (Despacho.postos().some(x => x.id === p.id && x.id !== idAntigo)) { ui.aviso(`Já existe o posto ${p.id}.`, "aviso"); return; }
-        p.tipo = tipoDe(p);
-        if (p.tipo === "troca") {
-            p.carrinhos = (p.carrinhos || []).slice(0, 2);
-            if (p.carrinhos.length < 2 || p.carrinhos.some(c => !c.vaga || !c.missao)) { ui.aviso("Troca: cada carrinho precisa da vaga e da missão de levar vazio.", "aviso"); return; }
-            if (p.carrinhos[0].vaga === p.carrinhos[1].vaga) { ui.aviso("Cada carrinho tem a sua vaga: escolha duas estações diferentes.", "aviso"); return; }
-            p.botoes = botoesDaTroca(p);
-            if (!p.ponto) p.ponto = p.carrinhos[0].vaga;
-        } else p.carrinhos = [];
-        if (p.tipo === "reposicao") {
-            // 0.39: sem botões; o tablet pede bandejas ao almoxarifado
-            p.botoes = [];
-            const vistos = new Set();
-            p.partNumbers = (p.partNumbers || []).filter(i => i.pn).filter(i => !vistos.has(i.pn) && vistos.add(i.pn)).slice(0, 120);
-            if (!p.ponto) { ui.aviso("Reposição: escolha o ponto da planta onde o Atta encosta.", "aviso"); return; }
-        } else p.partNumbers = [];
-        p.botoes = (p.botoes || []).filter(b => b.missao || b.rotulo);
-        const semMissao = p.botoes.find(b => !b.missao);
-        if (semMissao) { ui.aviso(`Escolha a missão do botão “${semMissao.rotulo}”.`, "aviso"); return; }
-        // quem atende: automático (os modelos que servem para a missão) quando ninguém mudou
-        p.botoes.forEach(b => {
+        if (!p.estacao) { ui.aviso("Escolha a estação do posto (uma estação de função “Posto de linha”).", "aviso"); return; }
+        const outros = Despacho.postos().filter(x => x.id !== idAntigo);
+        if (outros.some(x => x.id === p.id)) { ui.aviso(`Já existe o posto ${p.id}.`, "aviso"); return; }
+        const dono = outros.find(x => (x.estacao || x.ponto) === p.estacao && x.ativo !== false);
+        if (dono) { ui.aviso(`A estação ${p.estacao} já é do posto ${dono.nome || dono.id}. Cada estação de linha tem um posto só.`, "aviso"); return; }
+        // part numbers: sem linhas vazias nem repetidos
+        (p.fluxos || []).forEach(f => {
+            if (Array.isArray(f.partNumbers)) { const vistos = new Set(); f.partNumbers = f.partNumbers.filter(i => i.pn).filter(i => !vistos.has(i.pn) && vistos.add(i.pn)).slice(0, Fluxos.LIMITE_PNS); }
+            // quem atende: automático (os modelos que servem) quando ninguém mudou
+            if (!(f.modelos || []).length) { const m = modelosDoFluxo(p, f).map(x => x.id); if (m.length) f.modelos = m; }
+        });
+        p.extras = (p.extras || []).filter(b => b.missao || b.rotulo);
+        const semMissao = p.extras.find(b => !b.missao);
+        if (semMissao) { ui.aviso(`Escolha a missão livre do botão “${semMissao.rotulo}”.`, "aviso"); return; }
+        p.extras.forEach(b => {
             if (!(b.modelos || []).length) { const m = modelosCompativeis(b.missao).map(x => x.id); if (m.length) b.modelos = m; }
             if (!b.rotulo) b.rotulo = Despacho.nomeMissao(b.missao);
         });
-        const semQuem = typeof Modelos !== "undefined" && Modelos.disponiveis().length && p.botoes.find(b => !(b.modelos || []).length);
+        const semQuem = typeof Modelos !== "undefined" && Modelos.disponiveis().length && p.extras.find(b => !(b.modelos || []).length);
         if (semQuem) { ui.aviso(`Nenhum modelo de Atta serve para a missão do botão “${semQuem.rotulo}”. Confira as estações da missão.`, "aviso"); return; }
+        // a missão livre tem de terminar sem carga (senão o Atta nunca fica livre)
+        const comCarga = p.extras.find(b => typeof MissoesTela !== "undefined" && MissoesTela.terminaCarregada && MissoesTela.terminaCarregada(b.missao));
+        if (comCarga) { ui.aviso(`A missão ${comCarga.missao} (botão “${comCarga.rotulo}”) termina com carga: o Atta precisa descarregar antes de acabar.`, "aviso"); return; }
+        p.botoes = p.extras;
+        const probs = (p.fluxos || []).flatMap(f => Fluxos.problemasDoFluxo(p, f, ctx(previaPostos(p))).map(t => `${Fluxos.nomeFluxo(f)}: ${t}`));
+        if (probs.length && !(await ui.confirmar({ titulo: "Salvar com pendências?", texto: `Falta: ${probs.slice(0, 4).join("; ")}${probs.length > 4 ? "…" : ""}. Os botões destes fluxos ficam fora do tablet até completar.`, confirmar: "Salvar assim" }))) return;
         try {
             if (await Nuvem.salvarPosto(p, idAntigo)) {
                 selecionado = p.id;
                 rascunho = null;
-                ui.aviso(`Posto ${p.id} salvo.`, "sucesso");
+                ui.aviso(`Posto ${p.nome || p.id} salvo.`, "sucesso");
                 desenhar();
+                if (typeof Pendencias !== "undefined") Pendencias.atualizar();
             }
         } catch (e) {
             ui.aviso(`Não foi possível salvar o posto: ${Nuvem.traduzirErro(e)}`, "erro");
         }
+    }
+
+    async function mudarAtivo(ativo) {
+        const cru = (window.Nuvem ? Nuvem.postosCrus() : []).find(x => x.id === selecionado);
+        if (!cru) return;
+        if (!ativo && !(await ui.confirmar({ titulo: "Desativar o posto", texto: `O tablet do ${cru.nome || cru.id} deixa de pedir. Os pedidos antigos continuam no histórico.`, confirmar: "Desativar", perigo: true }))) return;
+        try {
+            await Nuvem.salvarPosto(Object.assign({}, cru, { ativo }), cru.id);
+            rascunho = null; desenhar();
+            ui.aviso(ativo ? "Posto reativado." : "Posto desativado.", "sucesso");
+        } catch (e) { ui.aviso(Nuvem.traduzirErro(e), "erro"); }
+    }
+
+    async function novoPosto() {
+        const planta = plantaPublicada();
+        const usadas = new Set(Despacho.postos().map(p => p.estacao || p.ponto));
+        const livres = Fluxos.estacoesDe(planta, "posto").filter(e => !usadas.has(e.id)).map(e => [e.id, e.nome ? `${e.nome} (${e.id})` : e.id]);
+        if (!livres.length) { ui.aviso("Toda estação de função “Posto de linha” já tem posto. Para um posto novo, crie a estação no editor da planta e publique: o posto nasce sozinho.", "info"); return; }
+        const v = await ui.formulario({ titulo: "Novo posto", texto: "Escolha a estação de linha. O posto ganha o nome dela (dá para mudar).", confirmar: "Criar",
+            campos: [{ nome: "estacao", rotulo: "Estação", opcoes: livres, valor: livres[0][0], largo: true }] });
+        if (!v) return;
+        await selecionar("");
+        if (selecionado !== "") return;
+        const e = Fluxos.estacao(planta, v.estacao);
+        const ids = new Set(Despacho.postos().map(p => p.id));
+        let id = String(e.id).slice(0, 16);
+        for (let k = 2; ids.has(id); k++) id = (String(e.id).slice(0, 13) + "-" + k).slice(0, 16);
+        rascunho = Fluxos.normalizarPosto({ id, nome: e.nome || e.id, estacao: e.id, fluxos: [], botoes: [], usuarios: [], permiteUrgente: false });
+        desenhar();
     }
 
     async function adicionarExemplos() {
@@ -446,18 +722,18 @@ const Postos = (function () {
         const planta = plantaPublicada();
         const faltam = ["KITS", "SUB1", "PR1", "SOLDA", "EXPED", "CNC1", "INSP", "MONT", "SUPER"].filter(id => !(planta.estacoes || []).some(e => e.id === id));
         const texto = [
-            novasMissoes.length ? `Missões: ${novasMissoes.map(m => m.id).join(", ")}.` : "",
+            novasMissoes.length ? `Missões livres: ${novasMissoes.map(m => m.id).join(", ")}.` : "",
             novosPostos.length ? `Postos: ${novosPostos.map(p => `${p.id} ${p.nome}`).join(", ")}.` : "",
             "Nada do que já existe é trocado (IDs repetidos ficam de fora).",
-            faltam.length ? `Atenção: sua planta não tem ${faltam.slice(0, 4).join(", ")}${faltam.length > 4 ? "…" : ""}; essas missões só funcionam na metalúrgica de exemplo (Planta › Exemplo), ou depois de você trocar os destinos.` : ""
+            faltam.length ? `Atenção: sua planta não tem ${faltam.slice(0, 4).join(", ")}${faltam.length > 4 ? "…" : ""}; os exemplos só funcionam na metalúrgica de exemplo (Planta › Exemplo).` : ""
         ].filter(Boolean).join(" ");
-        if (!await ui.confirmar({ titulo: "Adicionar exemplos do Despacho", texto, confirmar: "Adicionar" })) return;
+        if (!await ui.confirmar({ titulo: "Adicionar exemplos", texto, confirmar: "Adicionar" })) return;
         if (novasMissoes.length) {
             missoes.push(...novasMissoes);
             salvarMissoesNoNavegador();
             if (typeof renderizarListaMissoes === "function") renderizarListaMissoes();
         }
-        try { for (const p of novosPostos) await Nuvem.salvarPosto(p, null); } catch (e) { ui.aviso(`Postos: ${Nuvem.traduzirErro(e)}`, "erro"); }
+        try { if (novosPostos.length) await Nuvem.salvarPostos(novosPostos); } catch (e) { ui.aviso(`Postos: ${Nuvem.traduzirErro(e)}`, "erro"); }
         ui.aviso(`Adicionado: ${novasMissoes.length} missão(ões) e ${novosPostos.length} posto(s).`, "sucesso");
         desenhar();
     }
@@ -468,13 +744,13 @@ const Postos = (function () {
         const painel = e.target.closest("#postosLista .pc-painel");
         if (!painel || !rascunho) return;
         const c = e.target.dataset.campo;
-        const linha = e.target.closest("[data-botao]");
         lerPainel(painel);
+        const linha = e.target.closest("[data-botao]");
         if (c === "missao" && linha) {
-            const b = rascunho.botoes[Number(linha.dataset.botao)];
+            const b = rascunho.extras[Number(linha.dataset.botao)];
             if (b) { delete b.modelos; delete b.preferidos; delete b.soEstes; if (!b.rotulo) b.rotulo = Despacho.nomeMissao(b.missao); }
         }
-        if (["tipo", "missao", "modelo", "preferido", "ponto", "cMissao", "cVaga", "pnCor"].includes(c)) redesenharPainel();
+        if (["missao", "modelo", "preferido", "estacao", "fDe", "fParaPosto", "fPara", "fEspera", "cVaga", "cTag", "pnCor", "tOculto", "tGrande", "fNome", "fCircuito"].includes(c)) redesenharPainel();
         else { const est = painel.querySelector(".mt-estado"); if (est && selecionado !== "") { est.textContent = "alterações não salvas"; est.className = "mt-estado ambar"; } }
     });
     document.addEventListener("input", e => {
@@ -487,68 +763,92 @@ const Postos = (function () {
         if (!e.target.closest("#postos")) return;
         const item = e.target.closest("[data-pc-posto]");
         if (item) { selecionar(item.dataset.pcPosto); return; }
-        const f = e.target.closest("[data-pc-filtro]");
-        if (f) { filtroTipo = f.dataset.pcFiltro; desenhar(); return; }
+        const fi = e.target.closest("[data-pc-filtro]");
+        if (fi) { filtro = fi.dataset.pcFiltro; desenhar(); return; }
         const b = e.target.closest("[data-pc]");
         if (!b) return;
         const acao = b.dataset.pc;
         const painel = b.closest(".pc-painel");
-        if (acao === "novo") {
-            const usados = new Set(Despacho.postos().map(p => p.id));
-            let n = 1;
-            while (usados.has("P" + n)) n++;
-            await selecionar("");
-            if (selecionado !== "") return;
-            rascunho = { id: "P" + n, nome: "", ponto: "", tipo: "chamada", botoes: [{ rotulo: "Pedir kit", missao: "" }], permiteUrgente: false, usuarios: [], carrinhos: [] };
-            desenhar();
-            setTimeout(() => document.querySelector('#postosLista .pc-painel [data-campo="nome"]')?.focus(), 30);
-            return;
-        }
+        if (acao === "novo") { novoPosto(); return; }
         if (acao === "exemplos") { b.closest("details")?.removeAttribute("open"); adicionarExemplos(); return; }
+        if (acao === "irAlmox") { mudarTela("almoxarifado"); return; }
         if (!painel || !rascunho) return;
         lerPainel(painel);
-        if (acao === "maisPn") {
-            rascunho.partNumbers = (rascunho.partNumbers || []).concat([{ pn: "", nome: "", cor: "amarelo" }]).slice(0, 120);
-            redesenharPainel();
-            setTimeout(() => { const l = [...document.querySelectorAll('#postosLista [data-pn] [data-campo="pn"]')].pop(); l?.focus(); }, 30);
+        const bloco = b.closest(".pc-fluxo[data-fluxo]");
+        const f = bloco ? rascunho.fluxos[Number(bloco.dataset.fluxo)] : null;
+        if (acao === "maisFluxo") { adicionarFluxo(); return; }
+        if (acao === "abrirFluxo" && f) { if (abertos.has(f.id)) abertos.delete(f.id); else abertos.add(f.id); redesenharPainel(); return; }
+        if (acao === "tirarFluxo" && f) {
+            if (!(await ui.confirmar({ titulo: "Tirar o fluxo", texto: `Tirar o fluxo “${Fluxos.nomeFluxo(f)}” (${Fluxos.MODOS[f.modo].nome})? Os pedidos antigos dele continuam no histórico.`, confirmar: "Tirar", perigo: true }))) return;
+            rascunho.fluxos = rascunho.fluxos.filter(x => x !== f);
+            abertos.delete(f.id);
+            redesenharPainel(); return;
+        }
+        if (acao === "programar" && f) {
+            if (sujo() && !(await ui.confirmar({ titulo: "Programar sem salvar?", texto: "O posto tem mudanças não salvas. A programação usa o que está salvo.", confirmar: "Ir assim" }))) return;
+            const missao = f.modo === "troca" ? Programacao.TROCA : Fluxos.botoesDoFluxo(rascunho, f, ctx()).filter(x => !x.interno)[0]?.missao;
+            if (missao) Programacao.editar(rascunho.id, missao);
             return;
         }
-        if (acao === "tirarPn") { rascunho.partNumbers.splice(Number(b.closest("[data-pn]").dataset.pn), 1); redesenharPainel(); return; }
-        if (acao === "colarPns") {
+        if (acao === "maisCarrinho" && f) { f.carrinhos = (f.carrinhos || []).concat([{ id: "C" + ((f.carrinhos || []).length + 1), nome: `Carrinho ${(f.carrinhos || []).length + 1}`, vaga: "", tag: "" }]).slice(0, Fluxos.LIMITE_CARRINHOS); redesenharPainel(); return; }
+        if (acao === "tirarCarrinho" && f) {
+            const i = Number(b.closest("[data-carrinho]").dataset.carrinho);
+            f.carrinhos.splice(i, 1);
+            f.carrinhos.forEach((c, k) => { c.id = "C" + (k + 1); if (/^Carrinho \d+$/.test(c.nome)) c.nome = `Carrinho ${k + 1}`; });
+            redesenharPainel(); return;
+        }
+        if (acao === "maisPn" && f) {
+            f.partNumbers = (f.partNumbers || []).concat([{ pn: "", nome: "", cor: "amarelo" }]).slice(0, Fluxos.LIMITE_PNS);
+            redesenharPainel();
+            setTimeout(() => { const l = [...document.querySelectorAll(`#postosLista [data-fluxo-id="${f.id}"] [data-pn] [data-campo="pn"]`)].pop(); l?.focus(); }, 30);
+            return;
+        }
+        if (acao === "tirarPn" && f) { f.partNumbers.splice(Number(b.closest("[data-pn]").dataset.pn), 1); redesenharPainel(); return; }
+        if (acao === "colarPns" && f) {
             const v = await ui.formulario({ titulo: "Colar part numbers", texto: "Uma linha por item: part number; descrição; cor (a cor é opcional). Dá para colar direto de uma planilha.", confirmar: "Adicionar",
                 campos: [{ nome: "lista", rotulo: "Lista", tipo: "textarea", valor: "", largo: true, placeholder: "3922907; Anel de retenção; amarelo\n5541120; Bucha 12 mm; rosa" }] });
             if (!v) return;
             const novos = lerColagem(v.lista);
             if (!novos.length) { ui.aviso("Nenhum part number na lista.", "aviso"); return; }
-            const atuais = (rascunho.partNumbers || []).filter(i => i.pn);
+            const atuais = (f.partNumbers || []).filter(i => i.pn);
             const tem = new Set(atuais.map(i => i.pn));
-            rascunho.partNumbers = atuais.concat(novos.filter(i => !tem.has(i.pn))).slice(0, 120);
-            ui.aviso(`${rascunho.partNumbers.length - atuais.length} part numbers adicionados.`, "sucesso");
+            f.partNumbers = atuais.concat(novos.filter(i => !tem.has(i.pn))).slice(0, Fluxos.LIMITE_PNS);
+            ui.aviso(`${f.partNumbers.length - atuais.length} part numbers adicionados.`, "sucesso");
             redesenharPainel();
             return;
         }
-        if (acao === "maisBotao") { rascunho.botoes = (rascunho.botoes || []).concat([{ rotulo: "", missao: "" }]); redesenharPainel(); return; }
-        if (acao === "tirarBotao") { rascunho.botoes.splice(Number(b.closest("[data-botao]").dataset.botao), 1); abertoAtende = new Set(); redesenharPainel(); return; }
+        if (acao === "maisBotao") { rascunho.extras = (rascunho.extras || []).concat([{ rotulo: "", missao: "" }]); redesenharPainel(); return; }
+        if (acao === "tirarBotao") { rascunho.extras.splice(Number(b.closest("[data-botao]").dataset.botao), 1); abertoAtende = new Set([...abertoAtende].filter(k => !k.startsWith("b:"))); redesenharPainel(); return; }
         if (acao === "atende") {
-            const i = Number(b.closest("[data-atende]").dataset.atende);
-            if (abertoAtende.has(i)) abertoAtende.delete(i); else {
-                abertoAtende.add(i);
-                const bt = rascunho.botoes[i];
-                if (bt && !(bt.modelos || []).length) bt.modelos = modelosCompativeis(bt.missao).map(m => m.id);
+            const k = b.closest("[data-atende]").dataset.atende;
+            if (abertoAtende.has(k)) abertoAtende.delete(k);
+            else {
+                abertoAtende.add(k);
+                const alvo = k.startsWith("f:") ? rascunho.fluxos.find(x => x.id === k.slice(2)) : rascunho.extras[Number(k.slice(2))];
+                if (alvo && !(alvo.modelos || []).length) alvo.modelos = (k.startsWith("f:") ? modelosDoFluxo(rascunho, alvo) : modelosCompativeis(alvo.missao)).map(m => m.id);
             }
+            redesenharPainel(); return;
+        }
+        if (acao === "subirPeca" || acao === "descerPeca") {
+            const id = b.closest("[data-peca]").dataset.peca;
+            const ordem = pecasDoTablet(rascunho).map(x => x.id);
+            const i = ordem.indexOf(id), j = acao === "subirPeca" ? i - 1 : i + 1;
+            if (i < 0 || j < 0 || j >= ordem.length) return;
+            [ordem[i], ordem[j]] = [ordem[j], ordem[i]];
+            rascunho.tablet = Object.assign({}, rascunho.tablet || {}, { ordem });
             redesenharPainel(); return;
         }
         if (acao === "salvar") return salvar();
         if (acao === "descartar") { selecionado = Despacho.postos()[0]?.id || null; rascunho = null; desenhar(); return; }
+        if (acao === "desativar" || acao === "reativar") { b.closest("details")?.removeAttribute("open"); mudarAtivo(acao === "reativar"); return; }
         if (acao === "excluir") {
             const id = selecionado;
             b.closest("details")?.removeAttribute("open");
-            if (!await ui.confirmar({ titulo: "Excluir posto", texto: `Excluir o posto ${id}? Os pedidos antigos dele continuam no histórico.`, confirmar: "Excluir", perigo: true })) return;
+            if (!await ui.confirmar({ titulo: "Excluir posto", texto: `Excluir o posto ${id}? Os pedidos antigos dele continuam no histórico. Se a estação continuar na planta como “Posto de linha”, ele nasce de novo (vazio) na próxima publicação.`, confirmar: "Excluir", perigo: true })) return;
             try { await Nuvem.removerPosto(id); selecionado = null; rascunho = null; desenhar(); } catch (erro) { ui.aviso(Nuvem.traduzirErro(erro), "erro"); }
             return;
         }
         if (acao === "abrirTela") TelaPosto.abrir([selecionado]);
-        if (acao === "abrirMissao") { mudarTela("missoes"); setTimeout(() => MissoesTela.editar(b.dataset.missao), 50); }
     });
     // PIN do líder no modo local: fica em Configurações (0.38)
     document.getElementById("pinLiderLocal")?.addEventListener("change", e => {
@@ -567,17 +867,65 @@ const Postos = (function () {
     setTimeout(mostrarPinLocal, 0);
     window.aoMudarPostos = () => {
         if (document.getElementById("postos")?.classList.contains("ativa") && selecionado !== "") {
-            const salvo = Despacho.postos().find(p => p.id === selecionado);
-            const sujo = rascunho && salvo && JSON.stringify(normalizarParaComparar(salvo)) !== JSON.stringify(normalizarParaComparar(rascunho));
-            if (!sujo) rascunho = null;
+            if (!sujo()) rascunho = null;
             desenhar();
         }
         TelaPosto.desenhar();
     };
 
-    return { abrir, desenhar, modelosCompativeis, modulosDaMissao };
-})();
+    // 0.40: ao publicar a planta, cada estação "Posto de linha" sem posto ganha um (vazio);
+    // o posto cuja estação saiu (ou mudou de função) fica desativado, com o histórico.
+    let sincronizando = false;
+    async function sincronizarComPlanta(planta, mostrar) {
+        if (!window.Nuvem || typeof Fluxos === "undefined" || !planta || sincronizando) return;
+        const crus = Nuvem.postosCrus().map(p => Fluxos.normalizarPosto(p));
+        const r = Fluxos.aoPublicar(planta, crus);
+        if (!r.novos.length && !r.desativar.length && !r.reativar.length) return;
+        if (Nuvem.emNuvem() && !Nuvem.pode("administrar")) {
+            if (mostrar) ui.aviso(`${r.novos.length ? `${r.novos.length} estação(ões) de linha sem posto` : "Postos a atualizar"}: um administrador abre Operação › Postos para concluir.`, "info");
+            return;
+        }
+        const mudar = r.novos.concat(r.desativar.map(id => Object.assign({}, crus.find(p => p.id === id), { ativo: false })))
+            .concat(r.reativar.map(id => Object.assign({}, crus.find(p => p.id === id), { ativo: true })));
+        sincronizando = true;
+        try { await Nuvem.salvarPostos(mudar); }
+        catch (e) { ui.aviso(`Os postos da planta não foram atualizados: ${Nuvem.traduzirErro(e)}`, "erro"); return; }
+        finally { sincronizando = false; }
+        if (!mostrar) return;
+        const nomes = ids => ids.map(id => { const p = crus.find(x => x.id === id) || r.novos.find(x => x.id === id); return p ? p.nome || p.id : id; }).join(", ");
+        const partes = [];
+        if (r.novos.length) partes.push(`${r.novos.length} posto${r.novos.length > 1 ? "s" : ""} novo${r.novos.length > 1 ? "s" : ""}: ${r.novos.map(p => p.nome || p.id).join(", ")}. Falta dizer os fluxos de cada um.`);
+        if (r.desativar.length) partes.push(`Desativado${r.desativar.length > 1 ? "s" : ""} (a estação saiu da planta ou deixou de ser posto de linha): ${nomes(r.desativar)}. O histórico continua.`);
+        if (r.reativar.length) partes.push(`Reativado${r.reativar.length > 1 ? "s" : ""}: ${nomes(r.reativar)}.`);
+        if (!r.novos.length) { ui.aviso(partes.join(" "), "info"); return; }
+        if (await ui.confirmar({ titulo: "Postos da planta", texto: partes.join("\n\n"), confirmar: "Configurar agora", cancelar: "Depois" })) {
+            filtro = "sem";
+            if (typeof mudarTela === "function") mudarTela("postos");
+            setTimeout(() => abrir(r.novos[0].id), 30);
+        }
+    }
+    // a estação mudou de ID no editor da planta: o posto e os fluxos acompanham
+    async function renomearEstacao(antigo, novo) {
+        if (!window.Nuvem || typeof Fluxos === "undefined" || (Nuvem.emNuvem() && !Nuvem.pode("administrar"))) return;
+        const troca = v => (v === antigo ? novo : v);
+        const mudados = [];
+        Nuvem.postosCrus().forEach(p0 => {
+            const p = JSON.parse(JSON.stringify(p0));
+            const antes = JSON.stringify(p);
+            if (p.estacao) p.estacao = troca(p.estacao);
+            if (p.ponto) p.ponto = troca(p.ponto);
+            (p.fluxos || []).forEach(f => {
+                ["de", "para"].forEach(k => { if (f[k]) f[k] = troca(f[k]); });
+                (f.carrinhos || []).forEach(c => { if (c.vaga) c.vaga = troca(c.vaga); });
+            });
+            if (JSON.stringify(p) !== antes) mudados.push(p);
+        });
+        if (!mudados.length) return;
+        try { await Nuvem.salvarPostos(mudados); } catch (e) { ui.aviso(`Os postos não acompanharam a troca de ${antigo} para ${novo}: ${Nuvem.traduzirErro(e)}`, "erro"); }
+    }
 
+    return { abrir, desenhar, modelosCompativeis, modulosDaMissao, sincronizarComPlanta, renomearEstacao };
+})();
 
 /* ============================================================
    TELA DO POSTO (tablet)
@@ -615,7 +963,6 @@ const TelaPosto = (function () {
 
     const ehTablet = () => Boolean(window.Nuvem && Nuvem.emNuvem() && Nuvem.papel() === "posto");
     const precisaPin = () => Boolean(window.Nuvem && Nuvem.emNuvem() && !Nuvem.pode("urgente"));
-    const tipoDe = p => (p && TIPOS_POSTO[p.tipo] ? p.tipo : "chamada");
     const relativo = ms => (typeof tempoRelativo === "function" ? tempoRelativo(ms) : "");
 
     function meusPostos() {
@@ -684,7 +1031,7 @@ const TelaPosto = (function () {
         const pa = Despachante.prever(planta, ma, partida.id, partida.orientacaoChegada ?? 0);
         if (!pa.ok) return null;
         for (const b of posto.botoes || []) {
-            if (b === a || b.missao === a.missao) continue;
+            if (b === a || b.missao === a.missao || b.interno) continue;
             const mb = obterMissaoPorId(b.missao);
             if (!mb) continue;
             const pb = Despachante.prever(planta, mb, pa.fim, null);
@@ -701,9 +1048,15 @@ const TelaPosto = (function () {
 
     function statusPedido(p, posto) {
         const agv = p.agv ? agvs[p.agv] : null;
+        if (p.estado === "preparando") {
+            if (p.falta) return { titulo: "Falta material no almoxarifado", detalhe: p.falta, cor: "vermelho", falta: true };
+            const adiado = p.adiadoAte && p.adiadoAte > Date.now();
+            return { titulo: "No almoxarifado", detalhe: adiado ? `sendo preparado · previsto ${new Date(p.adiadoAte).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}` : "sendo preparado", cor: p.parada ? "vermelho" : "ambar" };
+        }
         if (p.estado === "pendente") {
             const n = posicaoNaFila(p);
-            return { titulo: "Esperando um Atta", detalhe: n ? `${n}º na fila${p.urgente ? " · urgente" : ""}` : (p.urgente ? "urgente" : ""), cor: p.urgente ? "vermelho" : "cinza" };
+            const marca = p.parada ? "linha parada" : p.urgente ? "urgente" : "";
+            return { titulo: "Esperando um Atta", detalhe: n ? `${n}º na fila${marca ? " · " + marca : ""}` : marca, cor: p.urgente || p.parada ? "vermelho" : "cinza" };
         }
         const chegou = agv && nosDoPosto(posto).has(agv.pontoAtual) && p.estado === "em_execucao";
         if (chegou) return { titulo: `Atta ${p.agv} chegou`, detalhe: "no posto", cor: "verde", chegou: true };
@@ -723,23 +1076,28 @@ const TelaPosto = (function () {
     }
     function acoesPedido(aberto, posto, i) {
         const it = [];
-        if (aberto && aberto.estado === "pendente" && posto.permiteUrgente && !aberto.urgente && (precisaPin() || !window.Nuvem || Nuvem.pode("urgente") || Nuvem.pode("pedir")))
+        if (aberto && ["pendente", "preparando"].includes(aberto.estado) && posto.permiteUrgente && !aberto.urgente && (precisaPin() || !window.Nuvem || Nuvem.pode("urgente") || Nuvem.pode("pedir")))
             it.push(`<button type="button" data-posto="urgente" data-id="${aberto.id}">Tornar urgente</button>`);
-        if (aberto && aberto.estado === "pendente") it.push(`<button type="button" data-posto="cancelar" data-id="${aberto.id}">Cancelar o pedido</button>`);
+        if (aberto && ["pendente", "preparando"].includes(aberto.estado)) it.push(`<button type="button" data-posto="cancelar" data-id="${aberto.id}">Cancelar o pedido</button>`);
         if (aberto) it.push(`<button type="button" data-posto="maisUm" data-posto-id="${esc(posto.id)}" data-botao="${i}">Pedir mais um</button>`);
         else if (posto.permiteUrgente) it.push(`<button type="button" data-posto="pedirUrgente" data-posto-id="${esc(posto.id)}" data-botao="${i}">Pedir como urgente</button>`);
-        if (typeof Programacao !== "undefined" && Programacao.acoesTablet) it.push(...Programacao.acoesTablet(posto, posto.botoes[i], i));
+        const b = posto.botoes[i];
+        if (b && typeof Programacao !== "undefined" && Programacao.acoesTablet) it.push(...Programacao.acoesTablet(posto, b, i, b.missao));
         return it;
     }
     const linhaAuto = (posto, b, i) => (typeof Programacao !== "undefined" ? Programacao.htmlTablet(posto, b, i) : "");
 
     /* ---------------- CHAMADA: botões grandes com o desenho do módulo ---------------- */
 
-    function htmlChamada(posto, pedidos) {
+    const rotuloDe = (posto, b) => (posto.tablet && posto.tablet.nomes && posto.tablet.nomes[b.missao]) || b.rotulo;
+    function htmlChamada(posto, pedidos, lista) {
         const ativos = pedidos.filter(p => Despacho.ESTADOS_ATIVOS.includes(p.estado));
         const recentes = pedidos.filter(p => p.estado === "concluido" && Date.now() - (p.concluidoEm || 0) < 60000);
         const guardados = typeof Despacho.guardados === "function" ? Despacho.guardados().filter(g => g.posto === posto.id) : [];
-        return (posto.botoes || []).map((b, i) => {
+        const botoes = lista || (posto.botoes || []).filter(b => !b.interno);
+        return botoes.map(b0 => {
+            const i = posto.botoes.indexOf(b0);
+            const b = Object.assign({}, b0, { rotulo: rotuloDe(posto, b0) });
             const aberto = ativos.filter(p => p.missao === b.missao).sort((x, y) => y.id - x.id)[0];
             const guardado = guardados.filter(g => g.missao === b.missao).sort((x, y) => y.em - x.em)[0];
             const missao = obterMissaoPorId(b.missao);
@@ -769,10 +1127,10 @@ const TelaPosto = (function () {
                 ${linhaAuto(posto, b, i)}
                 ${junto ? `<label class="posto-junto"><input type="checkbox" data-junto="${esc(posto.id)}|${i}" ${juntos.has(posto.id + "|" + i) ? "checked" : ""}><span>+ ${esc(junto.rotulo)} na mesma viagem</span></label>` : ""}
             </div>`;
-        }).join("") || `<p class="suave">Este posto não tem botões. Configure em Operação › Postos.</p>`;
+        }).join("") || `<p class="suave">Sem botões. Configure em Operação › Postos.</p>`;
     }
 
-    /* ---------------- TROCA: os dois carrinhos ---------------- */
+    /* ---------------- TROCA: os carrinhos que revezam (1 a 4) ---------------- */
 
     function lerEmUso() { try { return JSON.parse(localStorage.getItem("trocaEmUso") || "{}"); } catch (e) { return {}; } }
     function gravarEmUso(posto, carrinho) {
@@ -789,42 +1147,48 @@ const TelaPosto = (function () {
     function estadoCarrinho(posto, c, pedidos) {
         const meus = pedidos.filter(p => p.missao === c.missao || p.missao === c.devolver).sort((a, b) => b.id - a.id);
         const ult = meus[0];
-        if (!ult || ult.estado === "cancelado" || ult.estado === "erro") return { onde: "vaga", pedido: null };
+        if (!ult || ["cancelado", "falhou", "erro"].includes(ult.estado)) return { onde: "vaga", pedido: null };
         const levar = ult.missao === c.missao;
         const ativo = Despacho.ESTADOS_ATIVOS.includes(ult.estado);
         if (levar && ativo) return { onde: ult.estado === "pendente" ? "chamado" : "indo", pedido: ult };
-        if (levar) return { onde: "supermercado", pedido: ult };
+        if (levar) return { onde: "supermercado", pedido: null };
+        if (ult.estado === "preparando") return { onde: "supermercado", pedido: ult };
         if (ativo) return { onde: "voltando", pedido: ult };
         return { onde: "vaga", pedido: ult, voltou: ult.concluidoEm };
     }
 
     function htmlTroca(posto, pedidos) {
         const cs = posto.carrinhos || [];
-        if (cs.length < 2) return `<p class="suave">Este posto de troca não tem os dois carrinhos configurados (Operação › Postos).</p>`;
+        if (!cs.length) return `<p class="suave">Sem carrinhos configurados (Operação › Postos).</p>`;
         const emUso = emUsoDe(posto);
         const est = cs.map(c => estadoCarrinho(posto, c, pedidos));
         const naVaga = cs.filter((c, i) => est[i].onde === "vaga").map(c => c.id);
-        // em uso: o marcado, se estiver na vaga; senão, o que está na vaga
+        // em uso: o marcado, se estiver na vaga; senão, o primeiro que está na vaga
         const usando = naVaga.includes(emUso) ? emUso : naVaga[0] || null;
-        return `<div class="tp-troca">${cs.map((c, i) => {
+        return `<div class="tp-troca n${cs.length}">${cs.map((c, i) => {
             const e = est[i];
             const n = i + 1;
-            const outro = cs[1 - i], eOutro = est[1 - i];
+            const proximo = cs.find((x, k) => x.id !== c.id && est[k].onde === "vaga");
             let visual = "cheio", titulo = "", sub = "", cor = "";
             if (e.onde === "vaga") {
                 if (c.id === usando) { visual = "uso"; titulo = "Em uso"; cor = "azul"; sub = "quando acabar, peça a troca"; }
                 else { visual = "cheio"; titulo = "Cheio, esperando"; cor = "verde"; sub = e.voltou ? `chegou ${relativo(e.voltou)}` : "pronto para usar"; }
-            } else if (e.onde === "chamado") { visual = "uso"; titulo = "Esperando o Atta"; cor = "ambar"; sub = (() => { const q = posicaoNaFila(e.pedido); return q ? `${q}º na fila` : ""; })(); }
+            } else if (e.onde === "chamado") { visual = "uso"; titulo = "Esperando o Atta"; cor = e.pedido.parada || e.pedido.urgente ? "vermelho" : "ambar"; sub = (() => { const q = posicaoNaFila(e.pedido); return `${q ? `${q}º na fila` : ""}${e.pedido.parada ? " · linha parada" : e.pedido.urgente ? " · urgente" : ""}`; })(); }
             else if (e.onde === "indo") { visual = "indo"; titulo = "Indo para o supermercado"; cor = "cinza"; const s = statusPedido(e.pedido, posto); sub = s.chegou ? `Atta ${e.pedido.agv} pegando` : `Atta ${e.pedido.agv || ""}`; }
-            else if (e.onde === "supermercado") { visual = "fora"; titulo = "No supermercado"; cor = "cinza"; sub = "sendo abastecido"; }
+            else if (e.onde === "supermercado") {
+                visual = "fora";
+                const s = e.pedido ? statusPedido(e.pedido, posto) : null;
+                titulo = s && s.falta ? "Falta material" : "No supermercado"; cor = s && s.falta ? "vermelho" : "cinza"; sub = s ? s.detalhe : "sendo abastecido";
+            }
             else if (e.onde === "voltando") { visual = "voltando"; titulo = "Voltando cheio"; cor = "azul"; const s = statusPedido(e.pedido, posto); sub = s.detalhe || s.titulo; }
             const podeTrocar = e.onde === "vaga" && c.missao;
+            const iBotao = (posto.botoes || []).findIndex(b => b.missao === (e.pedido ? e.pedido.missao : c.missao));
             return `<div class="tp-carrinho ${cor} ${c.id === usando ? "usando" : ""}">
                 <div class="tp-carrinho-desenho">${desenhoCarrinho(n, visual)}${visual === "indo" ? `<span class="tp-seta sai">→ supermercado</span>` : visual === "voltando" ? `<span class="tp-seta vem">← voltando</span>` : ""}</div>
                 <div class="tp-carrinho-txt"><b>${esc(c.nome || "Carrinho " + n)}</b><span class="tp-status">${esc(titulo)}</span><small>${esc(sub)}</small></div>
-                ${podeTrocar ? `<button type="button" class="tp-botao tp-botao-troca" data-posto="trocar" data-posto-id="${esc(posto.id)}" data-carrinho="${esc(c.id)}"><span class="tp-botao-txt"><b>Trocar o ${esc(c.nome || "Carrinho " + n)}</b><small>o Atta leva este vazio${eOutro.onde === "vaga" ? ` · o ${esc(outro.nome)} fica em uso` : ""}</small></span></button>` : ""}
+                ${podeTrocar ? `<button type="button" class="tp-botao tp-botao-troca" data-posto="trocar" data-posto-id="${esc(posto.id)}" data-carrinho="${esc(c.id)}"><span class="tp-botao-txt"><b>${esc(rotuloDe(posto, { missao: c.missao, rotulo: `Trocar o ${c.nome || "Carrinho " + n}` }))}</b><small>o Atta leva este vazio${proximo && c.id === usando ? ` · o ${esc(proximo.nome)} fica em uso` : ""}</small></span></button>` : ""}
                 ${e.onde === "vaga" && c.id !== usando ? `<button type="button" class="btn-link tp-usando" data-posto="usando" data-posto-id="${esc(posto.id)}" data-carrinho="${esc(c.id)}">Estou usando este</button>` : ""}
-                ${e.pedido && Despacho.ESTADOS_ATIVOS.includes(e.pedido.estado) ? htmlMais(acoesPedido(e.pedido, posto, (posto.botoes || []).findIndex(b => b.missao === e.pedido.missao))) : ""}
+                ${e.pedido && Despacho.ESTADOS_ATIVOS.includes(e.pedido.estado) && iBotao >= 0 ? htmlMais(acoesPedido(e.pedido, posto, iBotao)) : ""}
             </div>`;
         }).join("")}</div>
         ${typeof Programacao !== "undefined" && Programacao.htmlTabletTroca ? Programacao.htmlTabletTroca(posto) : ""}`;
@@ -855,7 +1219,7 @@ const TelaPosto = (function () {
         return melhor;
     }
 
-    function htmlTransferencia(posto, pedidos) {
+    function htmlTransferencia(posto, pedidos, f) {
         const v = quemVem(posto);
         if (v && v.aqui) passagens[posto.id] = Date.now();
         const ultima = passagens[posto.id];
@@ -880,7 +1244,7 @@ const TelaPosto = (function () {
             <div class="tp-transf-txt"><span class="tp-status">${esc(titulo)}</span><small>${esc(sub)}</small>
                 <small class="suave">${ultima ? `última passagem ${relativo(ultima)}` : ""}${ultima && prox && v ? " · " : ""}${prox && v ? `próxima rota ${prox}` : ""}</small></div>
         </div>
-        ${(posto.botoes || []).length ? `<div class="tp-botoes">${htmlChamada(posto, pedidos)}</div>` : ""}`;
+        ${f ? htmlReposicaoResumo(posto, f) : ""}`;
     }
 
     /* ---------------- REPOSIÇÃO (0.39): marcar o que acabou e pedir bandejas ---------------- */
@@ -890,9 +1254,9 @@ const TelaPosto = (function () {
     const filtroRep = new Map();     // posto -> texto da busca
     let enviandoRep = false;
 
-    function statusReposicao(posto) {
+    function statusReposicao(posto, modo) {
         if (typeof Almox === "undefined") return [];
-        const rs = Almox.reposicoes().filter(r => r.posto === posto.id);
+        const rs = Almox.reposicoes().filter(r => r.posto === posto.id && (!modo || (r.modo || "reposicao") === modo));
         const ativos = rs.filter(r => ["aberto", "no_carrinho", "na_rua"].includes(r.estado));
         const recente = rs.filter(r => r.estado === "entregue" && Date.now() - (r.entregueEm || 0) < 10 * 60000).sort((a, b) => b.entregueEm - a.entregueEm)[0];
         const canc = rs.filter(r => r.estado === "cancelado" && Date.now() - (r.criadoEm || 0) < 30 * 60000 && r.origem === "tablet").slice(-1)[0];
@@ -908,9 +1272,15 @@ const TelaPosto = (function () {
             const ps = via ? Almox.paradas(via) : [];
             const meu = ps.findIndex(p => p.posto === r.posto);
             const antes = ps.slice(0, Math.max(0, meu)).filter(p => via.entregues < p.inicio + p.bandejas).length;
-            titulo = `${via?.agv ? "Atta " + via.agv : "O Atta"} a caminho`; detalhe = antes ? `${antes} posto${antes > 1 ? "s" : ""} antes deste` : "você é o próximo"; cor = "azul"; passo = 2;
+            const posto = Despacho.postos().find(p => p.id === r.posto);
+            const v = posto && via?.agv ? quemVem(posto) : null;
+            const eta = v && v.agv.id === via.agv ? (v.aqui ? "chegou" : `chega em cerca de ${Despacho.textoTempo(Math.max(60, Math.round(v.s / 60) * 60))}`) : "";
+            titulo = `${via?.agv ? "Atta " + via.agv : "O Atta"} a caminho`; detalhe = [antes ? `${antes} posto${antes > 1 ? "s" : ""} antes deste` : "você é o próximo", eta].filter(Boolean).join(" · "); cor = "azul"; passo = 2;
         } else if (r.estado === "entregue") { titulo = "Entregue"; detalhe = `às ${hm(r.entregueEm)} · ${r.bandejas} bandeja${r.bandejas > 1 ? "s" : ""}`; cor = "verde"; passo = 3; }
         else { titulo = "Pedido cancelado"; detalhe = r.motivo || ""; cor = "vermelho"; passo = -1; }
+        if (r.estado === "aberto" && r.falta) { titulo = "Falta material no almoxarifado"; detalhe = r.falta; cor = "vermelho"; }
+        const marca = r.parada ? "linha parada" : r.urgente ? "urgente" : "";
+        if (marca && passo >= 0 && passo < 3) { detalhe = `${marca} · ${detalhe}`; if (cor !== "vermelho") cor = "vermelho"; }
         const etapas = ["Pedido", "No carrinho", "A caminho", "Entregue"];
         return `<div class="tp-rep-status ${cor}">
             <div class="tp-rep-st-cab"><b>${esc(titulo)}</b><span>${esc(detalhe)}</span></div>
@@ -922,13 +1292,13 @@ const TelaPosto = (function () {
     function htmlPns(posto, vis, marc) {
         return vis.map(i => `<button type="button" class="tp-pn ${marc.has(i.pn) ? "marcado" : ""}" style="--cor:${corCartao(i.cor)}" data-posto="pn" data-posto-id="${esc(posto.id)}" data-pn="${esc(i.pn)}" aria-pressed="${marc.has(i.pn)}"><b>${esc(i.pn)}</b>${i.nome ? `<small>${esc(i.nome)}</small>` : ""}</button>`).join("") || `<p class="suave">Nada encontrado.</p>`;
     }
-    function htmlReposicao(posto) {
+    function htmlReposicao(posto, f) {
         const pns = posto.partNumbers || [];
         const marc = marcadosRep.get(posto.id) || new Set();
         const n = bandejasRep.get(posto.id) || 1;
         const filtro = (filtroRep.get(posto.id) || "").toLowerCase();
         const vis = pns.filter(i => !filtro || `${i.pn} ${i.nome || ""}`.toLowerCase().includes(filtro));
-        const status = statusReposicao(posto);
+        const status = statusReposicao(posto, f ? f.modo : null);
         const aberto = status.find(r => r.estado === "aberto");
         return `<div class="tp-rep">
             <div class="tp-rep-esq">
@@ -941,12 +1311,32 @@ const TelaPosto = (function () {
                 <div class="tp-rep-qtd"><span>Bandejas</span>
                     <div class="tp-stepper"><button type="button" data-posto="bandejas" data-posto-id="${esc(posto.id)}" data-d="-1" aria-label="Menos" ${n <= 1 ? "disabled" : ""}>−</button><b aria-live="polite">${n}</b><button type="button" data-posto="bandejas" data-posto-id="${esc(posto.id)}" data-d="1" aria-label="Mais" ${n >= 4 ? "disabled" : ""}>+</button></div>
                     <small class="suave">uma bandeja por encosto</small></div>
-                <button type="button" class="tp-rep-pedir" data-posto="pedirRep" data-posto-id="${esc(posto.id)}" ${enviandoRep ? "disabled" : ""}>${aberto ? "Juntar ao pedido aberto" : "Pedir reposição"}</button>
+                <button type="button" class="tp-rep-pedir" data-posto="pedirRep" data-posto-id="${esc(posto.id)}" data-fluxo="${esc(f ? f.id : "")}" ${enviandoRep ? "disabled" : ""}>${aberto ? "Juntar ao pedido aberto" : "Pedir reposição"}</button>
+                ${posto.permiteUrgente && !aberto ? `<button type="button" class="btn tp-rep-urgente" data-posto="pedirRepUrgente" data-posto-id="${esc(posto.id)}" data-fluxo="${esc(f ? f.id : "")}" ${enviandoRep ? "disabled" : ""}>Pedir como urgente</button>` : ""}
                 ${status.map(linhaStatusRep).join("")}
             </div>
         </div>`;
     }
-    async function pedirReposicao(posto) {
+    // o cartão pequeno da reposição: o estado e o botão que abre a tela cheia
+    function htmlReposicaoResumo(posto, f) {
+        const status = statusReposicao(posto, f.modo);
+        const ultimo = status[0];
+        const pode = f.modo === "reposicao";
+        return `<div class="tp-rep-resumo">
+            ${ultimo ? linhaStatusRep(ultimo) : `<p class="suave">${pode ? "Nada pedido agora." : "Nenhuma entrega agora."}</p>`}
+            ${status.length > 1 ? `<small class="suave">mais ${status.length - 1} pedido${status.length > 2 ? "s" : ""}</small>` : ""}
+            ${pode || (posto.partNumbers || []).length ? `<button type="button" class="tp-rep-pedir" data-posto="abrirRep" data-posto-id="${esc(posto.id)}" data-fluxo="${esc(f.id)}">${pode ? "Pedir reposição" : "Pedir material"}</button>` : ""}
+        </div>`;
+    }
+    function htmlRepCheia(posto, f) {
+        return `<div class="tp-rep-cheia" role="dialog" aria-modal="true" aria-labelledby="tpRepTit">
+            <header class="tp-rep-cheia-cab"><h2 id="tpRepTit">${esc(Fluxos.nomeFluxo(f))} · ${esc(posto.nome)}</h2>
+                <button type="button" class="btn" data-posto="fecharRep">Voltar</button></header>
+            ${htmlReposicao(posto, f)}
+        </div>`;
+    }
+
+    async function pedirReposicao(posto, opcoes = {}) {
         if (typeof Almox === "undefined") return;
         const marc = marcadosRep.get(posto.id) || new Set();
         const itens = (posto.partNumbers || []).filter(i => marc.has(i.pn));
@@ -954,24 +1344,120 @@ const TelaPosto = (function () {
         if (!itens.length && !await ui.confirmar({ titulo: "Pedir sem marcar os itens?", texto: `Pedir ${n} bandeja${n > 1 ? "s" : ""} sem dizer o que acabou? O almoxarifado não vai saber o que separar.`, confirmar: "Pedir assim" })) return;
         enviandoRep = true; desenhar();
         const idem = (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random()).slice(0, 40);
-        const r = await Almox.pedirReposicao(posto.id, n, itens, ehTablet() ? "tablet" : "almoxarifado", idem);
+        const r = await Almox.pedirReposicao(posto.id, n, itens, ehTablet() ? "tablet" : "almoxarifado", idem, { fluxo: opcoes.fluxo || "", urgente: Boolean(opcoes.urgente), pin: opcoes.pin ?? null });
         enviandoRep = false;
         if (!r.ok) { ui.aviso(r.erro, "erro"); desenhar(); return; }
         marcadosRep.delete(posto.id); bandejasRep.delete(posto.id);
-        ui.aviso(r.juntou ? "Juntou ao pedido que já estava aberto." : "Pedido enviado ao almoxarifado.", "sucesso");
+        ui.aviso(r.juntou ? "Juntou ao pedido que já estava aberto." : opcoes.urgente ? "Pedido urgente enviado: o almoxarifado vê no topo, com som." : "Pedido enviado ao almoxarifado.", "sucesso");
+        repAberta = null;
         desenhar();
     }
 
-    /* ---------------- o posto inteiro ---------------- */
+    /* ---------------- o posto inteiro: um cartão por fluxo (0.40) ---------------- */
 
-    function htmlPosto(posto) {
-        const pedidos = Despacho.lista().filter(p => p.posto === posto.id);
-        const t = tipoDe(posto);
-        const corpo = t === "troca" ? htmlTroca(posto, pedidos) : t === "reposicao" ? htmlReposicao(posto) : t === "transferencia" ? htmlTransferencia(posto, pedidos) : `<div class="tp-botoes">${htmlChamada(posto, pedidos)}</div>`;
-        return `<section class="posto-painel tp-painel tp-tipo-${t}" data-painel="${esc(posto.id)}" aria-label="Posto ${esc(posto.nome)}">
-            <header class="posto-cabecalho"><h2>${esc(posto.nome)}</h2><span class="posto-id">${esc(posto.id)}</span></header>
-            ${corpo}
+    let repAberta = null;        // "posto|fluxo" com a reposição em tela cheia
+
+    // o que está acontecendo no fluxo (o cartão cresce e sobe)
+    function fluxoAtivo(posto, f, pedidos) {
+        if (f.modo === "reposicao" || f.modo === "transferencia") {
+            if (f.modo === "transferencia") { const v = quemVem(posto); if (v && (v.aqui || v.s < 180)) return true; }
+            return statusReposicao(posto, f.modo).some(r => ["aberto", "no_carrinho", "na_rua"].includes(r.estado));
+        }
+        const ms = new Set((posto.botoes || []).filter(b => b.fluxo === f.id).map(b => b.missao));
+        return pedidos.some(p => ms.has(p.missao) && Despacho.ESTADOS_ATIVOS.includes(p.estado));
+    }
+    function cartaoFluxo(posto, f, pedidos) {
+        if (f.modo === "troca") return htmlTroca(posto, pedidos);
+        if (f.modo === "reposicao") return htmlReposicaoResumo(posto, f);
+        if (f.modo === "transferencia") return htmlTransferencia(posto, pedidos, f);
+        return `<div class="tp-botoes">${htmlChamada(posto, pedidos, (posto.botoes || []).filter(b => b.fluxo === f.id && !b.interno))}</div>`;
+    }
+
+    function htmlPosto(posto, previa) {
+        const pedidos = previa ? [] : Despacho.lista().filter(p => p.posto === posto.id);
+        const t = posto.tablet || {};
+        const ocultos = new Set(t.ocultos || []), grandes = new Set(t.grandes || []);
+        const ordem = t.ordem || [];
+        const pos = id => { const k = ordem.indexOf(id); return k < 0 ? 99 : k; };
+        // 1 fluxo de troca por posto (os carrinhos do posto "vivo" são os dele)
+        const fluxos = (posto.fluxos || []).filter(f => !ocultos.has(f.id))
+            .filter(f => f.modo !== "troca" || f.id === (posto.carrinhos[0] || {}).fluxo)
+            .filter(f => f.modo === "reposicao" || f.modo === "transferencia" || (posto.botoes || []).some(b => b.fluxo === f.id));
+        const extras = (posto.botoes || []).filter(b => !b.gerado);
+        const cartoes = fluxos.map(f => ({ id: f.id, f, sentido: Fluxos.MODOS[f.modo].sentido, nome: Fluxos.nomeFluxo(f), modo: f.modo, ativo: !previa && fluxoAtivo(posto, f, pedidos) }));
+        if (extras.length && !ocultos.has("extras")) cartoes.push({ id: "extras", sentido: "outros", nome: "Outros", modo: "chamada",
+            ativo: !previa && pedidos.some(p => extras.some(b => b.missao === p.missao) && Despacho.ESTADOS_ATIVOS.includes(p.estado)) });
+        cartoes.sort((a, b) => (b.ativo - a.ativo) || (pos(a.id) - pos(b.id)));
+        const so1 = cartoes.length === 1;
+        const html = c => {
+            const corpo = c.f ? cartaoFluxo(posto, c.f, pedidos) : `<div class="tp-botoes">${htmlChamada(posto, pedidos, extras)}</div>`;
+            const grande = so1 || c.ativo || grandes.has(c.id);
+            return `<article class="tp-fluxo ${grande ? "grande" : "compacto"} ${c.ativo ? "ativo" : ""} tp-modo-${c.modo}" data-cartao="${esc(c.id)}">
+                <header class="tp-fluxo-cab"><span class="tp-fluxo-desenho">${DESENHO_TIPO[c.modo] || ""}</span><b>${esc(c.nome)}</b>${c.f && Fluxos.MODOS[c.modo].nome !== c.nome ? `<small>${esc(Fluxos.MODOS[c.modo].nome)}</small>` : ""}</header>
+                ${corpo}
+            </article>`;
+        };
+        const grupos = [["chega", "Receber"], ["sai", "Enviar"], ["outros", "Outros botões"]].map(([k, titulo]) => [titulo, cartoes.filter(c => c.sentido === k)]).filter(([, l]) => l.length);
+        // o ativo sobe: o grupo dele vem primeiro
+        grupos.sort((a, b) => (b[1].some(c => c.ativo) - a[1].some(c => c.ativo)));
+        const corpo = cartoes.length
+            ? grupos.map(([titulo, l]) => `<div class="tp-grupo">${grupos.length > 1 ? `<h3 class="tp-grupo-tit">${titulo}</h3>` : ""}${l.map(html).join("")}</div>`).join("")
+            : `<p class="suave">Este posto ainda não tem fluxos. Configure em Operação › Postos.</p>`;
+        const parada = !previa && pedidos.find(p => p.parada && Despacho.ESTADOS_ATIVOS.includes(p.estado));
+        const podeParar = posto.permiteUrgente && !previa && fluxos.some(f => Fluxos.MODOS[f.modo].sentido === "chega" || f.modo === "entre_postos" || f.modo === "retirada");
+        return `<section class="posto-painel tp-painel ${parada ? "linha-parada" : ""}" data-painel="${esc(posto.id)}" aria-label="Posto ${esc(posto.nome)}">
+            <header class="posto-cabecalho"><h2>${esc(posto.nome)}</h2><span class="posto-id">${esc(posto.id)}</span>
+                ${parada ? `<span class="tp-parada-tag" role="status">Linha parada há ${Despacho.textoTempo(Math.round((Date.now() - parada.paradaEm) / 1000))}</span>` : ""}
+                ${podeParar && !parada ? `<button type="button" class="tp-btn-parada" data-posto="linhaParada" data-posto-id="${esc(posto.id)}">Linha parada</button>` : ""}</header>
+            <div class="tp-cartoes">${corpo}</div>
         </section>`;
+    }
+    // prévia para o cadastro (sem pedidos, sem cliques)
+    function htmlPrevia(posto) {
+        return `<div class="tp-previa" inert aria-hidden="true"><div class="tp-previa-tela">${htmlPosto(posto, true)}</div></div>`;
+    }
+
+    // Linha parada: o líder escolhe o fluxo (se houver mais de um) e digita o PIN
+    async function linhaParada(posto) {
+        const fluxos = (posto.fluxos || []).filter(f => (posto.botoes || []).some(b => b.fluxo === f.id) || f.modo === "reposicao" || f.modo === "transferencia")
+            .filter(f => f.modo !== "troca" || f.id === (posto.carrinhos[0] || {}).fluxo);
+        if (!fluxos.length) return;
+        let f = fluxos[0];
+        if (fluxos.length > 1) {
+            const v = await ui.formulario({ titulo: "Linha parada", texto: "Por falta de qual material?", confirmar: "Continuar",
+                campos: [{ nome: "fluxo", rotulo: "Material", tipo: "radio", valor: f.id, opcoes: fluxos.map(x => [x.id, Fluxos.nomeFluxo(x), Fluxos.MODOS[x.modo].nome]) }] });
+            if (!v) return;
+            f = fluxos.find(x => x.id === v.fluxo) || f;
+        }
+        const executar = async pin => {
+            let r;
+            if (f.modo === "reposicao" || f.modo === "transferencia") {
+                r = typeof Almox !== "undefined" && Almox.linhaParada ? await Almox.linhaParada(posto.id, f.id, pin) : { ok: false, erro: "Almoxarifado indisponível." };
+            } else {
+                // troca: o pedido aberto do fluxo (de preferência o "trazer cheio", que é o material
+                // chegando); sem pedido aberto, a troca do carrinho em uso (é ele que acabou).
+                // Os outros modos: o botão do fluxo.
+                let missao = (posto.botoes || []).find(b => b.fluxo === f.id && !b.interno)?.missao;
+                if (f.modo === "troca") {
+                    const doFluxo = new Set((posto.botoes || []).filter(b => b.fluxo === f.id).map(b => b.missao));
+                    const abertos = Despacho.lista().filter(p => p.posto === posto.id && doFluxo.has(p.missao) && Despacho.ESTADOS_ATIVOS.includes(p.estado));
+                    const aberto = abertos.find(p => /-T\d$/.test(p.missao)) || abertos[0];
+                    if (aberto) missao = aberto.missao;
+                    else { const c = posto.carrinhos.find(x => x.id === emUsoDe(posto)) || posto.carrinhos[0]; if (c) missao = c.missao; }
+                }
+                r = await Despacho.linhaParada({ posto: posto.id, missao, pin });
+            }
+            if (r.ok) { ui.aviso(`Linha parada marcada (${Fluxos.nomeFluxo(f)}). O pedido passa na frente de todos e o tempo está sendo contado.`, "sucesso"); bip(2); }
+            else ui.aviso(r.erro, "erro");
+            desenhar();
+        };
+        if (!precisaPin() && window.Nuvem && Nuvem.emNuvem()) {
+            if (await ui.confirmar({ titulo: `Linha parada · ${Fluxos.nomeFluxo(f)}`, texto: "O pedido vai para o topo de tudo (acima de urgente) e o tempo até a entrega é contado nos indicadores. Fica registrado quem marcou.", confirmar: "Marcar linha parada", perigo: true })) executar(null);
+            return;
+        }
+        pinAberto = { titulo: `Linha parada · ${Fluxos.nomeFluxo(f)}`, texto: "Peça para um líder digitar o PIN. O pedido vai para o topo de tudo.", executar };
+        pinDigitado = "";
+        desenharPin();
     }
 
     /* ---------------- o que pede atenção: confirmação e aviso em tela cheia ---------------- */
@@ -986,7 +1472,9 @@ const TelaPosto = (function () {
             if (!posto) return;
             const chave = `${agv.id}|${agv.missaoAtual}|${agv.etapaMissao}`;
             if ((adiadas.get(chave) || 0) > Date.now()) return;
-            r.push({ agv, posto, chave, mensagem: mensagemDaEtapa(agv, "AGUARDAR_CONFIRMACAO") || "Confirmar" });
+            const semEncosto = encostoFalhou[agv.id] && Date.now() - encostoFalhou[agv.id] < 15 * 60000;
+            r.push({ agv, posto, chave, encosto: Boolean(semEncosto),
+                mensagem: semEncosto ? "O Atta não confirmou o encosto" : (mensagemDaEtapa(agv, "AGUARDAR_CONFIRMACAO") || "Confirmar") });
         });
         return r;
     }
@@ -1014,7 +1502,7 @@ const TelaPosto = (function () {
             ui.trocarHtml(caixa, `<div class="tp-atencao confirmar" role="alertdialog" aria-modal="true" aria-labelledby="tpAtTit">
                 <span class="tp-atencao-rot">${esc(c.posto.nome)} · Atta ${esc(c.agv.id)}</span>
                 <h2 id="tpAtTit">${esc(c.mensagem)}</h2>
-                <p>O Atta está parado esperando você. Confirme quando terminar.</p>
+                <p>${c.encosto ? "Confira o carrinho do posto: está cheio (rampa abaixada), fora do lugar ou longe da faixa? Arrume e confirme para o Atta seguir." : "O Atta está parado esperando você. Confirme quando terminar."}</p>
                 <button type="button" class="tp-atencao-ok" data-posto="confirmar" data-agv="${esc(c.agv.id)}">Confirmar</button>
                 <button type="button" class="btn tp-atencao-depois" data-posto="depois" data-chave="${esc(c.chave)}">Ainda não (lembrar em 1 min)</button>
                 ${conf.length > 1 ? `<small>Mais ${conf.length - 1} esperando confirmação.</small>` : ""}
@@ -1032,7 +1520,10 @@ const TelaPosto = (function () {
     }
 
     // evento AVISO do Atta (etapa Avisar o posto): aparece no tablet do posto onde ele está
+    const encostoFalhou = {};   // 0.40: agv -> instante em que o encosto não foi confirmado
     function aoEvento(agv, tipo, dados) {
+        if (tipo === "ENCOSTO_NAO_CONFIRMADO") { encostoFalhou[agv.id] = Date.now(); desenhar(); return; }
+        if (tipo === "ENCOSTO_CONFIRMADO" || tipo === "CONFIRMACAO_RECEBIDA") { delete encostoFalhou[agv.id]; return; }
         if (tipo !== "AVISO") return;
         const lista = meusPostos();
         const posto = lista.find(x => nosDoPosto(x).has(agv.pontoAtual)) ||
@@ -1068,7 +1559,7 @@ const TelaPosto = (function () {
         if (!aba || !lista.some(p => p.id === aba)) aba = lista[0].id;
         let html;
         if (lista.length <= 2) {
-            html = `<div class="posto-colunas n${lista.length}">${lista.map(htmlPosto).join("")}</div>`;
+            html = `<div class="posto-colunas n${lista.length}">${lista.map(p => htmlPosto(p)).join("")}</div>`;
         } else {
             const abas = lista.map(p => {
                 const n = Despacho.lista().filter(x => x.posto === p.id && Despacho.ESTADOS_ATIVOS.includes(x.estado)).length;
@@ -1077,8 +1568,14 @@ const TelaPosto = (function () {
             }).join("");
             html = `<div class="posto-abas" role="group" aria-label="Postos">${abas}</div>${htmlPosto(lista.find(p => p.id === aba))}`;
         }
-        // não redesenha com um menu "mais" aberto
-        if (caixa.querySelector(".tp-mais[open]")) { desenharAtencao(lista); return; }
+        // reposição em tela cheia
+        if (repAberta) {
+            const [pid, fid] = repAberta.split("|");
+            const p = lista.find(x => x.id === pid), f = p && (p.fluxos || []).find(x => x.id === fid);
+            if (p && f) html += htmlRepCheia(p, f); else repAberta = null;
+        }
+        // não redesenha com um menu "mais" aberto nem com alguém digitando na busca
+        if (caixa.querySelector(".tp-mais[open]") || (document.activeElement && document.activeElement.matches("[data-rep-busca]") && caixa.contains(document.activeElement))) { desenharAtencao(lista); return; }
         ui.trocarHtml(caixa, html);
         avisarChegadas(lista);
         desenharAtencao(lista);
@@ -1128,12 +1625,12 @@ const TelaPosto = (function () {
     function botaoDe(alvo) {
         const posto = Despacho.postos().find(p => p.id === alvo.dataset.postoId);
         const b = posto?.botoes?.[Number(alvo.dataset.botao)];
-        return posto && b ? { posto, b } : null;
+        return posto && b ? { posto, b: Object.assign({}, b, { rotulo: rotuloDe(posto, b) }) } : null;
     }
 
     async function pedir(posto, b, { repetir = false, pin = null, urgente = false } = {}) {
         if (typeof Licenca !== "undefined" && !Licenca.exigir("pedidos")) return null;   // 0.35
-        const chave = posto.id + "|" + posto.botoes.indexOf(b);
+        const chave = posto.id + "|" + posto.botoes.findIndex(x => x.missao === b.missao);
         if (urgente && pin == null && window.Nuvem && Nuvem.emNuvem()) {
             const r0 = await Despacho.criar({ missao: b.missao, posto: posto.id, repetir, criadoPor: posto.nome, carga: b.carga || "" });
             if (!r0.ok) { ui.aviso(r0.erro, "erro"); return null; }
@@ -1173,14 +1670,15 @@ const TelaPosto = (function () {
     // Troca: pede para levar este carrinho; o outro passa a ser o "em uso"
     async function trocar(posto, carrinhoId) {
         const c = (posto.carrinhos || []).find(x => x.id === carrinhoId);
-        const outro = (posto.carrinhos || []).find(x => x.id !== carrinhoId);
         if (!c) return;
-        const b = (posto.botoes || []).find(x => x.carrinho === c.id || x.missao === c.missao) || { rotulo: `Trocar o ${c.nome}`, missao: c.missao };
+        const b0 = (posto.botoes || []).find(x => x.missao === c.missao) || { rotulo: `Trocar o ${c.nome}`, missao: c.missao };
+        const b = Object.assign({}, b0, { rotulo: rotuloDe(posto, b0) });
         const pedidos = Despacho.lista().filter(p => p.posto === posto.id);
-        const eOutro = outro ? estadoCarrinho(posto, outro, pedidos) : null;
-        if (eOutro && eOutro.onde !== "vaga" && !(await ui.confirmar({ titulo: `Trocar o ${c.nome}?`, texto: `O ${outro.nome} ainda não voltou ao posto. Se o Atta levar o ${c.nome} agora, o posto fica sem carrinho até o ${outro.nome} voltar.`, confirmar: "Trocar mesmo assim" }))) return;
+        const outros = (posto.carrinhos || []).filter(x => x.id !== carrinhoId);
+        const naVaga = outros.find(x => estadoCarrinho(posto, x, pedidos).onde === "vaga");
+        if (outros.length && !naVaga && !(await ui.confirmar({ titulo: `Trocar o ${c.nome}?`, texto: `Nenhum outro carrinho está no posto agora. Se o Atta levar o ${c.nome}, o posto fica sem material até um carrinho voltar.`, confirmar: "Trocar mesmo assim" }))) return;
         const r = await pedir(posto, b, {});
-        if (r && outro) gravarEmUso(posto.id, outro.id);
+        if (r && naVaga) gravarEmUso(posto.id, naVaga.id);
     }
 
     // urgente: quem tem permissão confirma; o tablet pede o PIN do líder
@@ -1276,7 +1774,20 @@ const TelaPosto = (function () {
         }
         if (acao === "pedirRep") {
             const posto = Despacho.postos().find(p => p.id === b.dataset.postoId);
-            if (posto) await pedirReposicao(posto);
+            if (posto) await pedirReposicao(posto, { fluxo: b.dataset.fluxo });
+            return;
+        }
+        if (acao === "pedirRepUrgente") {
+            const posto = Despacho.postos().find(p => p.id === b.dataset.postoId);
+            if (!posto) return;
+            comPinOuConfirmacao("Reposição urgente", pin => pedirReposicao(posto, { fluxo: b.dataset.fluxo, urgente: true, pin }));
+            return;
+        }
+        if (acao === "abrirRep") { repAberta = `${b.dataset.postoId}|${b.dataset.fluxo}`; desenhar(); setTimeout(() => document.querySelector(".tp-rep-cheia .tp-pn, .tp-rep-cheia .tp-rep-pedir")?.focus(), 30); return; }
+        if (acao === "fecharRep") { repAberta = null; desenhar(); return; }
+        if (acao === "linhaParada") {
+            const posto = Despacho.postos().find(p => p.id === b.dataset.postoId);
+            if (posto) await linhaParada(posto);
             return;
         }
         if (acao === "cancelarRep") {
@@ -1351,7 +1862,7 @@ const TelaPosto = (function () {
     });
     Despacho.ouvir(() => { if (document.getElementById("posto")?.classList.contains("ativa")) desenhar(); });
 
-    return { abrir, desenhar, meusPostos, pedirPin, aoEvento, estadoCarrinho, emUsoDe };
+    return { abrir, desenhar, meusPostos, pedirPin, aoEvento, estadoCarrinho, emUsoDe, htmlPrevia };
 })();
 
 // "Meu PIN": líder, operador ou admin define o próprio PIN (nuvem)

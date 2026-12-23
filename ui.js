@@ -162,7 +162,7 @@
                     <div class="modal-cabecalho"><div><h2 id="uiPerguntarTitulo">${escapar(o.titulo || "Digite")}</h2></div></div>
                     <form class="modal-corpo" style="display:flex;flex-direction:column;gap:10px">
                         ${o.texto ? `<p>${escapar(o.texto)}</p>` : ""}
-                        <input type="${o.tipo === "password" ? "password" : "text"}" ${o.inputmode ? `inputmode="${escapar(o.inputmode)}"` : ""} autocomplete="off" value="${escapar(o.valor || "")}" aria-labelledby="uiPerguntarTitulo">
+                        <input type="${o.tipo === "password" ? "password" : "text"}" ${o.tipo === "pin" ? `class="campo-pin" data-lpignore="true"` : ""} ${o.inputmode || o.tipo === "pin" ? `inputmode="${escapar(o.inputmode || "numeric")}"` : ""} autocomplete="off" value="${escapar(o.valor || "")}" aria-labelledby="uiPerguntarTitulo">
                     </form>
                     <div class="modal-acoes">
                         <button type="button" class="btn" data-r="0">Voltar</button>
@@ -210,7 +210,7 @@
                     ? `<select id="${id}" name="${escapar(c.nome)}">${c.opcoes.map(([v, t]) => `<option value="${escapar(v)}" ${String(v) === String(c.valor ?? "") ? "selected" : ""}>${escapar(t)}</option>`).join("")}</select>`
                     : c.tipo === "textarea"
                         ? `<textarea id="${id}" name="${escapar(c.nome)}" rows="${c.linhas || 3}" ${c.max ? `maxlength="${c.max}"` : ""} ${c.obrigatorio ? "required" : ""}>${escapar(c.valor ?? "")}</textarea>`
-                        : `<input id="${id}" name="${escapar(c.nome)}" type="${tipoInput}" value="${escapar(c.valor ?? "")}" autocomplete="off" spellcheck="false" ${c.obrigatorio ? "required" : ""} ${c.max ? `maxlength="${c.max}"` : ""} ${c.placeholder ? `placeholder="${escapar(c.placeholder)}"` : ""}>`;
+                        : `<input id="${id}" name="${escapar(c.nome)}" type="${tipoInput}" ${c.tipo === "pin" ? `class="campo-pin" inputmode="numeric" data-lpignore="true"` : ""} value="${escapar(c.valor ?? "")}" autocomplete="off" spellcheck="false" ${c.obrigatorio ? "required" : ""} ${c.max ? `maxlength="${c.max}"` : ""} ${c.placeholder ? `placeholder="${escapar(c.placeholder)}"` : ""}>`;
                 return `<label class="campo" for="${id}" style="${c.largo ? "grid-column:1/-1" : ""}"><span>${escapar(c.rotulo || c.nome)}</span>${controle}${c.dica ? `<small class="suave">${escapar(c.dica)}</small>` : ""}</label>`;
             };
             fundo.innerHTML = `

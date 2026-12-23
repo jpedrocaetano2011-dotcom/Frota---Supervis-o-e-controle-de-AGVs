@@ -105,10 +105,19 @@ const FrotaControle = (function () {
             .sort((a, b) => ["ESPERA", "BERCO", "ESTACAO"].indexOf(a.tipo) - ["ESPERA", "BERCO", "ESTACAO"].indexOf(b.tipo) || a.id.localeCompare(b.id, "pt-BR", { numeric: true }));
         if (!pontos.length) { ui.aviso("A planta publicada não tem esperas, berços ou estações para onde ir.", "aviso"); return; }
         const tipoNome = { ESPERA: "espera", BERCO: "berço", ESTACAO: "estação" };
-        const v = await ui.formulario({ titulo: `Mandar o AGV ${agvId} para…`, confirmar: "Ir", campos: [
+        // 0.40: ocupado (missão, fila ou pedido prometido): vira ordem de frota e vai depois de terminar
+        const ocupado = Boolean(agv.missaoAtual && ["EM_EXECUCAO", "AGUARDANDO_CONFIRMACAO", "INTERROMPIDA", "CARREGADA"].includes(agv.estadoMissao)) ||
+            (agv.fila?.itens || []).length > 0 || (typeof Despacho !== "undefined" && Despacho.lista().some(p => p.agv === agvId && ["atribuido", "em_execucao"].includes(p.estado)));
+        const v = await ui.formulario({ titulo: ocupado ? `Ordem de frota para o AGV ${agvId}` : `Mandar o AGV ${agvId} para…`, confirmar: ocupado ? "Dar a ordem" : "Ir", campos: [
             { nome: "destino", rotulo: "Ponto", valor: pontos[0].id, opcoes: pontos.slice(0, 40).map(n => [n.id, `${n.id} · ${tipoNome[n.tipo]}${n.nome ? " · " + n.nome : ""}`]) }
-        ], texto: "Sem criar missão: ele vai até o ponto e para. Use para tirar um Atta do caminho." });
+        ], texto: ocupado ? "Ele está ocupado: vai para o ponto depois de terminar a missão (ou a viagem inteira) que está fazendo. Nada é interrompido. A ordem aparece no Despacho." : "Sem criar missão: ele vai até o ponto e para. Use para tirar um Atta do caminho." });
         if (!v?.destino) return;
+        if (ocupado) {
+            if (typeof Despacho === "undefined" || !Despacho.criarOrdemFrota) return;
+            const r = await Despacho.criarOrdemFrota(agvId, v.destino);
+            ui.aviso(r.ok ? `Ordem de frota: o ${agvId} vai para ${v.destino} quando terminar o que está fazendo.` : r.erro, r.ok ? "sucesso" : "erro");
+            return;
+        }
         const id = TEMP + v.destino;
         temporarias[id] = { id, nome: `Ir para ${v.destino}`, temporaria: true, prioridade: 2, etapas: [{ tipo: "IR_PARA", destino: v.destino }] };
         if (typeof iniciarMissaoPorId !== "function" || !iniciarMissaoPorId(agvId, id)) return;
