@@ -16,10 +16,10 @@ const CopiaDados = (function () {
     const PARTES = [
         ["agvs", "Frota (cadastro dos Atta)"], ["planta", "Planta (vai para o rascunho)"], ["missoes", "Missões"],
         ["postos", "Postos"], ["programacoes", "Programação dos postos"], ["calendario", "Calendário"], ["sinalizacao", "Sinalização"],
-        ["bateria", "Regras de bateria"], ["trafego", "Regras do tráfego"], ["ambiente", "Aparência (nome, logo)"], ["alertas", "Alertas por e-mail"]
+        ["bateria", "Regras de bateria"], ["trafego", "Regras do tráfego"], ["ambiente", "Aparência (nome, logo)"], ["alertas", "Alertas por e-mail"], ["regras", "Regras da operação"]
     ];
     // sem nuvem: as chaves do navegador que são dados do Eciton
-    const CHAVES_LOCAIS = /^(planta|missoes|agvs|postos|pedidos|manutencoes|copias|historico|calendario|sinalizacao|bateria|programacao|trafego|ambiente|alarmes|atividade|medicoesEscala|ecitonPadroesCamadas)/i;
+    const CHAVES_LOCAIS = /^(planta|missoes|agvs|postos|pedidos|configOperacao|almoxFrota|manutencoes|copias|historico|calendario|sinalizacao|bateria|programacao|trafego|ambiente|alarmes|atividade|medicoesEscala|ecitonPadroesCamadas)/i;
 
     function podeUsar() {
         if (!naNuvem()) return true;
@@ -75,7 +75,7 @@ const CopiaDados = (function () {
     function resumo(d) {
         const n = k => Array.isArray(d[k]) ? d[k].length : d[k] ? 1 : 0;
         return { agvs: n("agvs"), planta: d.planta && (d.planta.rascunho || d.planta.publicada) ? 1 : 0, missoes: n("missoes"), postos: n("postos"), programacoes: n("programacoes"),
-            calendario: n("calendario"), sinalizacao: n("sinalizacao"), bateria: n("bateria"), trafego: n("trafego"), ambiente: n("ambiente"), alertas: n("alertas") };
+            calendario: n("calendario"), sinalizacao: n("sinalizacao"), bateria: n("bateria"), trafego: n("trafego"), ambiente: n("ambiente"), alertas: n("alertas"), regras: d.regras && Object.keys(d.regras).length ? 1 : 0 };
     }
 
     async function escolherPartes(d) {

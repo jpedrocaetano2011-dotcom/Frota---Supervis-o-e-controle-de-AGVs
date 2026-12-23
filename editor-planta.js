@@ -900,6 +900,11 @@
             <span class="editor-subtitulo editor-secao-titulo">Estação</span>
             ${unico ? "" : campo("ID da estação (o destino das missões)", "estacaoId", estacao.id, `maxlength="${Planta.LIMITES.tamanhoId}"`)}
             ${campo("Nome", "estacaoNome", estacao.nome, 'placeholder="Ex.: Prensa 1"')}
+            ${typeof Fluxos !== "undefined" ? (() => {
+                const f = Fluxos.funcaoDe(estacao);
+                return campoSelect("Função", "estacaoFuncao", f, Object.entries(Fluxos.FUNCOES).map(([k, v]) => [k, v.nome]))
+                    + `<small class="suave">${esc(Fluxos.FUNCOES[f].texto)}</small>`;
+            })() : ""}
             ${maquinas.length ? (() => {
                 const dist = o => Math.max(0, Math.hypot(o.x - no.x, o.y - no.y) - Math.min(o.largura, o.profundidade) / 2);
                 const ordem = maquinas.slice().sort((a, b) => dist(a) - dist(b));
@@ -1833,6 +1838,11 @@
                     break;
                 }
                 case "estacaoNome": { const e = Planta.estacaoPorId(planta, no.estacao); if (e) e.nome = valor.trim(); break; }
+                case "estacaoFuncao": {
+                    const e = Planta.estacaoPorId(planta, no.estacao);
+                    if (e) { if (["supermercado", "expedicao", "vaga"].includes(valor)) e.funcao = valor; else delete e.funcao; }
+                    break;
+                }
                 case "estacaoMaquina": {
                     const e = Planta.estacaoPorId(planta, no.estacao);
                     if (e) {
@@ -2679,7 +2689,7 @@
         salvarAgora();
         atualizarStatus();
         renderizarPropriedades();
-        if (estado.ganchos.aoPublicar) estado.ganchos.aoPublicar(estado.publicada);
+        if (estado.ganchos.aoPublicar) estado.ganchos.aoPublicar(estado.publicada, { local: true });
         ui.aviso(`Planta publicada: revisão ${estado.publicada.revisao}.`, "sucesso");
     }
 

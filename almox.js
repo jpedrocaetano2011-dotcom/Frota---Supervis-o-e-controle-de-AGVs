@@ -10,6 +10,13 @@
      1..k   um por posto: encosta uma vez por bandeja daquele posto
      k+1    devolve o carrinho na mesma vaga (com as vazias)
    Cadastros: circuitos (milk run), carrinhos de rota e vagas.
+   0.40: a FILA DE PREPARO junta tudo o que o almoxarifado prepara, de todos os
+   modos em uso: as bandejas da reposição, as caixas da transferência (mesma
+   viagem do carrinho de rota, com outra parada no posto) e os carrinhos da
+   troca (pedido "preparando" que espera o "pronto"). Ordem: linha parada,
+   urgente, hora de saída. Dá para fazer fora de ordem (com aviso), marcar
+   "falta material" (o posto vê) e, no urgente, viagem expressa ou "primeira
+   da próxima". Cada vaga pode ser de um supermercado.
    Dados: na nuvem (tabelas circuitos, carrinhos_rota, vagas, reposicoes,
    viagens) ou, sem nuvem, neste navegador (localStorage "almoxFrota").
 */
@@ -58,10 +65,12 @@ const Almox = (function () {
 
     const circuitoDoBanco = x => ({ id: x.id, nome: x.nome, postos: x.postos || [], programados: x.programados || [], cadaMin: x.cada_min, primeira: x.primeira, ultima: x.ultima, ativo: x.ativo !== false });
     const carrinhoDoBanco = x => ({ id: x.id, nome: x.nome || "", tag: x.tag || "", niveis: x.niveis || 2, porNivel: x.por_nivel || 2, ativo: x.ativo !== false });
-    const vagaDoBanco = x => ({ id: x.id, nome: x.nome, ponto: x.ponto || "", ordem: x.ordem || 0, carrinho: x.carrinho || "", estado: x.estado || "livre", viagem: x.viagem || null, vazias: x.vazias || 0 });
+    const vagaDoBanco = x => ({ id: x.id, nome: x.nome, ponto: x.ponto || "", ordem: x.ordem || 0, carrinho: x.carrinho || "", estado: x.estado || "livre", viagem: x.viagem || null, vazias: x.vazias || 0, supermercado: x.supermercado || "" });
     const reposicaoDoBanco = x => ({ id: Number(x.id), posto: x.posto, origem: x.origem, bandejas: x.bandejas, itens: Array.isArray(x.itens) ? x.itens : [], urgente: Boolean(x.urgente),
-        estado: x.estado, viagem: x.viagem ? Number(x.viagem) : null, motivo: x.motivo || "", criadoPor: x.criado_por_nome || "", criadoEm: ms(x.criado_em), entregueEm: ms(x.entregue_em) });
-    const viagemDoBanco = x => ({ id: Number(x.id), circuito: x.circuito || "", saidaPrevista: ms(x.saida_prevista), vaga: x.vaga, carrinho: x.carrinho, estado: x.estado,
+        estado: x.estado, viagem: x.viagem ? Number(x.viagem) : null, motivo: x.motivo || "", criadoPor: x.criado_por_nome || "", criadoEm: ms(x.criado_em), entregueEm: ms(x.entregue_em),
+        modo: x.modo || "reposicao", fluxo: x.fluxo || "", parada: Boolean(x.parada), paradaEm: ms(x.parada_em), paradaFim: ms(x.parada_fim), paradaPor: x.parada_por_nome || "",
+        falta: x.falta || "", faltaEm: ms(x.falta_em), primeira: Boolean(x.primeira) });
+    const viagemDoBanco = x => ({ id: Number(x.id), circuito: x.circuito || "", saidaPrevista: ms(x.saida_prevista), vaga: x.vaga, carrinho: x.carrinho, estado: x.estado, expressa: Boolean(x.expressa),
         fila: Array.isArray(x.fila) ? x.fila : [], entregues: x.entregues || 0, agv: x.agv || null, pedidos: (x.pedidos || []).map(Number), vazias: x.vazias || 0, motivo: x.motivo || "",
         criadoEm: ms(x.criado_em), prontoEm: ms(x.pronto_em), saiuEm: ms(x.saiu_em), concluidaEm: ms(x.concluida_em) });
 
@@ -109,8 +118,12 @@ const Almox = (function () {
     const postosAtuais = () => (window.Nuvem ? Nuvem.postos() : []) || [];
     const posto = id => postosAtuais().find(p => p.id === id) || null;
     const nomePosto = id => posto(id)?.nome || id;
+    // postos com fluxo que sai em viagem do carrinho de rota (reposição ou transferência)
+    const fluxoViagem = p => (p && (p.fluxos || []).find(f => f.modo === "reposicao")) || (p && (p.fluxos || []).find(f => f.modo === "transferencia")) || null;
+    const postosDeViagem = () => postosAtuais().filter(p => p.ativo !== false && fluxoViagem(p));
+    const supermercadoDe = r => { const p = posto(r.posto); const f = p && ((p.fluxos || []).find(x => x.id === r.fluxo) || fluxoViagem(p)); return f ? f.de || "" : ""; };
     function corPosto(id) {
-        const lista = postosAtuais().filter(p => p.tipo === "reposicao").map(p => p.id).sort();
+        const lista = postosDeViagem().map(p => p.id).sort();
         const i = Math.max(0, lista.indexOf(id));
         return PALETA_POSTO[i % PALETA_POSTO.length];
     }
@@ -129,7 +142,7 @@ const Almox = (function () {
                 ? { empresa_id: emp, id: item.id, nome: item.nome, postos: item.postos, programados: item.programados, cada_min: item.cadaMin, primeira: item.primeira, ultima: item.ultima, ativo: item.ativo }
                 : tabela === "carrinhos_rota"
                 ? { empresa_id: emp, id: item.id, nome: item.nome, tag: item.tag, niveis: item.niveis, por_nivel: item.porNivel, ativo: item.ativo }
-                : { empresa_id: emp, id: item.id, nome: item.nome, ponto: item.ponto, ordem: item.ordem };
+                : { empresa_id: emp, id: item.id, nome: item.nome, ponto: item.ponto, ordem: item.ordem, supermercado: item.supermercado || "" };
             const { error } = await c.from(tabela).upsert(linha);
             if (error) throw error;
             await carregar(true);
@@ -157,31 +170,46 @@ const Almox = (function () {
     }
 
     // ---------- pedidos de reposição ----------
-    async function pedirReposicao(idPosto, bandejas, itens, origem = "tablet", idem = null) {
+    // opcoes: { fluxo, urgente, pin } (0.40). Urgente pelo tablet pede o PIN do líder.
+    async function pedirReposicao(idPosto, bandejas, itens, origem = "tablet", idem = null, opcoes = {}) {
         bandejas = Math.max(1, Math.min(4, Math.round(Number(bandejas) || 1)));
         itens = (itens || []).slice(0, 40).map(i => ({ pn: String(i.pn || "").slice(0, 30), cor: i.cor || "", nome: String(i.nome || "").slice(0, 60) }));
+        const urgente = Boolean(opcoes.urgente);
+        if (urgente && typeof Configuracao !== "undefined") {
+            const lim = Configuracao.valor("urgentesPorTurno", posto(idPosto));
+            if (lim && urgentesNoTurno(idPosto) >= lim) return { ok: false, erro: `Limite de ${lim} pedidos urgentes por turno neste posto. Fale com o líder (linha parada não conta).` };
+        }
         try {
             if (naNuvem()) {
-                const { data, error } = await Nuvem.cliente().rpc("pedir_reposicao", { p_empresa: Nuvem.empresa().id, p_posto: idPosto, p_bandejas: bandejas, p_itens: itens, p_idem: idem, p_origem: origem });
+                const { data, error } = await Nuvem.cliente().rpc("pedir_reposicao", { p_empresa: Nuvem.empresa().id, p_posto: idPosto, p_bandejas: bandejas, p_itens: itens, p_idem: idem, p_origem: origem,
+                    p_fluxo: opcoes.fluxo || "", p_urgente: urgente, p_pin: opcoes.pin ?? null });
                 if (error) return { ok: false, erro: erroDe(error) };
+                if (data?.erro) return { ok: false, erro: data.erro };
                 await carregar(true);
                 return { ok: true, juntou: Boolean(data?.juntou), reposicao: data?.reposicao ? reposicaoDoBanco(data.reposicao) : null };
             }
             const p = posto(idPosto);
             if (!p) return { ok: false, erro: `O posto ${idPosto} não existe.` };
-            if (p.tipo !== "reposicao") return { ok: false, erro: `O posto ${idPosto} não é de reposição.` };
+            const f = (p.fluxos || []).find(x => x.id === opcoes.fluxo && ["reposicao", "transferencia"].includes(x.modo)) || fluxoViagem(p);
+            if (!f) return { ok: false, erro: `O posto ${p.nome || idPosto} não tem fluxo de reposição nem de transferência.` };
+            if (urgente) {
+                if (!p.permiteUrgente) return { ok: false, erro: "Este posto não aceita pedido urgente." };
+                if (opcoes.pin != null && String(opcoes.pin) !== Despacho.pinLocal()) return { ok: false, erro: "PIN não confere." };
+            }
             const x = lerLocal();
-            const aberto = x.reposicoes.find(r => r.posto === idPosto && r.estado === "aberto");
+            const aberto = x.reposicoes.find(r => r.posto === idPosto && r.estado === "aberto" && (r.modo || "reposicao") === f.modo);
             if (aberto) {
                 const chaves = new Set(aberto.itens.map(i => i.pn));
                 itens.forEach(i => { if (!chaves.has(i.pn)) aberto.itens.push(i); });
                 aberto.bandejas = Math.max(aberto.bandejas, bandejas);
                 if (aberto.origem === "programacao") aberto.origem = origem;
+                if (urgente) aberto.urgente = true;
                 gravarLocal(x);
                 return { ok: true, juntou: true, reposicao: aberto };
             }
-            const nova = { id: ++x.seqR, posto: idPosto, origem, bandejas, itens, urgente: false, estado: "aberto", viagem: null, motivo: "",
-                           criadoPor: origem === "tablet" ? `Posto ${idPosto}` : "Almoxarifado", criadoEm: agora(), entregueEm: null };
+            const nova = { id: ++x.seqR, posto: idPosto, origem, bandejas, itens, urgente, estado: "aberto", viagem: null, motivo: "",
+                           criadoPor: origem === "tablet" ? `Posto ${idPosto}` : "Almoxarifado", criadoEm: agora(), entregueEm: null,
+                           modo: f.modo, fluxo: f.id, parada: false, paradaEm: null, paradaFim: null, paradaPor: "", falta: "", faltaEm: null, primeira: false };
             x.reposicoes.push(nova);
             gravarLocal(x);
             return { ok: true, reposicao: nova };
@@ -207,6 +235,99 @@ const Almox = (function () {
         } catch (e) { return { ok: false, erro: erroDe(e) }; }
     }
 
+    // urgentes deste posto no turno atual (reposições + pedidos), para o limite por turno
+    function urgentesNoTurno(idPosto) {
+        const ini = typeof Calendario !== "undefined" && Calendario.inicioDoTurno ? Calendario.inicioDoTurno(agora()) : (() => { const t = new Date(); t.setHours(0, 0, 0, 0); return t.getTime(); })();
+        const rs = d.reposicoes.filter(r => r.posto === idPosto && r.urgente && r.criadoEm >= ini).length;
+        const ps = typeof Despacho !== "undefined" ? Despacho.lista().filter(p => p.posto === idPosto && p.urgente && (p.criadoEm || 0) >= ini).length : 0;
+        return rs + ps;
+    }
+
+    // Linha parada num fluxo de viagem: o pedido aberto do posto vai para o topo (ou nasce um, de 1 bandeja)
+    async function linhaParada(idPosto, idFluxo, pin = null) {
+        try {
+            if (naNuvem()) {
+                const { data, error } = await Nuvem.cliente().rpc("reposicao_linha_parada", { p_empresa: Nuvem.empresa().id, p_posto: idPosto, p_fluxo: idFluxo || "", p_pin: pin });
+                if (error) return { ok: false, erro: erroDe(error) };
+                if (data?.erro) return { ok: false, erro: data.erro };
+                await carregar(true);
+                return { ok: true };
+            }
+            const p = posto(idPosto);
+            if (!p) return { ok: false, erro: `O posto ${idPosto} não existe.` };
+            if (!p.permiteUrgente) return { ok: false, erro: "Este posto não aceita pedido urgente." };
+            if (pin != null && String(pin) !== Despacho.pinLocal()) return { ok: false, erro: "PIN não confere." };
+            const f = (p.fluxos || []).find(x => x.id === idFluxo) || fluxoViagem(p);
+            if (!f) return { ok: false, erro: "Este posto não tem fluxo de reposição nem de transferência." };
+            const x = lerLocal();
+            let r = x.reposicoes.filter(o => o.posto === idPosto && (o.modo || "reposicao") === f.modo && ["aberto", "no_carrinho", "na_rua"].includes(o.estado)).sort((a, b) => a.id - b.id)[0];
+            if (r && r.parada) return { ok: false, erro: `A linha parada já está marcada no pedido ${r.id}.` };
+            if (!r) {
+                r = { id: ++x.seqR, posto: idPosto, origem: "tablet", bandejas: 1, itens: [], urgente: true, estado: "aberto", viagem: null, motivo: "", criadoPor: `Posto ${idPosto}`,
+                      criadoEm: agora(), entregueEm: null, modo: f.modo, fluxo: f.id, falta: "", faltaEm: null, primeira: true };
+                x.reposicoes.push(r);
+            }
+            Object.assign(r, { parada: true, paradaEm: agora(), paradaFim: null, paradaPor: pin != null ? "líder (PIN)" : "Almoxarifado", urgente: true, primeira: true });
+            gravarLocal(x);
+            return { ok: true, reposicao: r };
+        } catch (e) { return { ok: false, erro: erroDe(e) }; }
+    }
+    // Falta material: para o pedido, o posto vê o aviso, fica no histórico. Texto vazio tira o aviso.
+    async function faltaReposicao(id, texto) {
+        texto = String(texto || "").trim().slice(0, 120);
+        try {
+            if (naNuvem()) {
+                const { error } = await Nuvem.cliente().rpc("reposicao_falta", { p_empresa: Nuvem.empresa().id, p_id: id, p_texto: texto });
+                if (error) return { ok: false, erro: erroDe(error) };
+                await carregar(true);
+                return { ok: true };
+            }
+            const x = lerLocal();
+            const r = x.reposicoes.find(o => o.id === id);
+            if (!r || r.estado !== "aberto") return { ok: false, erro: "Só um pedido que ainda não foi para o carrinho." };
+            Object.assign(r, { falta: texto, faltaEm: texto ? agora() : null });
+            if (texto) { x.faltas = (x.faltas || []).concat([{ reposicao: id, posto: r.posto, texto, em: agora() }]).slice(-500); }
+            gravarLocal(x);
+            return { ok: true };
+        } catch (e) { return { ok: false, erro: erroDe(e) }; }
+    }
+    // Urgente: vai como a primeira da próxima viagem (ou deixa de ir)
+    async function primeiraDaProxima(id, valor = true) {
+        try {
+            if (naNuvem()) {
+                const { error } = await Nuvem.cliente().rpc("reposicao_primeira", { p_empresa: Nuvem.empresa().id, p_id: id, p_valor: Boolean(valor) });
+                if (error) return { ok: false, erro: erroDe(error) };
+                await carregar(true);
+                return { ok: true };
+            }
+            const x = lerLocal();
+            const r = x.reposicoes.find(o => o.id === id);
+            if (!r || r.estado !== "aberto") return { ok: false, erro: "Só um pedido que ainda não foi para o carrinho." };
+            r.primeira = Boolean(valor);
+            gravarLocal(x);
+            return { ok: true };
+        } catch (e) { return { ok: false, erro: erroDe(e) }; }
+    }
+    // Viagem expressa: um carrinho só com este pedido, pronto para sair agora
+    function vagaParaExpressa(r) {
+        const sup = supermercadoDe(r);
+        const livre = c => c.ativo && !d.vagas.some(o => o.carrinho === c.id) && !d.viagens.some(x => x.carrinho === c.id && ["na_rua", "pronto"].includes(x.estado));
+        const daqui = d.vagas.filter(v => !sup || !v.supermercado || v.supermercado === sup);
+        const comCarrinho = daqui.find(v => v.estado === "montando" && v.carrinho && !(viagemDaVaga(v)?.fila || []).length);
+        if (comCarrinho) return { vaga: comCarrinho, carrinho: comCarrinho.carrinho };
+        const vazia = daqui.find(v => v.estado === "livre");
+        const car = d.carrinhos.find(livre);
+        return vazia && car ? { vaga: vazia, carrinho: car.id } : null;
+    }
+    async function viagemExpressa(id) {
+        const r = d.reposicoes.find(o => o.id === id);
+        if (!r || r.estado !== "aberto") return { ok: false, erro: "Só um pedido que ainda não foi para o carrinho." };
+        const alvo = vagaParaExpressa(r);
+        if (!alvo) return { ok: false, erro: "Nenhuma vaga livre com carrinho para a viagem expressa. Use “primeira da próxima” ou libere uma vaga." };
+        const fila = Array.from({ length: Math.min(r.bandejas, capacidade(alvo.carrinho)) }, () => ({ posto: r.posto, reposicao: r.id }));
+        return montar(alvo.vaga.id, { carrinho: alvo.carrinho, circuito: "", saida: null, fila, pronto: true, expressa: true });
+    }
+
     // ---------- montar a viagem ----------
     // fila: [{ posto, reposicao }] na ordem de entrega
     function conferirFila(fila, idCarrinho) {
@@ -220,14 +341,14 @@ const Almox = (function () {
         }
         return null;
     }
-    async function montar(idVaga, { carrinho: idCarrinho, circuito: idCircuito = "", saida = null, fila = [], pronto = false }) {
+    async function montar(idVaga, { carrinho: idCarrinho, circuito: idCircuito = "", saida = null, fila = [], pronto = false, expressa = false }) {
         const erro = conferirFila(fila, idCarrinho);
         if (erro) return { ok: false, erro };
         if (pronto && !fila.length) return { ok: false, erro: "O carrinho está vazio." };
         try {
             if (naNuvem()) {
                 const { data, error } = await Nuvem.cliente().rpc("montar_viagem", { p_empresa: Nuvem.empresa().id, p_vaga: idVaga, p_carrinho: idCarrinho,
-                    p_circuito: idCircuito || "", p_saida: saida ? new Date(saida).toISOString() : null, p_fila: fila, p_pronto: Boolean(pronto) });
+                    p_circuito: idCircuito || "", p_saida: saida ? new Date(saida).toISOString() : null, p_fila: fila, p_pronto: Boolean(pronto), p_expressa: Boolean(expressa) });
                 if (error) return { ok: false, erro: erroDe(error) };
                 await carregar(true);
                 return { ok: true, viagem: data?.viagem ? viagemDoBanco(data.viagem) : null };
@@ -248,7 +369,7 @@ const Almox = (function () {
                 x.viagens.push(via);
             }
             x.reposicoes.forEach(r => { if (r.viagem === via.id && r.estado === "no_carrinho" && !ids.includes(r.id)) { r.estado = "aberto"; r.viagem = null; } });
-            Object.assign(via, { circuito: idCircuito || "", saidaPrevista: saida || null, carrinho: idCarrinho, fila: fila.slice(), estado: pronto ? "pronto" : "montando", prontoEm: pronto ? agora() : null });
+            Object.assign(via, { circuito: idCircuito || "", saidaPrevista: saida || null, carrinho: idCarrinho, fila: fila.slice(), estado: pronto ? "pronto" : "montando", prontoEm: pronto ? agora() : null, expressa: Boolean(expressa || via.expressa) });
             x.reposicoes.forEach(r => { if (ids.includes(r.id)) { r.estado = "no_carrinho"; r.viagem = via.id; } });
             Object.assign(v, { carrinho: idCarrinho, viagem: via.id, vazias: 0, estado: pronto ? "pronto" : "montando" });
             gravarLocal(x);
@@ -303,7 +424,10 @@ const Almox = (function () {
         const v = x.viagens.find(o => o.id === idViagem);
         if (v) { v.pedidos = ids; gravarLocal(x); }
     }
-    function encostoMm() { return (typeof Planta !== "undefined" && Planta.ENCOSTO) ? Planta.ENCOSTO.padrao : 200; }
+    function encostoMm() {
+        if (typeof Configuracao !== "undefined") return Configuracao.valor("encostoMm");
+        return (typeof Planta !== "undefined" && Planta.ENCOSTO) ? Planta.ENCOSTO.padrao : 200;
+    }
     // a missão VG<viagem>-<n> montada na hora, a partir da vaga e dos pontos dos postos
     function missaoDaViagem(id) {
         const m = RE_MISSAO.exec(String(id || ""));
@@ -314,13 +438,33 @@ const Almox = (function () {
         const vaga = d.vagas.find(o => o.id === v.vaga);
         const car = carrinho(v.carrinho);
         const ps = paradas(v);
-        const base = { id: String(id), prioridade: 2, grupo: "Viagens", modelo: "", viagem: v.id };
+        const urgente = viagemUrgente(v);
+        const base = { id: String(id), prioridade: urgente ? 3 : 2, grupo: "Viagens", modelo: "", viagem: v.id };
         if (n === 0) return Object.assign(base, { nome: `Viagem ${v.id}: pegar o carrinho ${v.carrinho}`, etapas: [{ tipo: "IR_PARA", destino: vaga?.ponto || "" }, Object.assign({ tipo: "CARREGAR" }, car?.tag ? { carrinho: car.tag } : {})] });
         if (n === ps.length + 1) return Object.assign(base, { nome: `Viagem ${v.id}: devolver o carrinho na ${vaga?.nome || v.vaga}`, etapas: [{ tipo: "IR_PARA", destino: vaga?.ponto || "" }, { tipo: "DESCARREGAR" }] });
         const p = ps[n - 1];
         if (!p) return null;
+        const po = posto(p.posto);
+        const reps = (v.fila || []).filter(b => b.posto === p.posto && b.reposicao).map(b => d.reposicoes.find(r => r.id === b.reposicao)).filter(Boolean);
+        const f = po && ((po.fluxos || []).find(x => reps.some(r => r.fluxo === x.id)) || fluxoViagem(po));
+        const espera = f && f.encostoS != null ? f.encostoS : (typeof Configuracao !== "undefined" ? Configuracao.valor("esperaEncostoS", po) : ESPERA_ENCOSTO_S);
+        const destino = po?.estacao || po?.ponto || "";
+        // 0.40: transferência: encosta uma vez, avisa o posto e espera passarem as caixas
+        if (f && f.modo === "transferencia") {
+            const esperar = f.espera === "tempo" ? { tipo: "AGUARDAR", tempo: f.segundos || 60 } : { tipo: "AGUARDAR_CONFIRMACAO", mensagem: "Caixas passadas" };
+            return Object.assign(base, { nome: `Viagem ${v.id}: ${nomePosto(p.posto)} (transferência)`,
+                etapas: [{ tipo: "IR_PARA", destino, chegada: "encostar", encostoMm: encostoMm(), encostos: 1, esperaEncostoS: 0 },
+                    { tipo: "AVISAR", mensagem: `Atta chegou: passe as caixas${f.nome ? " de " + f.nome.toLowerCase() : ""}` }, esperar] });
+        }
         return Object.assign(base, { nome: `Viagem ${v.id}: ${nomePosto(p.posto)} (${p.bandejas} bandeja${p.bandejas > 1 ? "s" : ""})`,
-            etapas: [{ tipo: "IR_PARA", destino: posto(p.posto)?.ponto || "", chegada: "encostar", encostoMm: encostoMm(), encostos: p.bandejas, esperaEncostoS: ESPERA_ENCOSTO_S }] });
+            etapas: [{ tipo: "IR_PARA", destino, chegada: "encostar", encostoMm: encostoMm(), encostos: p.bandejas, esperaEncostoS: espera }] });
+    }
+    // viagem expressa ou com algum pedido urgente / de linha parada: as missões saem urgentes
+    function viagemUrgente(v) {
+        if (!v) return false;
+        if (v.expressa) return true;
+        const ids = new Set((v.fila || []).map(b => b.reposicao).filter(Boolean));
+        return d.reposicoes.some(r => ids.has(r.id) && (r.urgente || r.parada));
     }
     function missoesDasViagens() {
         const r = [];
@@ -348,7 +492,7 @@ const Almox = (function () {
             v.entregues = Math.min(v.fila.length, p.inicio + p.bandejas);
             v.vazias = Math.min(8, v.vazias + 1);
             if (v.estado === "pronto") v.estado = "na_rua";
-            x.reposicoes.forEach(r => { if (r.viagem === v.id && r.posto === p.posto && ["no_carrinho", "na_rua"].includes(r.estado)) { r.estado = "entregue"; r.entregueEm = agora(); } });
+            x.reposicoes.forEach(r => { if (r.viagem === v.id && r.posto === p.posto && ["no_carrinho", "na_rua"].includes(r.estado)) { r.estado = "entregue"; r.entregueEm = agora(); if (r.parada && !r.paradaFim) r.paradaFim = agora(); } });
         } else if (passo === -1) {
             if (v.estado !== "cancelada") Object.assign(v, { estado: "concluida", concluidaEm: agora() });
             const vg = x.vagas.find(o => o.id === v.vaga);
@@ -370,7 +514,11 @@ const Almox = (function () {
         if (estado === "concluido") {
             const k = paradas(v).length;
             if (n === 0) return avancar(v.id, 0, pedido.agv);
-            if (n === k + 1) return avancar(v.id, -1, pedido.agv);
+            if (n === k + 1) {
+                // 0.40: ciclos: a viagem inteira conta para o Atta e para o carrinho de rota
+                if (typeof Configuracao !== "undefined") { Configuracao.contarCiclo("carrinho", v.carrinho); if (pedido.agv) Configuracao.contarCiclo("agv", pedido.agv); }
+                return avancar(v.id, -1, pedido.agv);
+            }
             return avancar(v.id, n, pedido.agv);
         }
         if (estado === "falhou") return avancar(v.id, -2, pedido.agv, `missão ${pedido.missao} falhou${pedido.motivo ? ": " + pedido.motivo : ""}`);
@@ -591,7 +739,8 @@ const Almox = (function () {
     }
 
     function htmlVagas() {
-        const lista = vagas();
+        const sup = supermercadoEscolhido();
+        const lista = vagas().filter(v => !sup || !v.supermercado || v.supermercado === sup);
         if (!lista.length) return ui.vazio({ titulo: "Nenhuma vaga", texto: "Cadastre as vagas do almoxarifado (onde o Atta pega e devolve o carrinho de rota).", acao: podeCadastrar() ? { rotulo: "Configurar", atributos: 'data-alm="config"' } : null });
         const ordem = v => {
             const via = viagemDaVaga(v);
@@ -638,22 +787,114 @@ const Almox = (function () {
         }).join("");
     }
 
-    function htmlPedidos() {
-        const abertos = d.reposicoes.filter(r => ["aberto", "no_carrinho"].includes(r.estado)).sort((a, b) => a.criadoEm - b.criadoEm);
+    /* ---------- 0.40: a fila de preparo (todos os modos que preparam algo) ---------- */
+    const somVistos = new Set();
+    let supFiltro = null;
+    const chaveSup = () => `almoxSupermercado:${window.Nuvem && Nuvem.usuario ? (Nuvem.usuario()?.id || "") : ""}`;
+    function supermercadoEscolhido() {
+        if (supFiltro == null) { try { supFiltro = localStorage.getItem(chaveSup()) || ""; } catch (e) { supFiltro = ""; } }
+        return supFiltro;
+    }
+    function supermercadosEmUso() {
+        const planta = typeof plantaPublicada === "function" ? plantaPublicada() : null;
+        const ids = new Set();
+        postosAtuais().filter(p => p.ativo !== false).forEach(p => (p.fluxos || []).forEach(f => { if (f.de) ids.add(f.de); }));
+        return [...ids].map(id => [id, typeof Fluxos !== "undefined" ? Fluxos.nomeEstacao(planta, id) : id]);
+    }
+    function bipAlmox() {
+        try {
+            const C = window.AudioContext || window.webkitAudioContext;
+            if (!C) return;
+            const ctx = bipAlmox.ctx || (bipAlmox.ctx = new C());
+            [0, 0.25, 0.5].forEach((t, k) => {
+                const o = ctx.createOscillator(), g = ctx.createGain();
+                o.frequency.value = k % 2 ? 660 : 990;
+                g.gain.setValueAtTime(0.0001, ctx.currentTime + t);
+                g.gain.exponentialRampToValueAtTime(0.35, ctx.currentTime + t + 0.02);
+                g.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + t + 0.2);
+                o.connect(g).connect(ctx.destination);
+                o.start(ctx.currentTime + t); o.stop(ctx.currentTime + t + 0.22);
+            });
+        } catch (e) { /* sem som */ }
+    }
+    // Os itens da fila: { tipo: "rep" | "ped", id, posto, modo, nivel (3 parada, 2 urgente, 1 normal), hora (saída ou pedido), ... }
+    function itensDaFila() {
+        const sup = supermercadoEscolhido();
+        const itens = [];
+        d.reposicoes.filter(r => ["aberto", "no_carrinho"].includes(r.estado)).forEach(r => {
+            const s = supermercadoDe(r);
+            if (sup && s && s !== sup) return;
+            const c = d.circuitos.find(x => x.ativo && x.postos.includes(r.posto));
+            const saida = c ? saidasDe(c, agora() - 60000, agora() + 6 * 3600000)[0] || null : null;
+            itens.push({ tipo: "rep", id: r.id, r, posto: r.posto, modo: r.modo || "reposicao", nivel: r.parada ? 3 : r.urgente ? 2 : 1, hora: saida || r.criadoEm, saida, criadoEm: r.criadoEm, sup: s });
+        });
+        if (typeof Despacho !== "undefined" && typeof Fluxos !== "undefined") {
+            const c = typeof contextoFluxos === "function" ? contextoFluxos() : { postos: postosAtuais() };
+            Despacho.lista().filter(p => p.estado === "preparando").forEach(p => {
+                const pr = Fluxos.preparo(p, c);
+                if (!pr) return;
+                if (sup && pr.supermercado && pr.supermercado !== sup) return;
+                const adiado = p.adiadoAte && p.adiadoAte > agora() ? p.adiadoAte : null;
+                itens.push({ tipo: "ped", id: p.id, p, pr, posto: p.posto, modo: pr.modo, nivel: p.parada ? 3 : p.urgente ? 2 : 1, hora: adiado || p.criadoEm, criadoEm: p.criadoEm, sup: pr.supermercado, adiado });
+            });
+        }
+        return itens.sort((a, b) => (b.nivel - a.nivel) || (a.hora - b.hora) || (a.criadoEm - b.criadoEm));
+    }
+    const NOME_MODO = { reposicao: "Reposição", transferencia: "Transferência", troca: "Troca" };
+    function motivoNaFila(x, i) {
+        if (x.nivel === 3) return "linha parada";
+        if (x.nivel === 2) return "urgente";
+        if (x.saida) return `sai ${hhmm(x.saida)}`;
+        return i === 0 ? "o mais antigo" : "por ordem de chegada";
+    }
+    function htmlFila() {
+        const itens = itensDaFila();
+        // som: um urgente ou linha parada novo na fila
+        itens.filter(x => x.nivel >= 2).forEach(x => { const k = `${x.tipo}${x.id}${x.nivel}`; if (!somVistos.has(k)) { somVistos.add(k); if (somVistos.size > 1 || itens.length) bipAlmox(); } });
         const vMont = aberta ? d.vagas.find(v => v.id === aberta && ["livre", "montando", "pronto", "vazias"].includes(v.estado)) : null;
         const filaAberta = vMont ? filaDaVaga(vMont) : [];
-        const lista = abertos.map(r => {
+        const modos = [...new Set(itens.map(x => x.modo))];
+        const lista = itens.map((x, i) => {
+            const cor = x.nivel === 3 ? "parada" : x.nivel === 2 ? "urgente" : "";
+            const marca = `<div class="alm-fila-cab"><span class="alm-fila-n">${i + 1}º</span><span class="alm-fila-motivo ${cor}">${esc(motivoNaFila(x, i))}</span></div>`;
+            if (x.tipo === "ped") {
+                const p = x.p, pr = x.pr;
+                return `<div class="alm-ped alm-fila-item ${cor}" data-fila="ped-${p.id}"><span class="alm-bolinha" style="background:${corPosto(p.posto)}">${esc(String(p.posto).slice(0, 3))}</span>
+                    <div>${marca}<b>${esc(pr.nomePosto)} · ${esc(pr.carrinho || "carrinho")}</b><small>${modos.length > 1 ? `${NOME_MODO.troca} · ` : ""}${pr.material ? esc(pr.material) + " · " : ""}pedido #${p.id} · há ${Math.max(0, -minutosAte(p.criadoEm))} min${pr.tag ? ` · tag ${esc(pr.tag)}` : ""}${x.adiado ? ` · adiado para ${hhmm(x.adiado)}` : ""}</small>
+                    ${p.falta ? `<p class="alm-falta-txt">Falta: ${esc(p.falta)}</p>` : ""}
+                    ${podeMontar() ? `<div class="alm-ped-acoes so-edicao"><button type="button" class="btn btn-mini btn-primario" data-alm-ped="pronto" data-id="${p.id}">Carrinho pronto</button>
+                        <button type="button" class="btn btn-mini" data-alm-ped="falta" data-id="${p.id}">${p.falta ? "Mudar a falta" : "Falta material"}</button>
+                        <button type="button" class="btn btn-mini" data-alm-ped="adiar" data-id="${p.id}">Adiar</button></div>` : ""}</div></div>`;
+            }
+            const r = x.r;
             const via = r.viagem ? viagemPorId(r.viagem) : null;
             const naMontagem = filaAberta.some(b => b.reposicao === r.id);
-            const c = d.circuitos.find(x => x.postos.includes(r.posto));
-            const prox = c ? saidasDe(c, agora(), agora() + 6 * 3600000)[0] : null;
-            return `<div class="alm-ped ${via || naMontagem ? "no-carrinho" : ""}"><span class="alm-bolinha" style="background:${corPosto(r.posto)}">${esc(String(r.posto).slice(0, 3))}</span>
-                <div><b>${esc(nomePosto(r.posto))}</b><small>${r.origem === "tablet" ? "Chamado do tablet" : r.origem === "programacao" ? "Programação" : "Almoxarifado"} · há ${Math.max(0, -minutosAte(r.criadoEm))} min · ${r.bandejas} bandeja${r.bandejas > 1 ? "s" : ""}${via ? ` · no carrinho ${esc(via.carrinho)}` : prox ? ` · ${esc(c.nome)} sai ${hhmm(prox)}` : ""}</small>
+            return `<div class="alm-ped alm-fila-item ${via || naMontagem ? "no-carrinho" : ""} ${cor}" data-fila="rep-${r.id}"><span class="alm-bolinha" style="background:${corPosto(r.posto)}">${esc(String(r.posto).slice(0, 3))}</span>
+                <div>${marca}<b>${esc(nomePosto(r.posto))}</b><small>${modos.length > 1 ? `${NOME_MODO[x.modo] || ""} · ` : ""}${r.origem === "tablet" ? "Chamado do tablet" : r.origem === "programacao" ? "Programação" : "Almoxarifado"} · há ${Math.max(0, -minutosAte(r.criadoEm))} min · ${r.bandejas} bandeja${r.bandejas > 1 ? "s" : ""}${via ? ` · no carrinho ${esc(via.carrinho)}` : ""}${r.primeira && !via ? " · primeira da próxima" : ""}</small>
                 ${r.itens.length ? `<div class="alm-pns">${r.itens.map(i => `<span class="alm-pn" style="background:${COR_CARTAO[i.cor] || "#E9EDF2"}" title="${esc(i.nome || "")}">${esc(i.pn)}</span>`).join("")}</div>` : ""}
+                ${r.falta ? `<p class="alm-falta-txt">Falta: ${esc(r.falta)}</p>` : ""}
                 <div class="alm-ped-acoes so-edicao">${vMont && podeMontar() ? `<button type="button" class="btn btn-mini ${naMontagem ? "" : "btn-primario"}" data-alm-por="${r.id}">${naMontagem ? "Tirar do carrinho" : `Pôr na ${esc(vMont.nome)}`}</button>` : ""}
+                ${podeMontar() && r.estado === "aberto" && x.nivel >= 2 ? `<button type="button" class="btn btn-mini btn-primario" data-alm-rep="expressa" data-id="${r.id}">Viagem expressa</button>
+                    <button type="button" class="btn btn-mini" data-alm-rep="primeira" data-id="${r.id}">${r.primeira ? "Tirar de primeira" : "Primeira da próxima"}</button>` : ""}
+                ${podeMontar() && r.estado === "aberto" ? `<button type="button" class="btn btn-mini" data-alm-rep="falta" data-id="${r.id}">${r.falta ? "Mudar a falta" : "Falta material"}</button>` : ""}
                 ${podeMontar() ? `<button type="button" class="btn btn-mini" data-alm-cancelar="${r.id}">Cancelar</button>` : ""}</div></div></div>`;
         }).join("");
-        return lista || `<p class="suave">Nenhum pedido esperando.</p>`;
+        return lista || `<p class="suave">Nada para preparar agora.</p>`;
+    }
+    function htmlSupermercado() {
+        const sups = supermercadosEmUso();
+        if (sups.length < 2) return "";
+        const atual = supermercadoEscolhido();
+        return `<label class="alm-sup"><span>Supermercado</span><select data-alm-sup>${[["", "Todos"]].concat(sups).map(([v, t]) => `<option value="${esc(v)}" ${v === atual ? "selected" : ""}>${esc(t)}</option>`).join("")}</select></label>`;
+    }
+    // fazer fora de ordem: avisa se há linha parada ou urgente na frente
+    async function conferirOrdem(chave) {
+        const itens = itensDaFila();
+        const i = itens.findIndex(x => `${x.tipo}-${x.id}` === chave);
+        const antes = itens.slice(0, Math.max(0, i)).filter(x => x.nivel > (itens[i]?.nivel || 1));
+        if (!antes.length) return true;
+        const a = antes[0];
+        return ui.confirmar({ titulo: "Fora de ordem", texto: `Antes deste há ${antes.length === 1 ? "um pedido" : antes.length + " pedidos"} com prioridade maior (${nomePosto(a.posto)}: ${motivoNaFila(a, 0)}). Fazer este mesmo assim?`, confirmar: "Fazer este" });
     }
 
     function htmlAvisos() {
@@ -667,6 +908,7 @@ const Almox = (function () {
             if (v.estado === "vazias") av.push(["", `${esc(v.nome)}: tire as vazias do carrinho ${esc(v.carrinho)} e monte a próxima saída.`]);
         });
         d.viagens.filter(v => v.estado === "na_rua" && v.motivo).forEach(v => av.push(["vermelho", `Viagem ${v.id} (${esc(v.agv || "")}): ${esc(v.motivo)}`]));
+        d.reposicoes.filter(r => r.estado === "aberto" && r.falta).forEach(r => av.push(["vermelho", `${esc(nomePosto(r.posto))}: falta material (${esc(r.falta)}). O posto está vendo o aviso.`]));
         const velhos = d.reposicoes.filter(r => r.estado === "aberto" && agora() - r.criadoEm > 60 * 60000);
         if (velhos.length) av.push(["", `${velhos.length} pedido${velhos.length > 1 ? "s esperam" : " espera"} há mais de 1 hora.`]);
         return av.map(([c, t]) => `<div class="alm-alerta ${c}"><i>!</i><span>${t}</span></div>`).join("");
@@ -692,11 +934,17 @@ const Almox = (function () {
                         <div class="alm-legenda"><span style="--c:var(--green)">pronto ou saiu</span><span style="--c:var(--accent)">montando</span><span style="--c:var(--border)">sem carrinho ainda</span><span style="--c:var(--red)">sai em menos de 10 min e não está pronto</span></div></section>
                     <section class="card alm-c-vagas"><div class="card-header"><h3>Vagas</h3><span class="suave">toque numa vaga para abrir o carrinho</span></div><div class="alm-vagas" id="almVagas"></div></section>
                     <section class="card alm-c-rua"><div class="card-header"><h3>Na rua</h3><span class="suave">cada encosto solta a próxima bandeja</span></div><div id="almRua" class="alm-lista"></div></section>
-                    <section class="card alm-c-pedidos"><div class="card-header"><h3>Pedidos dos postos</h3><span class="suave" id="almNPed"></span></div><div id="almPedidos" class="alm-lista"></div></section>
+                    <section class="card alm-c-pedidos"><div class="card-header"><h3>Fila de preparo</h3><span class="suave" id="almNPed"></span><span id="almSup"></span></div><div id="almPedidos" class="alm-lista"></div></section>
                 </div>
                 <div class="alm-tv-sair"><button type="button" class="btn" data-alm="sair-tv">Sair do modo TV</button><button type="button" class="btn" data-alm="sair-conta">Sair da conta</button></div>`;
         }
         document.getElementById("almRelogio").textContent = hhmm(agora());
+        // 0.40: só o que a fábrica usa: sem reposição/transferência (e sem cadastro de rota), some o carrinho de rota
+        const usaRota = postosDeViagem().length > 0 || d.vagas.length > 0 || d.circuitos.length > 0;
+        caixa.classList.toggle("sem-rota", !usaRota);
+        ["almHoje"].forEach(id => { const el = document.getElementById(id); if (el) el.hidden = !usaRota; });
+        caixa.querySelectorAll(".alm-c-saidas, .alm-c-vagas, .alm-c-rua").forEach(el => { el.hidden = !usaRota; });
+        const bPedido = caixa.querySelector('[data-alm="novo-pedido"]'); if (bPedido) bPedido.hidden = !usaRota;
         ui.trocarHtml(document.getElementById("almHoje"), htmlFaixaHoje());
         ui.trocarHtml(document.getElementById("almAvisos"), htmlAvisos());
         ui.trocarHtml(document.getElementById("almSaidas"), htmlSaidas());
@@ -710,9 +958,10 @@ const Almox = (function () {
             const car = carrinho(v.carrinho);
             carroEm(el, "rua" + v.id, car?.niveis || 2, true).set(idsFila(v.fila), v.entregues, v.vazias, car?.porNivel || 2, "nada");
         });
-        const abertos = d.reposicoes.filter(r => ["aberto", "no_carrinho"].includes(r.estado)).length;
-        document.getElementById("almNPed").textContent = `${abertos} pendente${abertos === 1 ? "" : "s"}`;
-        ui.trocarHtml(document.getElementById("almPedidos"), htmlPedidos());
+        const nFila = itensDaFila().length;
+        document.getElementById("almNPed").textContent = `${nFila} na fila`;
+        ui.trocarHtml(document.getElementById("almSup"), htmlSupermercado());
+        ui.trocarHtml(document.getElementById("almPedidos"), htmlFila());
         if (aberta) desenharModal();
     }
 
@@ -722,8 +971,11 @@ const Almox = (function () {
         const cap = capacidade(idCarrinho);
         const ordem = c ? c.postos : [];
         const abertos = d.reposicoes.filter(r => r.estado === "aberto" || (r.estado === "no_carrinho" && r.viagem === v.viagem))
-            .filter(r => !c || c.postos.includes(r.posto))
-            .sort((a, b) => (ordem.indexOf(a.posto) - ordem.indexOf(b.posto)) || (a.criadoEm - b.criadoEm));
+            .filter(r => !c || c.postos.includes(r.posto) || r.parada || r.primeira)
+            .filter(r => !r.falta)
+            .filter(r => { const s = supermercadoDe(r); return !v.supermercado || !s || s === v.supermercado; })
+            // 0.40: linha parada e "primeira da próxima" entram primeiro; depois a ordem do circuito
+            .sort((a, b) => ((b.parada ? 2 : b.primeira || b.urgente ? 1 : 0) - (a.parada ? 2 : a.primeira || a.urgente ? 1 : 0)) || (ordem.indexOf(a.posto) - ordem.indexOf(b.posto)) || (a.criadoEm - b.criadoEm));
         const fila = [];
         const tem = new Set();
         for (const r of abertos) {
@@ -740,7 +992,9 @@ const Almox = (function () {
         const ordem = c ? c.postos : [];
         const primeiro = {};
         fila.forEach((b, i) => { if (primeiro[b.posto] == null) primeiro[b.posto] = i; });
-        const pos = p => (ordem.includes(p) ? ordem.indexOf(p) : 100 + primeiro[p]);
+        // linha parada / primeira da próxima: a primeira a sair do carrinho
+        const antes = new Set(fila.filter(b => { const r = b.reposicao && d.reposicoes.find(x => x.id === b.reposicao); return r && (r.parada || r.primeira); }).map(b => b.posto));
+        const pos = p => (antes.has(p) ? -1 : ordem.includes(p) ? ordem.indexOf(p) : 100 + primeiro[p]);
         return fila.slice().sort((a, b) => pos(a.posto) - pos(b.posto));
     }
     function abrirVaga(id) {
@@ -828,12 +1082,13 @@ const Almox = (function () {
     }
 
     async function novoPedido() {
-        const ps = postosAtuais().filter(p => p.tipo === "reposicao");
-        if (!ps.length) { ui.aviso("Nenhum posto de reposição. Em Postos, mude o tipo de um posto para Reposição.", "aviso"); return; }
-        const v = await ui.formulario({ titulo: "Pedido de reposição", texto: "Para um posto que pediu por telefone ou rádio, ou um pedido urgente.", confirmar: "Pedir",
-            campos: [{ nome: "posto", rotulo: "Posto", opcoes: ps.map(p => [p.id, `${p.id} · ${p.nome}`]) }, { nome: "bandejas", rotulo: "Bandejas", opcoes: [["1", "1"], ["2", "2"], ["3", "3"], ["4", "4"]], valor: "1" }] });
+        const ps = postosDeViagem();
+        if (!ps.length) { ui.aviso("Nenhum posto com fluxo de reposição ou transferência. Configure em Operação › Postos.", "aviso"); return; }
+        const v = await ui.formulario({ titulo: "Pedido para um posto", texto: "Para um posto que pediu por telefone ou rádio.", confirmar: "Pedir",
+            campos: [{ nome: "posto", rotulo: "Posto", opcoes: ps.map(p => [p.id, `${p.nome || p.id} (${p.id}) · ${fluxoViagem(p).modo === "transferencia" ? "transferência" : "reposição"}`]), largo: true },
+                { nome: "bandejas", rotulo: "Bandejas", opcoes: [["1", "1"], ["2", "2"], ["3", "3"], ["4", "4"]], valor: "1" }] });
         if (!v) return;
-        const r = await pedirReposicao(v.posto, Number(v.bandejas), [], "almoxarifado");
+        const r = await pedirReposicao(v.posto, Number(v.bandejas), [], "almoxarifado", null, { fluxo: fluxoViagem(posto(v.posto))?.id || "" });
         if (!r.ok) ui.aviso(r.erro, "erro"); else ui.aviso(r.juntou ? "Juntou com o pedido aberto do posto." : "Pedido criado.", "sucesso");
     }
 
@@ -868,38 +1123,38 @@ const Almox = (function () {
             <div class="modal-corpo">
             ${linhas("Circuitos", d.circuitos, "circuito", "circuito", c => `${esc(c.nome)} · ${esc(c.postos.join(" → ") || "sem postos")} · a cada ${c.cadaMin} min, ${esc(c.primeira)}–${esc(c.ultima)}${c.ativo ? "" : " · desligado"}`)}
             ${linhas("Carrinhos de rota", d.carrinhos, "carrinho", "carrinho", c => `${esc(c.nome || "")} ${c.tag ? `· tag ${esc(c.tag)}` : "· sem tag"} · ${c.niveis * c.porNivel} bandejas${c.ativo ? "" : " · fora de uso"}`)}
-            ${linhas("Vagas", vagas(), "vaga", "vaga", v => `${esc(v.nome)} · ponto ${esc(v.ponto || "—")}`)}
+            ${linhas("Vagas", vagas(), "vaga", "vaga", v => `${esc(v.nome)} · ponto ${esc(v.ponto || "—")}${v.supermercado ? ` · ${esc(v.supermercado)}` : ""}`)}
             </div></div>`;
     }
     function pontosDaPlanta() {
         try { return (plantaPublicada()?.nos || []).filter(n => n.tipo !== "via").map(n => [n.id, `${n.id}${n.nome ? " · " + n.nome : ""}`]); } catch (e) { return []; }
     }
     const campoExcluir = id => (id ? [{ nome: "excluir", rotulo: "Excluir este cadastro", tipo: "checkbox", valor: false, largo: true }] : []);
-    async function excluiu(v, tabela, id) {
+    async function excluiu(v, tabela, id, fora) {
         if (!v.excluir || !id) return false;
         if (!await ui.confirmar({ titulo: `Excluir ${id}?`, texto: "Não volta. As viagens que já aconteceram continuam nos indicadores.", confirmar: "Excluir", perigo: true })) return true;
         await removerCadastro(tabela, id);
         ui.aviso(`${id} excluído.`, "sucesso");
-        configurar();
+        if (!fora) configurar();
         return true;
     }
-    async function editarCadastro(tipo, id) {
+    async function editarCadastro(tipo, id, opcoes = {}) {
         try {
             if (tipo === "circuito") {
                 const c = circuito(id) || { id: "", nome: "", postos: [], programados: [], cadaMin: 30, primeira: "07:00", ultima: "22:00", ativo: true };
-                const rep = postosAtuais().filter(p => p.tipo === "reposicao").map(p => p.id);
-                const v = await ui.formulario({ titulo: id ? `Circuito ${id}` : "Novo circuito", confirmar: "Salvar", texto: `Postos de reposição: ${rep.join(", ") || "nenhum ainda"}.`,
+                const rep = postosDeViagem().map(p => p.id);
+                const v = await ui.formulario({ titulo: id ? `Circuito ${id}` : "Novo circuito", confirmar: "Salvar", texto: `Postos com reposição ou transferência: ${rep.join(", ") || "nenhum ainda"}.`,
                     campos: [{ nome: "id", rotulo: "Código", valor: c.id, obrigatorio: true, max: 16 }, { nome: "nome", rotulo: "Nome", valor: c.nome, obrigatorio: true, max: 40 },
                         { nome: "postos", rotulo: "Postos, na ordem da rota (separados por vírgula)", valor: c.postos.join(", "), largo: true },
                         { nome: "programados", rotulo: "Recebem 1 bandeja em toda saída, mesmo sem pedir (opcional)", valor: c.programados.join(", "), largo: true },
                         { nome: "cadaMin", rotulo: "Sai a cada (min)", tipo: "number", valor: c.cadaMin }, { nome: "primeira", rotulo: "Primeira saída", valor: c.primeira, placeholder: "07:00" },
                         { nome: "ultima", rotulo: "Última saída", valor: c.ultima, placeholder: "22:00" }, { nome: "ativo", rotulo: "Ligado", tipo: "checkbox", valor: c.ativo, largo: false }].concat(campoExcluir(id)) });
                 if (!v) return;
-                if (await excluiu(v, "circuitos", id)) return;
+                if (await excluiu(v, "circuitos", id, opcoes.fora)) return;
                 const lista = s => String(s || "").split(/[,;\s]+/).map(x => x.trim()).filter(Boolean);
                 const postos = lista(v.postos), progr = lista(v.programados);
                 const falta = postos.concat(progr).filter(p => !rep.includes(p));
-                if (falta.length) { ui.aviso(`Não são postos de reposição: ${falta.join(", ")}.`, "erro"); return; }
+                if (falta.length) { ui.aviso(`Não têm fluxo de reposição nem de transferência: ${falta.join(", ")}.`, "erro"); return; }
                 if (!/^[A-Za-z0-9_-]{1,16}$/.test(v.id)) { ui.aviso("Código: até 16 letras, números, - ou _.", "erro"); return; }
                 if (!/^[0-2]\d:[0-5]\d$/.test(v.primeira) || !/^[0-2]\d:[0-5]\d$/.test(v.ultima)) { ui.aviso("Horários no formato 07:00.", "erro"); return; }
                 await salvarCadastro("circuitos", { id: v.id, nome: v.nome.trim(), postos, programados: progr.filter(p => postos.includes(p)), cadaMin: Math.max(5, Math.min(480, Math.round(Number(v.cadaMin) || 30))), primeira: v.primeira, ultima: v.ultima, ativo: v.ativo }, id || null);
@@ -912,24 +1167,27 @@ const Almox = (function () {
                         { nome: "porNivel", rotulo: "Bandejas por nível", opcoes: [["2", "2"], ["3", "3"], ["4", "4"], ["1", "1"]], valor: String(c.porNivel) },
                         { nome: "ativo", rotulo: "Em uso", tipo: "checkbox", valor: c.ativo, largo: false }].concat(campoExcluir(id)) });
                 if (!v) return;
-                if (await excluiu(v, "carrinhos_rota", id)) return;
+                if (await excluiu(v, "carrinhos_rota", id, opcoes.fora)) return;
                 if (!/^[A-Za-z0-9_-]{1,16}$/.test(v.id)) { ui.aviso("Código: até 16 letras, números, - ou _.", "erro"); return; }
                 if (v.tag && !/^[0-9A-Fa-f]{1,10}$/.test(v.tag)) { ui.aviso("A tag tem até 10 dígitos hexadecimais.", "erro"); return; }
                 await salvarCadastro("carrinhos_rota", { id: v.id, nome: v.nome.trim(), tag: v.tag.toUpperCase(), niveis: Number(v.niveis), porNivel: Number(v.porNivel), ativo: v.ativo }, id || null);
             } else {
-                const vg = d.vagas.find(o => o.id === id) || { id: "", nome: "", ponto: "", ordem: d.vagas.length + 1 };
+                const vg = d.vagas.find(o => o.id === id) || { id: "", nome: "", ponto: "", ordem: d.vagas.length + 1, supermercado: "" };
                 const pts = pontosDaPlanta();
+                const sups = typeof Fluxos !== "undefined" ? Fluxos.estacoesDe(plantaPublicada(), "supermercado").map(e => [e.id, e.nome ? `${e.nome} (${e.id})` : e.id]) : [];
                 const v = await ui.formulario({ titulo: id ? `Vaga ${id}` : "Nova vaga", confirmar: "Salvar",
                     campos: [{ nome: "id", rotulo: "Código", valor: vg.id, obrigatorio: true, max: 16 }, { nome: "nome", rotulo: "Nome", valor: vg.nome || (vg.id ? "" : `Vaga ${d.vagas.length + 1}`), obrigatorio: true, max: 40 },
                         pts.length ? { nome: "ponto", rotulo: "Ponto da planta (onde o Atta pega e devolve)", opcoes: [["", "—"]].concat(pts), valor: vg.ponto, largo: true } : { nome: "ponto", rotulo: "Ponto da planta", valor: vg.ponto, largo: true },
-                        { nome: "ordem", rotulo: "Ordem na tela", tipo: "number", valor: vg.ordem }].concat(campoExcluir(id)) });
+                        { nome: "ordem", rotulo: "Ordem na tela", tipo: "number", valor: vg.ordem }]
+                        .concat(sups.length ? [{ nome: "supermercado", rotulo: "Supermercado desta vaga", opcoes: [["", sups.length === 1 ? "o único" : "qualquer um"]].concat(sups), valor: vg.supermercado || "", largo: true }] : [])
+                        .concat(campoExcluir(id)) });
                 if (!v) return;
-                if (await excluiu(v, "vagas", id)) return;
+                if (await excluiu(v, "vagas", id, opcoes.fora)) return;
                 if (!/^[A-Za-z0-9_-]{1,16}$/.test(v.id)) { ui.aviso("Código: até 16 letras, números, - ou _.", "erro"); return; }
-                await salvarCadastro("vagas", { id: v.id, nome: v.nome.trim(), ponto: v.ponto, ordem: Math.round(Number(v.ordem) || 0) }, id || null);
+                await salvarCadastro("vagas", { id: v.id, nome: v.nome.trim(), ponto: v.ponto, ordem: Math.round(Number(v.ordem) || 0), supermercado: v.supermercado || "" }, id || null);
             }
             ui.aviso("Salvo.", "sucesso");
-            configurar();
+            if (!opcoes.fora) configurar();
         } catch (e) { ui.aviso(erroDe(e), "erro"); }
     }
 
@@ -950,16 +1208,61 @@ const Almox = (function () {
         }
         const modal = alvo.closest("#almModal");
         if (modal && alvo === modal) { fecharVaga(); return; }
-        const b = alvo.closest("[data-alm],[data-alm-vaga],[data-alm-por],[data-alm-cancelar],[data-alm-tirar]");
+        const b = alvo.closest("[data-alm],[data-alm-vaga],[data-alm-por],[data-alm-cancelar],[data-alm-tirar],[data-alm-ped],[data-alm-rep]");
         if (!b || !(b.closest("#almoxarifado") || b.closest("#almModal") || b.closest(".alm-tv-sair"))) return;
         const e = aberta ? edicao[aberta] : null;
         if (b.dataset.almVaga) { abrirVaga(b.dataset.almVaga); return; }
+        if (b.dataset.almPed) {
+            const id = Number(b.dataset.id), acao = b.dataset.almPed;
+            if (acao === "pronto") {
+                if (!(await conferirOrdem(`ped-${id}`))) return;
+                const r = await Despacho.marcarPronto(id);
+                ui.aviso(r.ok ? `Pedido #${id} pronto: o despachante manda um Atta buscar.` : r.erro, r.ok ? "sucesso" : "erro");
+            } else if (acao === "falta") {
+                const v = await ui.formulario({ titulo: `Falta material · pedido #${id}`, texto: "O pedido para aqui e o posto vê o aviso. Fica no histórico. Apague o texto para tirar o aviso.", confirmar: "Salvar",
+                    campos: [{ nome: "texto", rotulo: "O que falta", valor: Despacho.lista().find(p => p.id === id)?.falta || "", max: 120, largo: true, placeholder: "Ex.: chapa 2 mm, chega às 14h" }] });
+                if (!v) return;
+                const r = await Despacho.marcarFalta(id, v.texto);
+                if (!r.ok) ui.aviso(r.erro, "erro");
+            } else if (acao === "adiar") {
+                const v = await ui.formulario({ titulo: `Adiar · pedido #${id}`, texto: "O pedido desce na fila até a hora escolhida. O posto vê a nova previsão.", confirmar: "Adiar",
+                    campos: [{ nome: "min", rotulo: "Por quanto tempo", opcoes: [["10", "10 min"], ["20", "20 min"], ["30", "30 min"], ["60", "1 hora"], ["0", "Tirar o adiamento"]], valor: "20" }] });
+                if (!v) return;
+                const r = await Despacho.adiar(id, Number(v.min));
+                if (!r.ok) ui.aviso(r.erro, "erro");
+            }
+            desenhar();
+            return;
+        }
+        if (b.dataset.almRep) {
+            const id = Number(b.dataset.id), acao = b.dataset.almRep;
+            const r0 = d.reposicoes.find(x => x.id === id);
+            if (!r0) return;
+            let r;
+            if (acao === "expressa") {
+                if (!(await ui.confirmar({ titulo: "Viagem expressa", texto: `Um carrinho só com ${r0.bandejas} bandeja${r0.bandejas > 1 ? "s" : ""} de ${nomePosto(r0.posto)}, pronto para sair agora, com as missões urgentes. Monte o carrinho na vaga que o sistema escolher.`, confirmar: "Montar a expressa" }))) return;
+                r = await viagemExpressa(id);
+                if (r.ok) ui.aviso(`Viagem expressa na ${r.viagem?.vaga || "vaga"}: carregue as bandejas de ${nomePosto(r0.posto)}. O despachante já manda um Atta.`, "sucesso");
+            } else if (acao === "primeira") {
+                r = await primeiraDaProxima(id, !r0.primeira);
+            } else if (acao === "falta") {
+                const v = await ui.formulario({ titulo: `Falta material · ${nomePosto(r0.posto)}`, texto: "O pedido para aqui e o posto vê o aviso. Fica no histórico. Apague o texto para tirar o aviso.", confirmar: "Salvar",
+                    campos: [{ nome: "texto", rotulo: "O que falta", valor: r0.falta || "", max: 120, largo: true, placeholder: "Ex.: parafuso M6, chega amanhã" }] });
+                if (!v) return;
+                r = await faltaReposicao(id, v.texto);
+            }
+            if (r && !r.ok) ui.aviso(r.erro, "erro");
+            desenhar();
+            return;
+        }
         if (b.dataset.almPor) {
             if (!aberta || !e) return;
             const r = d.reposicoes.find(x => x.id === Number(b.dataset.almPor));
             if (!r) return;
             if (e.fila.some(x => x.reposicao === r.id)) e.fila = e.fila.filter(x => x.reposicao !== r.id);
             else {
+                if (r.falta && !(await ui.confirmar({ titulo: "Este pedido está com falta", texto: `Marcado: falta ${r.falta}. Pôr no carrinho mesmo assim?`, confirmar: "Pôr" }))) return;
+                if (!(await conferirOrdem(`rep-${r.id}`))) return;
                 const cap = capacidade(e.carrinho);
                 const cabem = Math.min(r.bandejas, cap - e.fila.length);
                 if (cabem <= 0) { ui.aviso(`O carrinho já está cheio (${cap} bandejas).`, "aviso"); return; }
@@ -1021,6 +1324,8 @@ const Almox = (function () {
         }
     });
     document.addEventListener("change", evento => {
+        const sup = evento.target.closest("[data-alm-sup]");
+        if (sup) { supFiltro = sup.value; try { localStorage.setItem(chaveSup(), supFiltro); } catch (e) { /* ignora */ } desenhar(); return; }
         const c = evento.target.closest("#almModal [data-alm-campo]");
         if (!c || !aberta || !edicao[aberta]) return;
         const e = edicao[aberta];
@@ -1055,13 +1360,15 @@ const Almox = (function () {
     setTimeout(() => carregar().catch(() => {}), 1500);
     addEventListener("storage", e => { if (e.key === CHAVE && !naNuvem()) { d = lerLocal(); avisar(); desenhar(); } });
 
+    // 0.40: a fila de preparo também mostra os pedidos "preparando" do despacho
+    setTimeout(() => { if (typeof Despacho !== "undefined" && Despacho.ouvir) Despacho.ouvir(() => { if (document.getElementById("almoxarifado")?.classList.contains("ativa")) desenhar(); avisar(); }); }, 0);
     // o login do almoxarifado abre direto nesta tela
     if (window.Nuvem && Nuvem.emNuvem && Nuvem.emNuvem() && Nuvem.papel() === "almoxarifado") setTimeout(() => mudarTela("almoxarifado"), 0);
     // número no menu: pedidos de reposição esperando
     ouvintes.add(() => {
         const b = document.getElementById("menuBadgeAlmox");
         if (!b) return;
-        const n = d.reposicoes.filter(r => r.estado === "aberto").length;
+        const n = d.reposicoes.filter(r => r.estado === "aberto").length + (typeof Despacho !== "undefined" ? Despacho.lista().filter(p => p.estado === "preparando").length : 0);
         b.hidden = !n;
         if (b.textContent !== String(n)) b.textContent = n;
     });
@@ -1071,6 +1378,7 @@ const Almox = (function () {
         salvarCadastro, removerCadastro, pedirReposicao, cancelarReposicao, montar, definirVaga, sugerirFila,
         viagensParaSair, marcarPedidosLocal, missaoDaViagem, missoesDasViagens, avancar, aoPedidoDaViagem, RE_MISSAO,
         saidasDe, proximasSaidas, indicadores, abrir, desenhar, ouvir: f => { ouvintes.add(f); return () => ouvintes.delete(f); },
-        abrirVaga, fecharVaga, modoTv, editarCadastro, configurar
+        abrirVaga, fecharVaga, modoTv, editarCadastro, configurar,
+        linhaParada, faltaReposicao, primeiraDaProxima, viagemExpressa, viagemUrgente, itensDaFila, urgentesNoTurno, supermercadoDe
     };
 })();

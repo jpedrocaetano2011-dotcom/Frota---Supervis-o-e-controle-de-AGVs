@@ -77,6 +77,9 @@ const PARAMETROS_SITE = {
     ROLOS_TEMPO_S: { secao: "garra", rotulo: "Tempo dos rolos (R)", unidade: "s", ajuda: "Sem sensor: quanto os rolos giram. Com sensor: na descarga, quanto giram depois que a carga sai do sensor (metade disso)." },
     MOD_HANDSHAKE: { secao: "garra", rotulo: "Esperar a esteira liberar (R)", tipo: "booleano", ajuda: "Antes de girar os rolos o Atta espera o LIBERAR (do Eciton I/O da esteira ou do botão no Eciton). Desligado: rolos autônomos." },
     TRAVA_TEMPO_S: { secao: "garra", rotulo: "Tempo da trava (T)", unidade: "s", ajuda: "Sem sensor de engatado: espera este tempo depois de ligar/soltar o relé (S1 = MCP GPA6)." },
+    // 0.40 (firmware 0.28): encosto confirmado pelo sensor indutivo do para-choque
+    INDUTIVO_NIVEL_ATIVO: { secao: "garra", rotulo: "Sensor indutivo do encosto ativo em", tipo: "opcoes", opcoes: [[0, "LOW (NPN, recomendado)"], [1, "HIGH (PNP com divisor para 3,3 V)"]], ajuda: "M18 no para-choque, ligado no MCP GPA7 (pull-up interno). Só vale se o modelo do Atta disser “Sensor indutivo no para-choque: sim” (Frota › Modelos)." },
+    ENCOSTO_EXTRA_MM: { secao: "garra", rotulo: "Avanço extra sem ver o alvo", unidade: "mm", ajuda: "Chegou ao fim do encosto sem ver a lingueta: avança isto a mais, uma vez, devagar. Sem ver de novo, para e pede para conferir o carrinho do posto. Não passe de 15 mm: o para-choque não pode empurrar o carrinho." },
 
     VELOCIDADE_LATERAL: { secao: "movimento", rotulo: "Velocidade da troca lateral", unidade: "m/s", ajuda: "Na troca de faixa sem fita o AGV anda de lado, sem os sensores de distância: mantenha devagar." },
     PERDER_POSICAO_MANUAL: { secao: "seguranca", rotulo: "Esquecer a posição ao mover no manual", tipo: "booleano", ajuda: "Recomendado. Mover mais de 3 cm ou 3° no manual deixa a posição desconhecida até informar de novo." },

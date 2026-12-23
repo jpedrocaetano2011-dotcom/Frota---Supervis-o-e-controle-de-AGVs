@@ -40,23 +40,50 @@
         penalUsoS: 3,         // por missão já feita no dia: equilibra o uso da frota
         bateriaMinima: 25,    // % (quando o AGV informar bateria)
         encadear: true,       // aproveitar a viagem
-        restantePadraoS: 30   // quanto falta para terminar a missão atual, se não der para saber
+        restantePadraoS: 30,  // quanto falta para terminar a missão atual, se não der para saber
+        prazoFolgaS: 300,     // 0.40: pedido programado com o material acabando em menos que a viagem + isto sobe
+        reatribuir: true      // 0.40: urgente sem Atta livre pega o Atta prometido (que ainda não saiu) que fica livre primeiro
     };
 
-    const NOMES_PRIORIDADE = ["Baixa", "Normal", "Alta", "Urgente"];
+    const NOMES_PRIORIDADE = ["Baixa", "Normal", "Alta", "Urgente", "Linha parada"];
 
     function configuracao(cfg) {
         return Object.assign({}, CONFIG_PADRAO, cfg || {});
     }
 
-    // Prioridade usada na fila do Despacho (não muda o pedido nem o tráfego)
+    // Prioridade usada na fila do Despacho (não muda o pedido nem o tráfego).
+    // 0.40: linha parada (5) > urgente (4) > o resto (até 3), que sobe pela espera
+    // e, no pedido programado, pelo prazo: o material acaba antes de a viagem chegar.
     function prioridadeEfetiva(pedido, agora, cfg) {
         const c = configuracao(cfg);
+        if (pedido.parada && !pedido.paradaFim) return 5;
         if (pedido.urgente) return 4;
         const base = Math.max(0, Math.min(3, Number(pedido.prioridade ?? 1)));
         const espera = Math.max(0, (agora - (pedido.criadoEm || agora)) / 1000);
         const subiu = c.subirAposS > 0 ? Math.floor(espera / c.subirAposS) : 0;
-        return Math.min(3, base + subiu);
+        return Math.min(3, base + subiu + subidaPorPrazo(pedido, agora, c));
+    }
+    // Quanto o prazo empurra para cima (0, 1 ou 2): sobra até o material acabar, descontada a viagem
+    function subidaPorPrazo(pedido, agora, c) {
+        if (!pedido.acabaEm || !(c.prazoFolgaS > 0)) return 0;
+        const viagem = Number(pedido.eta) > 0 ? Number(pedido.eta) : 0;
+        const sobra = (pedido.acabaEm - agora) / 1000 - viagem;
+        if (sobra <= c.prazoFolgaS) return 2;
+        if (sobra <= 2 * c.prazoFolgaS) return 1;
+        return 0;
+    }
+    // Por que o pedido está nesta posição (para o Despacho mostrar)
+    function motivoDaPosicao(pedido, agora, cfg) {
+        const c = configuracao(cfg);
+        if (pedido.parada && !pedido.paradaFim) return "linha parada";
+        if (pedido.urgente) return "urgente";
+        const base = Math.max(0, Math.min(3, Number(pedido.prioridade ?? 1)));
+        const prazo = subidaPorPrazo(pedido, agora, c);
+        if (prazo) return "o material acaba logo";
+        const ef = prioridadeEfetiva(pedido, agora, c);
+        if (ef > base) return "subiu pela espera";
+        if (pedido.origem === "programado") return "programado";
+        return NOMES_PRIORIDADE[base].toLowerCase();
     }
 
     function ordenar(pedidos, agora, cfg) {
@@ -422,6 +449,34 @@
                 continue;
             }
 
+            // 0.40: urgente ou linha parada sem Atta livre: nenhum Atta fica reservado; pega o que vai
+            // ficar livre primeiro, se o pedido prometido a ele ainda não começou (esse volta para a fila).
+            // Não mexe em viagem do carrinho de rota, em ordem de frota nem em pedido ligado a outro.
+            if (!melhor && cfg.reatribuir !== false && !pedido.agvFixo && prioridadeEfetiva(pedido, agora, cfg) >= 4) {
+                let troca = null;
+                for (const agv of agvs) {
+                    const r = reservados.get(agv.id);
+                    if (!r || usados.has(agv.id) || agv.impedimento) continue;
+                    if (prioridadeEfetiva(r, agora, cfg) >= 4 || r.agvFixo || r.ordemFrota || r.vinculo != null || /^VG\d+-\d+$/.test(String(r.missao))) continue;
+                    if (recusaModelo(planta, missao, agv) || recusaBotao(regra, agv)) continue;
+                    const atual = emExecucao.get(agv.id);
+                    const livreEm = atual ? restante(atual) : 0;
+                    const ponto = atual ? (fimDaMissao(missoes.get(String(atual.missao))) || agv.pontoAtual) : (agv.posicaoConhecida ? agv.pontoAtual : null);
+                    if (!ponto) continue;
+                    const p = prever(planta, missao, ponto, atual ? null : agv.orientacao, Object.assign({}, agv, { carregado: false }));
+                    if (!p.ok) continue;
+                    const custo = livreEm + p.aproximacao;
+                    if (!troca || custo < troca.custo) troca = { agv, r, custo, eta: livreEm + p.tempo, livreEm, p };
+                }
+                if (troca) {
+                    pedido._feito = true;
+                    usados.add(troca.agv.id);
+                    atribuicoes.push({ pedido, agv: troca.agv.id, tirar: troca.r.id, eta: Math.round(troca.eta),
+                        motivo: `${pedido.parada && !pedido.paradaFim ? "linha parada" : "urgente"}: fica com o ${troca.agv.id} no lugar do pedido #${troca.r.id} (que ainda não tinha saído e volta para a fila)${troca.livreEm ? ` · livre em ${tempoTexto(troca.livreEm)}` : ""}` });
+                    continue;
+                }
+            }
+
             if (!melhor) {
                 espera[pedido.id] = pedido.agvFixo
                     ? (recusas.length ? `aguardando o AGV ${recusas[0]}` : `o AGV ${pedido.agvFixo} não está cadastrado`)
@@ -434,6 +489,13 @@
             if (cfg.encadear) encadearDepois(pedido, melhor.agv, melhor.p.fim, melhor.eta);
         }
 
+        // onde a missão termina (o último "Ir para"), como ponto da planta
+        function fimDaMissao(m) {
+            const ir = (m && m.etapas || []).filter(e => e.tipo === "IR_PARA").pop();
+            if (!ir || typeof Planta === "undefined" || !Planta.candidatosDestino) return null;
+            const c = Planta.candidatosDestino(planta, ir.destino);
+            return c && c.nos && c.nos[0] ? c.nos[0].id : null;
+        }
         function restante(p) {
             const base = p.iniciadoEm || p.atribuidoEm || agora;
             const eta = Number(p.eta) || cfg.restantePadraoS;
@@ -445,7 +507,7 @@
     }
 
     return {
-        CONFIG_PADRAO, NOMES_PRIORIDADE, configuracao, prioridadeEfetiva, ordenar,
+        CONFIG_PADRAO, NOMES_PRIORIDADE, configuracao, prioridadeEfetiva, motivoDaPosicao, ordenar,
         tempoEtapa, tempoPacote, prever, impedimento, decidir, tempoTexto, metrosTexto, recusaModelo, estacoesRestritas,
         regraDoBotao, recusaBotao, energiaParaMissao
     };

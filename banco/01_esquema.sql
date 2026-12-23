@@ -1520,7 +1520,8 @@ alter table public.pedidos add column if not exists devido_em timestamptz;
 alter table public.pedidos add column if not exists acaba_em timestamptz;
 alter table public.pedidos add column if not exists adiantado boolean not null default false;
 alter table public.pedidos drop constraint if exists pedidos_origem_check;
-alter table public.pedidos add constraint pedidos_origem_check check (origem in ('manual', 'programado', 'integracao'));   -- 0.26: MES/ERP
+-- 0.26: MES/ERP. 0.40: a lista final já aqui (rodar o arquivo de novo num banco com viagens não pode falhar)
+alter table public.pedidos add constraint pedidos_origem_check check (origem in ('manual', 'programado', 'integracao', 'viagem'));
 
 -- Pessoas do posto (opcional, por posto): nome, matrícula e PIN, sem conta no Eciton
 alter table public.postos add column if not exists pin_pessoal boolean not null default false;
@@ -3598,7 +3599,8 @@ $$;
 --   "missao": "M201" (buscar o vazio), "devolver": "M202" (trazer cheio) }]
 alter table public.postos add column if not exists tipo text not null default 'chamada';
 alter table public.postos drop constraint if exists postos_tipo_check;
-alter table public.postos add constraint postos_tipo_check check (tipo in ('chamada', 'transferencia', 'troca'));
+-- 0.40: com 'reposicao' já aqui (rodar o arquivo de novo num banco da 0.39 não pode falhar)
+alter table public.postos add constraint postos_tipo_check check (tipo in ('chamada', 'transferencia', 'troca', 'reposicao')) not valid;
 alter table public.postos add column if not exists carrinhos jsonb not null default '[]'::jsonb;
 alter table public.postos drop constraint if exists postos_carrinhos_check;
 alter table public.postos add constraint postos_carrinhos_check check (jsonb_typeof(carrinhos) = 'array' and jsonb_array_length(carrinhos) <= 4);
@@ -3699,7 +3701,7 @@ grant execute on function public.criar_pedido_programado(uuid, text, text, text,
 -- para a fila do mesmo Atta.
 
 alter table public.postos drop constraint if exists postos_tipo_check;
-alter table public.postos add constraint postos_tipo_check check (tipo in ('chamada', 'transferencia', 'troca', 'reposicao'));
+alter table public.postos add constraint postos_tipo_check check (tipo in ('chamada', 'transferencia', 'troca', 'reposicao')) not valid;
 -- part_numbers: [{ "pn": "3922907", "nome": "Anel de retenção", "cor": "amarelo" }] (a cor é a do cartão da estante)
 alter table public.postos add column if not exists part_numbers jsonb not null default '[]'::jsonb;
 alter table public.postos drop constraint if exists postos_part_numbers_check;
@@ -4091,6 +4093,986 @@ revoke all on function public.pedir_reposicao(uuid, text, integer, jsonb, text, 
 grant execute on function public.pedir_reposicao(uuid, text, integer, jsonb, text, text), public.cancelar_reposicao(uuid, bigint, text),
     public.montar_viagem(uuid, text, text, text, timestamptz, jsonb, boolean), public.definir_vaga(uuid, text, text, text),
     public.criar_pedidos_viagem(uuid, text, bigint), public.avancar_viagem(uuid, bigint, integer, text, text) to authenticated;
+
+
+-- ============================================================
+-- 0.40: FLUXOS DOS POSTOS, PREPARO, LINHA PARADA, REGRAS DA OPERAÇÃO
+-- ============================================================
+-- O posto nasce de uma estação "Posto de linha" da planta e tem FLUXOS (o material
+-- que chega ou sai): troca, transferência, reposição, entre postos, retirada. As
+-- missões dos fluxos são montadas pelo site na hora, com código fixo:
+--   F<n>-L<k> troca: levar o carrinho k vazio     F<n>-T<k> troca: trazer o carrinho k cheio
+--   F<n>-E    entre postos                          F<n>-R    retirada
+-- (transferência e reposição saem na viagem do carrinho de rota: VG<viagem>-<n>).
+-- "botoes" do posto guarda só os botões extras (missão livre). O pedido que espera
+-- o almoxarifado fica "preparando" até o "pronto". Linha parada fica acima de urgente
+-- e o tempo conta até o material chegar. Ordem de frota (OF-<ponto>) vai para um Atta
+-- só, depois do que ele estiver fazendo.
+
+-- ---------- postos ----------
+alter table public.postos add column if not exists estacao text not null default '';
+alter table public.postos add column if not exists fluxos jsonb not null default '[]'::jsonb;
+alter table public.postos drop constraint if exists postos_fluxos_check;
+alter table public.postos add constraint postos_fluxos_check check (jsonb_typeof(fluxos) = 'array' and jsonb_array_length(fluxos) <= 8);
+alter table public.postos add column if not exists tablet jsonb not null default '{}'::jsonb;
+alter table public.postos drop constraint if exists postos_tablet_check;
+alter table public.postos add constraint postos_tablet_check check (jsonb_typeof(tablet) = 'object');
+alter table public.postos add column if not exists ativo boolean not null default true;
+alter table public.postos add column if not exists excecoes jsonb not null default '{}'::jsonb;
+alter table public.postos drop constraint if exists postos_excecoes_check;
+alter table public.postos add constraint postos_excecoes_check check (jsonb_typeof(excecoes) = 'object');
+-- o "tipo" de antes (chamada, troca...) não manda mais: fica só para leitura das versões antigas
+alter table public.postos drop constraint if exists postos_tipo_check;
+update public.postos set estacao = ponto where estacao = '' and ponto <> '';
+
+-- ---------- pedidos ----------
+alter table public.pedidos drop constraint if exists pedidos_estado_check;
+alter table public.pedidos add constraint pedidos_estado_check
+    check (estado in ('preparando', 'pendente', 'atribuido', 'em_execucao', 'concluido', 'cancelado', 'falhou'));
+alter table public.pedidos add column if not exists pronto_em timestamptz;
+alter table public.pedidos add column if not exists falta text not null default '';
+alter table public.pedidos add column if not exists falta_em timestamptz;
+alter table public.pedidos add column if not exists adiado_ate timestamptz;
+alter table public.pedidos add column if not exists parada boolean not null default false;
+alter table public.pedidos add column if not exists parada_em timestamptz;
+alter table public.pedidos add column if not exists parada_fim timestamptz;
+alter table public.pedidos add column if not exists parada_por uuid references auth.users (id) on delete set null;
+alter table public.pedidos add column if not exists parada_por_nome text not null default '';
+alter table public.pedidos add column if not exists ordem_frota boolean not null default false;
+create index if not exists pedidos_parada on public.pedidos (empresa_id, parada_em) where parada;
+
+-- ---------- reposição, viagem e vaga ----------
+alter table public.reposicoes add column if not exists modo text not null default 'reposicao';
+alter table public.reposicoes drop constraint if exists reposicoes_modo_check;
+alter table public.reposicoes add constraint reposicoes_modo_check check (modo in ('reposicao', 'transferencia'));
+alter table public.reposicoes add column if not exists fluxo text not null default '';
+alter table public.reposicoes add column if not exists parada boolean not null default false;
+alter table public.reposicoes add column if not exists parada_em timestamptz;
+alter table public.reposicoes add column if not exists parada_fim timestamptz;
+alter table public.reposicoes add column if not exists parada_por uuid references auth.users (id) on delete set null;
+alter table public.reposicoes add column if not exists parada_por_nome text not null default '';
+alter table public.reposicoes add column if not exists falta text not null default '';
+alter table public.reposicoes add column if not exists falta_em timestamptz;
+alter table public.reposicoes add column if not exists primeira boolean not null default false;
+alter table public.viagens add column if not exists expressa boolean not null default false;
+alter table public.vagas add column if not exists supermercado text not null default '';
+
+-- "Falta material": cada aviso fica no histórico
+create table if not exists public.faltas_material (
+    id          bigint generated always as identity primary key,
+    empresa_id  uuid not null references public.empresas (id) on delete cascade,
+    pedido      bigint,
+    reposicao   bigint,
+    posto       text not null default '',
+    texto       text not null check (length(texto) between 1 and 120),
+    por         uuid references auth.users (id) on delete set null,
+    por_nome    text not null default '',
+    em          timestamptz not null default now()
+);
+create index if not exists faltas_material_empresa on public.faltas_material (empresa_id, em);
+alter table public.faltas_material enable row level security;
+drop policy if exists ver on public.faltas_material;
+create policy ver on public.faltas_material for select to authenticated using (public.pode(empresa_id, 'ver'));
+grant select on public.faltas_material to authenticated;
+revoke insert, update, delete on public.faltas_material from authenticated;
+
+-- ---------- regras da operação (uma linha por empresa) ----------
+-- valores: { "<chave>": { "v": <valor>, "por": "<nome>", "em": <ms> } }; ciclos: { "agv:A1": { "n": 12, "desde": <ms> } }
+create table if not exists public.config_operacao (
+    empresa_id     uuid primary key references public.empresas (id) on delete cascade,
+    valores        jsonb not null default '{}'::jsonb check (jsonb_typeof(valores) = 'object'),
+    ciclos         jsonb not null default '{}'::jsonb check (jsonb_typeof(ciclos) = 'object'),
+    atualizado_em  timestamptz not null default now()
+);
+alter table public.config_operacao enable row level security;
+drop policy if exists ver on public.config_operacao;
+create policy ver on public.config_operacao for select to authenticated using (public.pode(empresa_id, 'ver'));
+grant select on public.config_operacao to authenticated;
+revoke insert, update, delete on public.config_operacao from authenticated;
+
+-- ---------- as missões dos fluxos ----------
+-- O fluxo dono de uma missão F<n>-x (posto ativo)
+create or replace function public.fluxo_da_missao(p_empresa uuid, p_missao text) returns table (posto text, fluxo jsonb)
+language sql stable security definer set search_path = public, pg_temp as $$
+    select p.id, f
+      from public.postos p, jsonb_array_elements(p.fluxos) f
+     where p.empresa_id = p_empresa and p.ativo
+       and coalesce(p_missao, '') ~ '^F[0-9]{1,5}-(L[0-9]|T[0-9]|E|R)$'
+       and f ->> 'id' = split_part(p_missao, '-', 1)
+     limit 1
+$$;
+
+-- A prioridade da missão (nula = não existe): cadastrada, gerada por um fluxo ou ordem de frota
+create or replace function public.prioridade_da_missao(p_empresa uuid, p_missao text) returns smallint
+language plpgsql stable security definer set search_path = public, pg_temp as $$
+declare
+    v_posto text;
+    v_fluxo jsonb;
+    v_var text;
+    v_k integer;
+begin
+    if coalesce(p_missao, '') ~ '^F[0-9]{1,5}-(L[0-9]|T[0-9]|E|R)$' then
+        select x.posto, x.fluxo into v_posto, v_fluxo from public.fluxo_da_missao(p_empresa, p_missao) x;
+        if v_posto is null then return null; end if;
+        v_var := split_part(p_missao, '-', 2);
+        if v_var ~ '^[LT][0-9]$' then
+            v_k := substr(v_var, 2)::integer;
+            if v_fluxo ->> 'modo' <> 'troca' or v_k < 1 or v_k > jsonb_array_length(coalesce(v_fluxo -> 'carrinhos', '[]'::jsonb)) then return null; end if;
+        elsif v_var = 'E' and v_fluxo ->> 'modo' <> 'entre_postos' then return null;
+        elsif v_var = 'R' and v_fluxo ->> 'modo' <> 'retirada' then return null;
+        end if;
+        return least(2, greatest(0, coalesce(nullif(v_fluxo ->> 'prioridade', '')::smallint, 1)));
+    end if;
+    if coalesce(p_missao, '') ~ '^OF-[A-Za-z0-9_-]{1,16}$' then return 0; end if;
+    return (select prioridade from public.missoes where empresa_id = p_empresa and id = p_missao);
+end $$;
+
+-- A missão é um botão deste posto? (um botão extra, ou gerada por um fluxo dele; o "trazer cheio"
+-- da troca só nasce sozinho, nunca pelo tablet)
+create or replace function public.missao_do_posto(p_empresa uuid, p_posto text, p_missao text) returns boolean
+language sql stable security definer set search_path = public, pg_temp as $$
+    select exists (select 1 from public.postos p, jsonb_array_elements(p.botoes) b
+                    where p.empresa_id = p_empresa and p.id = p_posto and p.ativo and b ->> 'missao' = p_missao)
+        or (coalesce(p_missao, '') ~ '^F[0-9]{1,5}-(L[0-9]|E|R)$'
+            and exists (select 1 from public.fluxo_da_missao(p_empresa, p_missao) x where x.posto = p_posto)
+            and public.prioridade_da_missao(p_empresa, p_missao) is not null)
+$$;
+
+-- ---------- pedir (0.40: missões dos fluxos e posto desativado) ----------
+create or replace function public.criar_pedido(p_empresa uuid, p_missao text, p_posto text default null,
+        p_agv text default null, p_vinculo bigint default null, p_repetir boolean default false, p_pin text default null,
+        p_referencia text default null, p_carga text default null, p_idem text default null)
+returns jsonb
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+    v_papel text := public.meu_perfil_papel();
+    v_prio smallint;
+    v_urgente_por uuid;
+    v_igual bigint;
+    v_novo public.pedidos%rowtype;
+begin
+    if not public.pode(p_empresa, 'pedir') then raise exception 'Seu perfil não permite pedir missões.'; end if;
+    if p_idem is not null then
+        if p_idem !~ '^[A-Za-z0-9_-]{8,64}$' then raise exception 'Chave do pedido inválida.'; end if;
+        select * into v_novo from public.pedidos where empresa_id = p_empresa and idem = p_idem;
+        if v_novo.id is not null then return to_jsonb(v_novo) || jsonb_build_object('ja_existia', true); end if;
+    end if;
+    if coalesce(p_missao, '') ~ '^OF-' then raise exception 'Ordem de frota é dada pela frota (Ir para o ponto).'; end if;
+    v_prio := public.prioridade_da_missao(p_empresa, p_missao);
+    if v_prio is null then raise exception 'A missão % não existe.', p_missao; end if;
+    if p_posto is not null and not exists (select 1 from public.postos where empresa_id = p_empresa and id = p_posto) then
+        raise exception 'O posto % não existe.', p_posto;
+    end if;
+    if p_posto is not null and not coalesce((select ativo from public.postos where empresa_id = p_empresa and id = p_posto), true) then
+        raise exception 'O posto % está desativado (a estação saiu da planta).', p_posto;
+    end if;
+    if v_papel = 'posto' then
+        if p_posto is null or not public.posto_e_meu(p_empresa, p_posto) then raise exception 'Este posto não é seu.'; end if;
+        if not public.missao_do_posto(p_empresa, p_posto, p_missao) then
+            raise exception 'A missão % não é um botão deste posto.', p_missao;
+        end if;
+        p_agv := null;
+    end if;
+    if p_pin is not null then
+        if p_posto is not null and not coalesce((select permite_urgente from public.postos where empresa_id = p_empresa and id = p_posto), false) then
+            raise exception 'Este posto não aceita pedido urgente.';
+        end if;
+        v_urgente_por := public.conferir_pin(p_empresa, p_pin);
+        if v_urgente_por is null then return jsonb_build_object('erro', 'PIN não confere.'); end if;
+    end if;
+    if not coalesce(p_repetir, false) then
+        select id into v_igual from public.pedidos
+         where empresa_id = p_empresa and missao = p_missao and posto is not distinct from p_posto
+           and agv_fixo is not distinct from nullif(p_agv, '') and estado in ('preparando', 'pendente', 'atribuido')
+         limit 1;
+        if v_igual is not null then
+            raise exception 'Já existe um pedido igual aguardando (#%).', v_igual using hint = 'repetido';
+        end if;
+    end if;
+    insert into public.pedidos (empresa_id, missao, posto, agv_fixo, prioridade, urgente, urgente_por, urgente_em,
+                                vinculo, criado_por, criado_por_nome, referencia, carga, idem)
+    values (p_empresa, p_missao, p_posto, nullif(p_agv, ''), case when v_urgente_por is null then v_prio else 3 end,
+            v_urgente_por is not null, v_urgente_por, case when v_urgente_por is null then null else now() end,
+            p_vinculo, auth.uid(), coalesce((select coalesce(nullif(nome, ''), email) from public.perfis where usuario_id = auth.uid()), ''),
+            left(btrim(coalesce(p_referencia, '')), 60), left(btrim(coalesce(p_carga, '')), 120), p_idem)
+    returning * into v_novo;
+    if p_posto is not null and exists (select 1 from public.programacoes g where g.empresa_id = p_empresa and g.posto = p_posto
+                                          and g.missao = p_missao and g.ativo and not g.pausado) then
+        update public.pedidos set adiantado = true where id = v_novo.id returning * into v_novo;
+        insert into public.programacao_eventos (empresa_id, posto, missao, tipo, pedido, por, por_nome)
+        values (p_empresa, p_posto, p_missao, 'adiantada', v_novo.id, auth.uid(), public.nome_de_quem());
+    end if;
+    return to_jsonb(v_novo);
+end $$;
+
+-- Urgente: também o pedido que ainda está no almoxarifado (preparando)
+create or replace function public.tornar_urgente(p_pedido bigint, p_pin text default null) returns text
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+    v public.pedidos%rowtype;
+    v_quem uuid;
+begin
+    select * into v from public.pedidos where id = p_pedido;
+    if v.id is null then raise exception 'Pedido não encontrado.'; end if;
+    if public.pode(v.empresa_id, 'urgente') then
+        v_quem := auth.uid();
+    elsif public.meu_perfil_papel() = 'posto' and public.pode(v.empresa_id, 'pedir') and public.posto_e_meu(v.empresa_id, v.posto) then
+        if not coalesce((select permite_urgente from public.postos where empresa_id = v.empresa_id and id = v.posto), false) then
+            raise exception 'Este posto não aceita pedido urgente.';
+        end if;
+        v_quem := public.conferir_pin(v.empresa_id, p_pin);
+        if v_quem is null then return 'PIN não confere.'; end if;
+    else
+        raise exception 'Sem permissão para tornar o pedido urgente.';
+    end if;
+    if v.estado not in ('pendente', 'preparando') then raise exception 'O pedido já saiu para o AGV %; não dá mais para mudar a prioridade.', coalesce(v.agv, ''); end if;
+    update public.pedidos set prioridade = 3, urgente = true, urgente_por = v_quem, urgente_em = now(), atualizado_em = now()
+     where id = p_pedido;
+    return 'ok';
+end $$;
+
+-- Cancela: também o que está no almoxarifado
+create or replace function public.cancelar_pedido(p_pedido bigint) returns void
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+    v public.pedidos%rowtype;
+begin
+    select * into v from public.pedidos where id = p_pedido;
+    if v.id is null then raise exception 'Pedido não encontrado.'; end if;
+    if public.pode(v.empresa_id, 'operar') then
+        if v.estado not in ('preparando', 'pendente', 'atribuido') then raise exception 'O pedido já começou; cancele a missão no AGV.'; end if;
+    elsif public.meu_perfil_papel() = 'posto' and public.pode(v.empresa_id, 'pedir') and public.posto_e_meu(v.empresa_id, v.posto) then
+        if v.estado not in ('preparando', 'pendente') then raise exception 'O AGV já está a caminho; peça ao operador para cancelar.'; end if;
+    else
+        raise exception 'Sem permissão para cancelar.';
+    end if;
+    update public.pedidos set estado = 'cancelado', concluido_em = now(), atualizado_em = now(),
+           parada_fim = case when parada and parada_fim is null then now() else parada_fim end,
+           motivo = 'cancelado por ' || coalesce((select coalesce(nullif(nome, ''), email) from public.perfis where usuario_id = auth.uid()), '?')
+     where id = p_pedido;
+end $$;
+
+-- O despachante acompanha o pedido. 0.40: a linha parada acaba quando o material chega
+-- (na troca, no "trazer cheio": o "levar vazio" não fecha).
+create or replace function public.atualizar_pedido(p_pedido bigint, p_estado text, p_motivo text, p_sessao text) returns boolean
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+    v public.pedidos%rowtype;
+begin
+    select * into v from public.pedidos where id = p_pedido;
+    if v.id is null then return false; end if;
+    if not public.pode(v.empresa_id, 'despachar') then raise exception 'Sem permissão para despachar.'; end if;
+    if not public.e_lider_despacho(v.empresa_id, p_sessao) then raise exception 'Outra aba está despachando.'; end if;
+    if not ((v.estado = 'atribuido' and p_estado in ('em_execucao', 'pendente', 'falhou', 'concluido'))
+         or (v.estado = 'em_execucao' and p_estado in ('concluido', 'falhou'))) then
+        return false;
+    end if;
+    update public.pedidos set estado = p_estado,
+           motivo = case when coalesce(p_motivo, '') = '' then motivo else left(p_motivo, 200) end,
+           agv = case when p_estado = 'pendente' then null else agv end,
+           atribuido_em = case when p_estado = 'pendente' then null else atribuido_em end,
+           iniciado_em = case when p_estado = 'em_execucao' then now() else iniciado_em end,
+           concluido_em = case when p_estado in ('concluido', 'falhou') then now() else concluido_em end,
+           parada_fim = case when p_estado = 'concluido' and parada and parada_fim is null and missao !~ '^F[0-9]{1,5}-L[0-9]$' then now() else parada_fim end,
+           atualizado_em = now()
+     where id = p_pedido;
+    return true;
+end $$;
+
+-- ---------- preparo no almoxarifado ----------
+-- A aba que despacha cria o próximo pedido do fluxo (troca: trazer o carrinho cheio), esperando o "pronto".
+-- Herda a urgência e a linha parada do pedido anterior.
+create or replace function public.criar_pedido_preparo(p_empresa uuid, p_sessao text, p_missao text, p_posto text, p_vinculo bigint) returns jsonb
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+    v_ant public.pedidos%rowtype;
+    v_novo public.pedidos%rowtype;
+    v_prio smallint;
+begin
+    if not public.pode(p_empresa, 'despachar') then raise exception 'Sem permissão para despachar.'; end if;
+    if not public.e_lider_despacho(p_empresa, p_sessao) then raise exception 'Outra aba está despachando.'; end if;
+    if coalesce(p_missao, '') !~ '^F[0-9]{1,5}-T[0-9]$' then raise exception 'Só o "trazer cheio" da troca espera o almoxarifado.'; end if;
+    v_prio := public.prioridade_da_missao(p_empresa, p_missao);
+    if v_prio is null then raise exception 'A missão % não existe.', p_missao; end if;
+    select * into v_novo from public.pedidos where empresa_id = p_empresa and missao = p_missao and posto is not distinct from p_posto
+       and estado in ('preparando', 'pendente', 'atribuido', 'em_execucao') limit 1;
+    if v_novo.id is not null then return to_jsonb(v_novo) || jsonb_build_object('ja_existia', true); end if;
+    select * into v_ant from public.pedidos where id = p_vinculo and empresa_id = p_empresa;
+    insert into public.pedidos (empresa_id, missao, posto, prioridade, urgente, urgente_por, urgente_em, estado, vinculo,
+                                criado_por, criado_por_nome, parada, parada_em, parada_por, parada_por_nome)
+    values (p_empresa, p_missao, p_posto, case when coalesce(v_ant.urgente, false) then 3 else v_prio end,
+            coalesce(v_ant.urgente, false), v_ant.urgente_por, v_ant.urgente_em, 'preparando', v_ant.id,
+            auth.uid(), 'Troca (automático)', coalesce(v_ant.parada, false) and v_ant.parada_fim is null,
+            case when coalesce(v_ant.parada, false) and v_ant.parada_fim is null then v_ant.parada_em end,
+            case when coalesce(v_ant.parada, false) and v_ant.parada_fim is null then v_ant.parada_por end,
+            case when coalesce(v_ant.parada, false) and v_ant.parada_fim is null then v_ant.parada_por_nome else '' end)
+    returning * into v_novo;
+    return to_jsonb(v_novo);
+end $$;
+
+-- O almoxarifado terminou: o pedido entra na fila do despachante
+create or replace function public.pedido_pronto(p_pedido bigint) returns text
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+    v public.pedidos%rowtype;
+begin
+    select * into v from public.pedidos where id = p_pedido for update;
+    if v.id is null then raise exception 'Pedido não encontrado.'; end if;
+    if not public.pode(v.empresa_id, 'almoxarifado') then raise exception 'Seu perfil não permite marcar pronto.'; end if;
+    if v.estado <> 'preparando' then return 'Este pedido não está esperando o almoxarifado.'; end if;
+    update public.pedidos set estado = 'pendente', pronto_em = now(), falta = '', falta_em = null, adiado_ate = null, atualizado_em = now()
+     where id = p_pedido;
+    return 'ok';
+end $$;
+
+-- Falta material: o pedido fica parado, o posto vê o aviso e fica no histórico (texto vazio tira o aviso)
+create or replace function public.pedido_falta(p_pedido bigint, p_texto text) returns text
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+    v public.pedidos%rowtype;
+    v_t text := left(btrim(coalesce(p_texto, '')), 120);
+begin
+    select * into v from public.pedidos where id = p_pedido for update;
+    if v.id is null then raise exception 'Pedido não encontrado.'; end if;
+    if not public.pode(v.empresa_id, 'almoxarifado') then raise exception 'Sem permissão.'; end if;
+    if v.estado <> 'preparando' then return 'Este pedido não está esperando o almoxarifado.'; end if;
+    update public.pedidos set falta = v_t, falta_em = case when v_t = '' then null else now() end, atualizado_em = now() where id = p_pedido;
+    if v_t <> '' then
+        insert into public.faltas_material (empresa_id, pedido, posto, texto, por, por_nome)
+        values (v.empresa_id, v.id, coalesce(v.posto, ''), v_t, auth.uid(), public.nome_de_quem());
+    end if;
+    return 'ok';
+end $$;
+
+-- Adiar: desce na fila do almoxarifado por alguns minutos (0 tira o adiamento)
+create or replace function public.pedido_adiar(p_pedido bigint, p_minutos integer) returns text
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+    v public.pedidos%rowtype;
+    v_m integer := least(240, greatest(0, coalesce(p_minutos, 0)));
+begin
+    select * into v from public.pedidos where id = p_pedido for update;
+    if v.id is null then raise exception 'Pedido não encontrado.'; end if;
+    if not public.pode(v.empresa_id, 'almoxarifado') then raise exception 'Sem permissão.'; end if;
+    if v.estado <> 'preparando' then return 'Este pedido não está esperando o almoxarifado.'; end if;
+    update public.pedidos set adiado_ate = case when v_m = 0 then null else now() + make_interval(mins => v_m) end, atualizado_em = now()
+     where id = p_pedido;
+    return 'ok';
+end $$;
+
+-- ---------- linha parada ----------
+-- Acima de urgente. Quem tem "urgente" marca direto; o tablet do posto com o PIN de um líder.
+-- Promove o pedido aberto da missão (na troca, também o "trazer cheio" do mesmo carrinho);
+-- sem pedido aberto, cria um. O tempo conta até o material chegar.
+create or replace function public.marcar_linha_parada(p_empresa uuid, p_posto text, p_missao text, p_pin text default null) returns jsonb
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+    v_quem uuid;
+    v_prio smallint;
+    v public.pedidos%rowtype;
+    v_irmaos text[] := array[p_missao];
+begin
+    if not exists (select 1 from public.postos where empresa_id = p_empresa and id = p_posto and ativo) then raise exception 'O posto % não existe.', p_posto; end if;
+    if not coalesce((select permite_urgente from public.postos where empresa_id = p_empresa and id = p_posto), false) then
+        raise exception 'Este posto não aceita pedido urgente.';
+    end if;
+    if public.pode(p_empresa, 'urgente') then
+        v_quem := auth.uid();
+    elsif public.meu_perfil_papel() = 'posto' and public.pode(p_empresa, 'pedir') and public.posto_e_meu(p_empresa, p_posto) then
+        v_quem := public.conferir_pin(p_empresa, p_pin);
+        if v_quem is null then return jsonb_build_object('erro', 'PIN não confere.'); end if;
+    else
+        raise exception 'Sem permissão para marcar linha parada.';
+    end if;
+    if coalesce(p_missao, '') ~ '^F[0-9]{1,5}-L[0-9]$' then
+        v_irmaos := array_append(v_irmaos, split_part(p_missao, '-', 1) || '-T' || substr(split_part(p_missao, '-', 2), 2));
+    end if;
+    select * into v from public.pedidos where empresa_id = p_empresa and posto = p_posto and missao = any (v_irmaos)
+       and estado in ('preparando', 'pendente', 'atribuido', 'em_execucao') order by id desc limit 1 for update;
+    if v.id is not null and v.parada and v.parada_fim is null then
+        return jsonb_build_object('erro', 'A linha parada já está marcada no pedido #' || v.id || '.');
+    end if;
+    if v.id is null then
+        if p_missao !~ '^F[0-9]{1,5}-(L[0-9]|E|R)$' and not public.missao_do_posto(p_empresa, p_posto, p_missao) then
+            raise exception 'A missão % não é deste posto.', p_missao;
+        end if;
+        v_prio := public.prioridade_da_missao(p_empresa, p_missao);
+        if v_prio is null then raise exception 'A missão % não existe.', p_missao; end if;
+        insert into public.pedidos (empresa_id, missao, posto, prioridade, urgente, urgente_por, urgente_em, criado_por, criado_por_nome)
+        values (p_empresa, p_missao, p_posto, 3, true, v_quem, now(), auth.uid(), 'Posto ' || p_posto || ' (linha parada)')
+        returning * into v;
+    end if;
+    update public.pedidos set parada = true, parada_em = now(), parada_fim = null, parada_por = v_quem,
+           parada_por_nome = coalesce((select coalesce(nullif(nome, ''), email) from public.perfis where usuario_id = v_quem), ''),
+           urgente = true, urgente_por = coalesce(urgente_por, v_quem), urgente_em = coalesce(urgente_em, now()), prioridade = 3, atualizado_em = now()
+     where id = v.id returning * into v;
+    return to_jsonb(v);
+end $$;
+
+-- ---------- reposição e transferência (pelo fluxo do posto) ----------
+drop function if exists public.pedir_reposicao(uuid, text, integer, jsonb, text, text);
+create or replace function public.pedir_reposicao(p_empresa uuid, p_posto text, p_bandejas integer default 1,
+        p_itens jsonb default '[]'::jsonb, p_idem text default null, p_origem text default 'tablet',
+        p_fluxo text default '', p_urgente boolean default false, p_pin text default null) returns jsonb
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+    v_papel text := public.meu_perfil_papel();
+    v_posto public.postos%rowtype;
+    v_fluxo jsonb;
+    v_aberto public.reposicoes%rowtype;
+    v_novo public.reposicoes%rowtype;
+    v_itens jsonb := coalesce(p_itens, '[]'::jsonb);
+    v_origem text := case when p_origem in ('tablet', 'programacao', 'almoxarifado') then p_origem else 'tablet' end;
+    v_urgente boolean := coalesce(p_urgente, false);
+    v_quem uuid;
+begin
+    if not (public.pode(p_empresa, 'pedir') or public.pode(p_empresa, 'almoxarifado')) then raise exception 'Seu perfil não permite pedir reposição.'; end if;
+    if v_papel = 'posto' and not public.posto_e_meu(p_empresa, p_posto) then raise exception 'Este tablet não é deste posto.'; end if;
+    select * into v_posto from public.postos where empresa_id = p_empresa and id = p_posto;
+    if v_posto.id is null then raise exception 'O posto % não existe.', p_posto; end if;
+    if not v_posto.ativo then raise exception 'O posto % está desativado.', p_posto; end if;
+    select f into v_fluxo from jsonb_array_elements(v_posto.fluxos) f
+     where f ->> 'modo' in ('reposicao', 'transferencia') and (coalesce(p_fluxo, '') = '' or f ->> 'id' = p_fluxo)
+     order by (f ->> 'modo' = 'reposicao') desc limit 1;
+    if v_fluxo is null then raise exception 'O posto % não tem fluxo de reposição nem de transferência.', p_posto; end if;
+    if jsonb_typeof(v_itens) <> 'array' or jsonb_array_length(v_itens) > 40 then raise exception 'Itens inválidos.'; end if;
+    if v_urgente then
+        if not v_posto.permite_urgente then raise exception 'Este posto não aceita pedido urgente.'; end if;
+        if not public.pode(p_empresa, 'urgente') then
+            v_quem := public.conferir_pin(p_empresa, p_pin);
+            if v_quem is null then return jsonb_build_object('erro', 'PIN não confere.'); end if;
+        end if;
+    end if;
+    if p_idem is not null then
+        select * into v_novo from public.reposicoes where empresa_id = p_empresa and idem = p_idem;
+        if v_novo.id is not null then return jsonb_build_object('ok', true, 'reposicao', to_jsonb(v_novo), 'repetido', true); end if;
+    end if;
+    select * into v_aberto from public.reposicoes
+     where empresa_id = p_empresa and posto = p_posto and estado = 'aberto' and modo = v_fluxo ->> 'modo' order by criado_em limit 1 for update;
+    if v_aberto.id is not null then
+        update public.reposicoes
+           set itens = (select coalesce(jsonb_agg(distinct x), '[]'::jsonb) from jsonb_array_elements(v_aberto.itens || v_itens) x),
+               bandejas = greatest(v_aberto.bandejas, least(4, greatest(1, coalesce(p_bandejas, 1)))),
+               origem = case when v_aberto.origem = 'programacao' then v_origem else v_aberto.origem end,
+               urgente = v_aberto.urgente or v_urgente, atualizado_em = now()
+         where id = v_aberto.id returning * into v_novo;
+        return jsonb_build_object('ok', true, 'reposicao', to_jsonb(v_novo), 'juntou', true);
+    end if;
+    insert into public.reposicoes (empresa_id, posto, origem, bandejas, itens, idem, criado_por, criado_por_nome, modo, fluxo, urgente)
+    values (p_empresa, p_posto, v_origem, least(4, greatest(1, coalesce(p_bandejas, 1))), v_itens, p_idem, auth.uid(),
+            case when v_papel = 'posto' then 'Posto ' || p_posto else public.nome_de_quem() end,
+            v_fluxo ->> 'modo', coalesce(v_fluxo ->> 'id', ''), v_urgente)
+    returning * into v_novo;
+    return jsonb_build_object('ok', true, 'reposicao', to_jsonb(v_novo));
+end $$;
+
+-- Linha parada num fluxo de viagem: o pedido aberto do posto vai para o topo (ou nasce um de 1 bandeja)
+create or replace function public.reposicao_linha_parada(p_empresa uuid, p_posto text, p_fluxo text default '', p_pin text default null) returns jsonb
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+    v_posto public.postos%rowtype;
+    v_fluxo jsonb;
+    v_quem uuid;
+    v public.reposicoes%rowtype;
+begin
+    select * into v_posto from public.postos where empresa_id = p_empresa and id = p_posto;
+    if v_posto.id is null or not v_posto.ativo then raise exception 'O posto % não existe.', p_posto; end if;
+    if not v_posto.permite_urgente then raise exception 'Este posto não aceita pedido urgente.'; end if;
+    if public.pode(p_empresa, 'urgente') then
+        v_quem := auth.uid();
+    elsif public.meu_perfil_papel() = 'posto' and public.pode(p_empresa, 'pedir') and public.posto_e_meu(p_empresa, p_posto) then
+        v_quem := public.conferir_pin(p_empresa, p_pin);
+        if v_quem is null then return jsonb_build_object('erro', 'PIN não confere.'); end if;
+    else
+        raise exception 'Sem permissão para marcar linha parada.';
+    end if;
+    select f into v_fluxo from jsonb_array_elements(v_posto.fluxos) f
+     where f ->> 'modo' in ('reposicao', 'transferencia') and (coalesce(p_fluxo, '') = '' or f ->> 'id' = p_fluxo)
+     order by (f ->> 'modo' = 'reposicao') desc limit 1;
+    if v_fluxo is null then raise exception 'Este posto não tem fluxo de reposição nem de transferência.'; end if;
+    select * into v from public.reposicoes where empresa_id = p_empresa and posto = p_posto and modo = v_fluxo ->> 'modo'
+       and estado in ('aberto', 'no_carrinho', 'na_rua') order by id limit 1 for update;
+    if v.id is not null and v.parada and v.parada_fim is null then return jsonb_build_object('erro', 'A linha parada já está marcada no pedido ' || v.id || '.'); end if;
+    if v.id is null then
+        insert into public.reposicoes (empresa_id, posto, origem, bandejas, urgente, criado_por, criado_por_nome, modo, fluxo)
+        values (p_empresa, p_posto, 'tablet', 1, true, auth.uid(), 'Posto ' || p_posto || ' (linha parada)', v_fluxo ->> 'modo', coalesce(v_fluxo ->> 'id', ''))
+        returning * into v;
+    end if;
+    update public.reposicoes set parada = true, parada_em = now(), parada_fim = null, parada_por = v_quem,
+           parada_por_nome = coalesce((select coalesce(nullif(nome, ''), email) from public.perfis where usuario_id = v_quem), ''),
+           urgente = true, primeira = true, atualizado_em = now()
+     where id = v.id returning * into v;
+    return jsonb_build_object('ok', true, 'reposicao', to_jsonb(v));
+end $$;
+
+create or replace function public.reposicao_falta(p_empresa uuid, p_id bigint, p_texto text) returns jsonb
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+    v public.reposicoes%rowtype;
+    v_t text := left(btrim(coalesce(p_texto, '')), 120);
+begin
+    if not public.pode(p_empresa, 'almoxarifado') then raise exception 'Sem permissão.'; end if;
+    select * into v from public.reposicoes where empresa_id = p_empresa and id = p_id for update;
+    if v.id is null then raise exception 'Pedido não encontrado.'; end if;
+    if v.estado <> 'aberto' then raise exception 'Só um pedido que ainda não foi para o carrinho.'; end if;
+    update public.reposicoes set falta = v_t, falta_em = case when v_t = '' then null else now() end, atualizado_em = now() where id = p_id;
+    if v_t <> '' then
+        insert into public.faltas_material (empresa_id, reposicao, posto, texto, por, por_nome)
+        values (p_empresa, p_id, v.posto, v_t, auth.uid(), public.nome_de_quem());
+    end if;
+    return jsonb_build_object('ok', true);
+end $$;
+
+create or replace function public.reposicao_primeira(p_empresa uuid, p_id bigint, p_valor boolean) returns jsonb
+language plpgsql security definer set search_path = public, pg_temp as $$
+begin
+    if not public.pode(p_empresa, 'almoxarifado') then raise exception 'Sem permissão.'; end if;
+    update public.reposicoes set primeira = coalesce(p_valor, false), atualizado_em = now()
+     where empresa_id = p_empresa and id = p_id and estado = 'aberto';
+    if not found then raise exception 'Só um pedido que ainda não foi para o carrinho.'; end if;
+    return jsonb_build_object('ok', true);
+end $$;
+
+-- Montar a viagem: o posto precisa de fluxo de reposição ou transferência; p_expressa: viagem só deste pedido, urgente
+drop function if exists public.montar_viagem(uuid, text, text, text, timestamptz, jsonb, boolean);
+create or replace function public.montar_viagem(p_empresa uuid, p_vaga text, p_carrinho text, p_circuito text,
+        p_saida timestamptz, p_fila jsonb, p_pronto boolean default false, p_expressa boolean default false) returns jsonb
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+    v_vaga public.vagas%rowtype;
+    v_car public.carrinhos_rota%rowtype;
+    v_viagem public.viagens%rowtype;
+    v_cap integer;
+    v_ids bigint[];
+    v_ultimo text := null;
+    v_vistos text[] := '{}';
+    x jsonb;
+begin
+    if not public.pode(p_empresa, 'almoxarifado') then raise exception 'Seu perfil não permite montar carrinhos.'; end if;
+    select * into v_vaga from public.vagas where empresa_id = p_empresa and id = p_vaga for update;
+    if v_vaga.id is null then raise exception 'A vaga % não existe.', p_vaga; end if;
+    if v_vaga.estado in ('na_rua') then raise exception 'O carrinho desta vaga está na rua.'; end if;
+    select * into v_car from public.carrinhos_rota where empresa_id = p_empresa and id = p_carrinho and ativo;
+    if v_car.id is null then raise exception 'O carrinho % não existe.', p_carrinho; end if;
+    if exists (select 1 from public.vagas where empresa_id = p_empresa and id <> p_vaga and carrinho = p_carrinho) then
+        raise exception 'O carrinho % está em outra vaga.', p_carrinho;
+    end if;
+    if exists (select 1 from public.viagens where empresa_id = p_empresa and carrinho = p_carrinho and estado = 'na_rua') then
+        raise exception 'O carrinho % está na rua.', p_carrinho;
+    end if;
+    v_cap := v_car.niveis * v_car.por_nivel;
+    if jsonb_typeof(p_fila) <> 'array' then raise exception 'Fila inválida.'; end if;
+    if jsonb_array_length(p_fila) > v_cap then raise exception 'O carrinho % leva no máximo % bandejas.', p_carrinho, v_cap; end if;
+    if p_pronto and jsonb_array_length(p_fila) = 0 then raise exception 'O carrinho está vazio.'; end if;
+    for x in select * from jsonb_array_elements(p_fila) loop
+        if not exists (select 1 from public.postos p, jsonb_array_elements(p.fluxos) f where p.empresa_id = p_empresa and p.id = x ->> 'posto'
+                          and p.ativo and f ->> 'modo' in ('reposicao', 'transferencia')) then
+            raise exception 'O posto % não tem fluxo de reposição nem de transferência.', x ->> 'posto';
+        end if;
+        if (x ->> 'posto') is distinct from v_ultimo and (x ->> 'posto') = any (v_vistos) then
+            raise exception 'As bandejas do posto % têm de ficar seguidas.', x ->> 'posto';
+        end if;
+        v_ultimo := x ->> 'posto';
+        v_vistos := array_append(v_vistos, v_ultimo);
+    end loop;
+    select coalesce(array_agg(distinct (e ->> 'reposicao')::bigint), '{}') into v_ids
+      from jsonb_array_elements(p_fila) e where (e ->> 'reposicao') is not null;
+    if v_vaga.viagem is not null then
+        select * into v_viagem from public.viagens where id = v_vaga.viagem and empresa_id = p_empresa for update;
+        if v_viagem.estado not in ('montando', 'pronto') then v_viagem.id := null; end if;
+    end if;
+    if v_viagem.id is not null then
+        update public.reposicoes set estado = 'aberto', viagem = null, atualizado_em = now()
+         where empresa_id = p_empresa and viagem = v_viagem.id and estado = 'no_carrinho' and not (id = any (v_ids));
+        update public.viagens set circuito = coalesce(p_circuito, ''), saida_prevista = p_saida, carrinho = p_carrinho, fila = p_fila,
+               estado = case when p_pronto then 'pronto' else 'montando' end, expressa = expressa or coalesce(p_expressa, false),
+               pronto_em = case when p_pronto then now() else null end, atualizado_em = now()
+         where id = v_viagem.id returning * into v_viagem;
+    else
+        insert into public.viagens (empresa_id, circuito, saida_prevista, vaga, carrinho, estado, fila, criado_por, pronto_em, expressa)
+        values (p_empresa, coalesce(p_circuito, ''), p_saida, p_vaga, p_carrinho, case when p_pronto then 'pronto' else 'montando' end, p_fila, auth.uid(),
+                case when p_pronto then now() else null end, coalesce(p_expressa, false))
+        returning * into v_viagem;
+    end if;
+    if exists (select 1 from public.reposicoes where empresa_id = p_empresa and id = any (v_ids)
+                 and (estado not in ('aberto', 'no_carrinho') or (viagem is not null and viagem <> v_viagem.id))) then
+        raise exception 'Um dos pedidos já está em outro carrinho ou já saiu.';
+    end if;
+    update public.reposicoes set estado = 'no_carrinho', viagem = v_viagem.id, atualizado_em = now()
+     where empresa_id = p_empresa and id = any (v_ids);
+    update public.vagas set carrinho = p_carrinho, viagem = v_viagem.id, vazias = 0,
+           estado = case when p_pronto then 'pronto' else 'montando' end
+     where empresa_id = p_empresa and id = p_vaga;
+    return jsonb_build_object('ok', true, 'viagem', to_jsonb(v_viagem));
+end $$;
+
+-- Os pedidos da viagem: urgentes se a viagem é expressa ou leva pedido urgente / de linha parada
+create or replace function public.criar_pedidos_viagem(p_empresa uuid, p_sessao text, p_viagem bigint) returns jsonb
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+    v public.viagens%rowtype;
+    v_postos text[] := '{}';
+    v_ids bigint[] := '{}';
+    v_id bigint;
+    v_ant text := null;
+    v_urg boolean;
+    v_prio smallint;
+    x jsonb;
+    i integer := 0;
+begin
+    if not public.pode(p_empresa, 'despachar') then raise exception 'Sem permissão para despachar.'; end if;
+    if not public.e_lider_despacho(p_empresa, p_sessao) then raise exception 'Outra aba está despachando.'; end if;
+    select * into v from public.viagens where empresa_id = p_empresa and id = p_viagem for update;
+    if v.id is null then raise exception 'Viagem não encontrada.'; end if;
+    if v.estado <> 'pronto' then return jsonb_build_object('criado', false, 'motivo', 'a viagem não está pronta'); end if;
+    if cardinality(v.pedidos) > 0 then return jsonb_build_object('criado', false, 'motivo', 'os pedidos já foram criados', 'pedidos', to_jsonb(v.pedidos)); end if;
+    for x in select * from jsonb_array_elements(v.fila) loop
+        if (x ->> 'posto') is distinct from v_ant then v_postos := array_append(v_postos, x ->> 'posto'); end if;
+        v_ant := x ->> 'posto';
+    end loop;
+    v_urg := v.expressa or exists (select 1 from public.reposicoes r where r.viagem = v.id and (r.urgente or r.parada));
+    v_prio := case when v_urg then 3 else 2 end;
+    insert into public.pedidos (empresa_id, missao, posto, prioridade, urgente, urgente_em, criado_por, criado_por_nome, origem, referencia)
+    values (p_empresa, 'VG' || v.id || '-0', null, v_prio, v_urg, case when v_urg then now() end, auth.uid(), 'Viagem ' || v.id, 'viagem', 'viagem ' || v.id) returning id into v_id;
+    v_ids := array_append(v_ids, v_id);
+    foreach v_ant in array v_postos loop
+        i := i + 1;
+        insert into public.pedidos (empresa_id, missao, posto, prioridade, urgente, urgente_em, criado_por, criado_por_nome, origem, referencia, vinculo)
+        values (p_empresa, 'VG' || v.id || '-' || i, v_ant, v_prio, v_urg, case when v_urg then now() end, auth.uid(), 'Viagem ' || v.id, 'viagem', 'viagem ' || v.id, v_ids[1]) returning id into v_id;
+        v_ids := array_append(v_ids, v_id);
+    end loop;
+    insert into public.pedidos (empresa_id, missao, posto, prioridade, urgente, urgente_em, criado_por, criado_por_nome, origem, referencia, vinculo)
+    values (p_empresa, 'VG' || v.id || '-' || (i + 1), null, v_prio, v_urg, case when v_urg then now() end, auth.uid(), 'Viagem ' || v.id, 'viagem', 'viagem ' || v.id, v_ids[1]) returning id into v_id;
+    v_ids := array_append(v_ids, v_id);
+    update public.viagens set pedidos = v_ids, atualizado_em = now() where id = v.id;
+    return jsonb_build_object('criado', true, 'pedidos', (select jsonb_agg(to_jsonb(p) order by p.id) from public.pedidos p where p.id = any (v_ids)));
+end $$;
+
+-- Avança a viagem. 0.40: a linha parada do posto acaba quando a bandeja chega.
+create or replace function public.avancar_viagem(p_empresa uuid, p_viagem bigint, p_passo integer, p_agv text default null, p_motivo text default '') returns jsonb
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+    v public.viagens%rowtype;
+    v_postos text[] := '{}';
+    v_ant text := null;
+    x jsonb;
+begin
+    if not (public.pode(p_empresa, 'despachar') or public.pode(p_empresa, 'almoxarifado')) then raise exception 'Sem permissão.'; end if;
+    select * into v from public.viagens where empresa_id = p_empresa and id = p_viagem for update;
+    if v.id is null then raise exception 'Viagem não encontrada.'; end if;
+    for x in select * from jsonb_array_elements(v.fila) loop
+        if (x ->> 'posto') is distinct from v_ant then v_postos := array_append(v_postos, x ->> 'posto'); end if;
+        v_ant := x ->> 'posto';
+    end loop;
+    if p_passo = 0 then
+        if v.estado = 'pronto' then
+            update public.viagens set estado = 'na_rua', saiu_em = now(), agv = coalesce(p_agv, agv), atualizado_em = now() where id = v.id;
+            update public.vagas set estado = 'na_rua' where empresa_id = p_empresa and id = v.vaga;
+            update public.reposicoes set estado = 'na_rua', atualizado_em = now() where viagem = v.id and estado = 'no_carrinho';
+        end if;
+    elsif p_passo > 0 and p_passo <= cardinality(v_postos) then
+        update public.viagens
+           set entregues = least(jsonb_array_length(fila), (select count(*) from jsonb_array_elements(fila) y
+                                   where array_position(v_postos, y ->> 'posto') <= p_passo)),
+               vazias = least(8, vazias + 1), estado = case when estado = 'pronto' then 'na_rua' else estado end, atualizado_em = now()
+         where id = v.id;
+        update public.reposicoes set estado = 'entregue', entregue_em = now(), atualizado_em = now(),
+               parada_fim = case when parada and parada_fim is null then now() else parada_fim end
+         where viagem = v.id and posto = v_postos[p_passo] and estado in ('no_carrinho', 'na_rua');
+    elsif p_passo = -1 then
+        update public.viagens set estado = 'concluida', concluida_em = now(), atualizado_em = now() where id = v.id and estado <> 'cancelada';
+        update public.vagas set estado = 'vazias', viagem = null, carrinho = v.carrinho, vazias = least(8, greatest(1, v.vazias))
+         where empresa_id = p_empresa and id = v.vaga;
+    elsif p_passo = -2 then
+        update public.viagens set motivo = left(coalesce(p_motivo, ''), 200), atualizado_em = now() where id = v.id;
+    end if;
+    select * into v from public.viagens where id = p_viagem;
+    return jsonb_build_object('ok', true, 'viagem', to_jsonb(v));
+end $$;
+
+-- ---------- programação (0.40: botões dos fluxos e a troca do fluxo) ----------
+create or replace function public.salvar_programacao(p_empresa uuid, p_posto text, p_missao text, p_cfg jsonb) returns jsonb
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+    v_antes public.programacoes%rowtype;
+    v public.programacoes%rowtype;
+    v_modo text := coalesce(p_cfg ->> 'modo', 'consumo');
+    v_horarios text[];
+    v_dias smallint[];
+    v_turnos text[];
+begin
+    if not public.pode(p_empresa, 'operar') then raise exception 'Só operador e administrador programam pedidos.'; end if;
+    if not public.missao_do_posto(p_empresa, p_posto, p_missao)
+       and not (p_missao = 'TROCA' and exists (select 1 from public.postos p, jsonb_array_elements(p.fluxos) f
+                                                where p.empresa_id = p_empresa and p.id = p_posto and f ->> 'modo' = 'troca')) then
+        raise exception 'A missão % não é um botão do posto %.', p_missao, p_posto;
+    end if;
+    select coalesce(array_agg(h order by h), '{}') into v_horarios
+      from (select distinct jsonb_array_elements_text(coalesce(p_cfg -> 'horarios', '[]'::jsonb)) h) x where h ~ '^[0-2][0-9]:[0-5][0-9]$';
+    select coalesce(array_agg(d::smallint order by d::smallint), '{}') into v_dias
+      from (select distinct jsonb_array_elements_text(coalesce(p_cfg -> 'dias', '[1,2,3,4,5]'::jsonb)) d) x where d ~ '^[0-6]$';
+    select coalesce(array_agg(t order by t), '{}') into v_turnos
+      from (select distinct jsonb_array_elements_text(coalesce(p_cfg -> 'turnos', '[]'::jsonb)) t) x where t ~ '^[A-Za-z0-9]{1,8}$';
+    if v_modo = 'consumo' and coalesce((p_cfg ->> 'dura_min')::numeric, 0) < 0.5 then raise exception 'Diga quanto tempo o material dura.'; end if;
+    if v_modo = 'intervalo' and coalesce((p_cfg ->> 'intervalo_min')::numeric, 0) < 1 then raise exception 'Diga de quanto em quanto tempo pedir.'; end if;
+    if v_modo = 'horarios' and coalesce(array_length(v_horarios, 1), 0) = 0 then raise exception 'Coloque pelo menos um horário.'; end if;
+    if coalesce(array_length(v_dias, 1), 0) = 0 and coalesce(array_length(v_turnos, 1), 0) = 0 then raise exception 'Escolha pelo menos um dia da semana.'; end if;
+    select * into v_antes from public.programacoes where empresa_id = p_empresa and posto = p_posto and missao = p_missao;
+    insert into public.programacoes (empresa_id, posto, missao, ativo, modo, dura_min, folga_min, intervalo_min, horarios,
+                                     inicio, fim, dias, fuso, primeiro, turnos, pausar_intervalos, abastecer_min, atualizado_em, atualizado_por)
+    values (p_empresa, p_posto, p_missao, coalesce((p_cfg ->> 'ativo')::boolean, true), v_modo,
+            nullif(p_cfg ->> 'dura_min', '')::numeric, coalesce(nullif(p_cfg ->> 'folga_min', '')::numeric, 1),
+            nullif(p_cfg ->> 'intervalo_min', '')::numeric, v_horarios,
+            coalesce(p_cfg ->> 'inicio', '07:00'), coalesce(p_cfg ->> 'fim', '17:00'), v_dias,
+            coalesce(nullif(p_cfg ->> 'fuso', ''), 'America/Sao_Paulo'), coalesce(p_cfg ->> 'primeiro', 'janela'),
+            v_turnos, coalesce((p_cfg ->> 'pausar_intervalos')::boolean, true),
+            least(60, greatest(0, coalesce(nullif(p_cfg ->> 'abastecer_min', '')::numeric, 0))), now(), auth.uid())
+    on conflict (empresa_id, posto, missao) do update set
+        ativo = excluded.ativo, modo = excluded.modo, dura_min = excluded.dura_min, folga_min = excluded.folga_min,
+        intervalo_min = excluded.intervalo_min, horarios = excluded.horarios, inicio = excluded.inicio, fim = excluded.fim,
+        dias = excluded.dias, fuso = excluded.fuso, primeiro = excluded.primeiro, turnos = excluded.turnos,
+        pausar_intervalos = excluded.pausar_intervalos, abastecer_min = excluded.abastecer_min, atualizado_em = now(), atualizado_por = auth.uid()
+    returning * into v;
+    insert into public.programacao_eventos (empresa_id, posto, missao, tipo, por, por_nome)
+    values (p_empresa, p_posto, p_missao,
+            case when v_antes.posto is null then 'criada' when not v.ativo then 'desligada' else 'editada' end,
+            auth.uid(), public.nome_de_quem());
+    return to_jsonb(v);
+end $$;
+
+create or replace function public.criar_pedido_programado(p_empresa uuid, p_sessao text, p_posto text, p_missao text,
+        p_devido timestamptz, p_acaba timestamptz default null, p_missao_pedido text default null, p_proximo text default null) returns jsonb
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+    g public.programacoes%rowtype;
+    v_prio smallint;
+    v_novo public.pedidos%rowtype;
+    v_missao text := coalesce(nullif(p_missao_pedido, ''), p_missao);
+    v_dos_carrinhos text[];
+begin
+    if not public.pode(p_empresa, 'despachar') then raise exception 'Sem permissão para despachar.'; end if;
+    if not public.e_lider_despacho(p_empresa, p_sessao) then raise exception 'Outra aba está despachando.'; end if;
+    select * into g from public.programacoes where empresa_id = p_empresa and posto = p_posto and missao = p_missao for update;
+    if g.posto is null or not g.ativo or g.pausado then return jsonb_build_object('criado', false, 'motivo', 'programação desligada ou pausada'); end if;
+    -- troca: nunca mais de uma troca em aberto no posto (levar ou trazer, qualquer carrinho do fluxo)
+    select coalesce(array_agg((f ->> 'id') || v.var || n), '{}') into v_dos_carrinhos
+      from public.postos x, jsonb_array_elements(x.fluxos) f,
+           generate_series(1, greatest(1, jsonb_array_length(coalesce(f -> 'carrinhos', '[]'::jsonb)))) n, (values ('-L'), ('-T')) v(var)
+     where x.empresa_id = p_empresa and x.id = p_posto and f ->> 'modo' = 'troca';
+    if exists (select 1 from public.pedidos where empresa_id = p_empresa and posto = p_posto
+                 and (missao = v_missao or (p_missao = 'TROCA' and missao = any(v_dos_carrinhos)))
+                 and estado in ('preparando', 'pendente', 'atribuido', 'em_execucao')) then
+        return jsonb_build_object('criado', false, 'motivo', 'já tem pedido em aberto');
+    end if;
+    if g.pular_proximo then
+        update public.programacoes set pular_proximo = false, pulado_em = now() where empresa_id = p_empresa and posto = p_posto and missao = p_missao;
+        insert into public.programacao_eventos (empresa_id, posto, missao, tipo, por_nome) values (p_empresa, p_posto, p_missao, 'pulou', 'Programação');
+        return jsonb_build_object('criado', false, 'pulou', true);
+    end if;
+    v_prio := public.prioridade_da_missao(p_empresa, v_missao);
+    if v_prio is null then return jsonb_build_object('criado', false, 'motivo', 'a missão não existe mais'); end if;
+    insert into public.pedidos (empresa_id, missao, posto, prioridade, criado_por, criado_por_nome, origem, devido_em, acaba_em)
+    values (p_empresa, v_missao, p_posto, least(v_prio, 2), auth.uid(), 'Programação do posto ' || p_posto, 'programado', p_devido, p_acaba)
+    returning * into v_novo;
+    if p_proximo is not null then
+        update public.programacoes set carrinho_atual = left(p_proximo, 16) where empresa_id = p_empresa and posto = p_posto and missao = p_missao;
+    end if;
+    insert into public.programacao_eventos (empresa_id, posto, missao, tipo, pedido, por_nome)
+    values (p_empresa, p_posto, p_missao, 'pedido', v_novo.id, 'Programação');
+    return jsonb_build_object('criado', true, 'pedido', to_jsonb(v_novo));
+end $$;
+
+create or replace function public.definir_carrinho_em_uso(p_empresa uuid, p_posto text, p_carrinho text, p_pin text default null) returns jsonb
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+    v_pessoa text := '';
+begin
+    if not public.pode_pausar_programacao(p_empresa, p_posto) then raise exception 'Sem permissão para este posto.'; end if;
+    if coalesce(p_carrinho, '') !~ '^C[1-4]$' or not exists (
+        select 1 from public.postos x, jsonb_array_elements(x.fluxos) f
+         where x.empresa_id = p_empresa and x.id = p_posto and f ->> 'modo' = 'troca'
+           and jsonb_array_length(coalesce(f -> 'carrinhos', '[]'::jsonb)) >= substr(p_carrinho, 2)::integer) then
+        raise exception 'Este posto não tem o carrinho %.', p_carrinho;
+    end if;
+    if public.meu_perfil_papel() = 'posto' and coalesce((select pin_pessoal from public.postos where empresa_id = p_empresa and id = p_posto), false) then
+        v_pessoa := public.conferir_pin_pessoa(p_empresa, p_posto, p_pin);
+        if v_pessoa is null then return jsonb_build_object('erro', 'PIN não confere.'); end if;
+    end if;
+    update public.programacoes set carrinho_atual = p_carrinho, atualizado_em = now()
+     where empresa_id = p_empresa and posto = p_posto and missao = 'TROCA';
+    insert into public.programacao_eventos (empresa_id, posto, missao, tipo, motivo, por, por_nome, pessoa)
+    values (p_empresa, p_posto, 'TROCA', 'carrinho', left(p_carrinho, 16), auth.uid(), public.nome_de_quem(), coalesce(v_pessoa, ''));
+    return jsonb_build_object('ok', true, 'pessoa', v_pessoa);
+end $$;
+
+-- ---------- ordem de frota ----------
+create or replace function public.criar_ordem_frota(p_empresa uuid, p_agv text, p_ponto text) returns jsonb
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+    v_novo public.pedidos%rowtype;
+begin
+    if not public.pode(p_empresa, 'operar') then raise exception 'Só operador e administrador dão ordens à frota.'; end if;
+    if coalesce(p_ponto, '') !~ '^[A-Za-z0-9_-]{1,16}$' then raise exception 'Ponto inválido.'; end if;
+    if coalesce(p_agv, '') = '' then raise exception 'Escolha o Atta.'; end if;
+    if exists (select 1 from public.pedidos where empresa_id = p_empresa and ordem_frota and agv_fixo = p_agv and estado in ('pendente', 'atribuido')) then
+        return jsonb_build_object('erro', 'O ' || p_agv || ' já tem uma ordem de frota esperando. Cancele a outra no Despacho para dar uma nova.');
+    end if;
+    insert into public.pedidos (empresa_id, missao, agv_fixo, prioridade, ordem_frota, criado_por, criado_por_nome)
+    values (p_empresa, 'OF-' || p_ponto, p_agv, 0, true, auth.uid(), 'Ordem de frota · ' || public.nome_de_quem())
+    returning * into v_novo;
+    return to_jsonb(v_novo);
+end $$;
+
+-- ---------- regras da operação e ciclos ----------
+create or replace function public.salvar_config_operacao(p_empresa uuid, p_chave text, p_valor jsonb) returns jsonb
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+    v public.config_operacao%rowtype;
+begin
+    if not public.pode(p_empresa, 'operar') then raise exception 'Só operador e administrador mudam as regras da operação.'; end if;
+    if coalesce(p_chave, '') !~ '^[A-Za-z0-9_]{1,40}$' then raise exception 'Regra inválida.'; end if;
+    if p_valor is not null and jsonb_typeof(p_valor) not in ('number', 'boolean') then raise exception 'Valor inválido.'; end if;
+    insert into public.config_operacao (empresa_id) values (p_empresa) on conflict (empresa_id) do nothing;
+    update public.config_operacao
+       set valores = case when p_valor is null then valores - p_chave
+                          else valores || jsonb_build_object(p_chave, jsonb_build_object('v', p_valor, 'por', public.nome_de_quem(),
+                                                                'em', floor(extract(epoch from now()) * 1000))) end,
+           atualizado_em = now()
+     where empresa_id = p_empresa returning * into v;
+    return to_jsonb(v);
+end $$;
+
+create or replace function public.contar_ciclo(p_empresa uuid, p_chave text) returns jsonb
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+    v_c jsonb;
+begin
+    if not (public.pode(p_empresa, 'despachar') or public.pode(p_empresa, 'almoxarifado')) then raise exception 'Sem permissão.'; end if;
+    if coalesce(p_chave, '') !~ '^(agv|carrinho):[A-Za-z0-9_/-]{1,40}$' then raise exception 'Chave inválida.'; end if;
+    insert into public.config_operacao (empresa_id) values (p_empresa) on conflict (empresa_id) do nothing;
+    update public.config_operacao
+       set ciclos = ciclos || jsonb_build_object(p_chave, jsonb_build_object(
+               'n', coalesce((ciclos -> p_chave ->> 'n')::bigint, 0) + 1,
+               'desde', coalesce(ciclos -> p_chave -> 'desde', to_jsonb(floor(extract(epoch from now()) * 1000)))))
+     where empresa_id = p_empresa
+    returning ciclos -> p_chave into v_c;
+    return v_c;
+end $$;
+
+create or replace function public.zerar_ciclos(p_empresa uuid, p_chave text) returns jsonb
+language plpgsql security definer set search_path = public, pg_temp as $$
+begin
+    if not (public.pode(p_empresa, 'manutencao') or public.pode(p_empresa, 'operar')) then raise exception 'Sem permissão.'; end if;
+    if coalesce(p_chave, '') !~ '^(agv|carrinho):[A-Za-z0-9_/-]{1,40}$' then raise exception 'Chave inválida.'; end if;
+    insert into public.config_operacao (empresa_id) values (p_empresa) on conflict (empresa_id) do nothing;
+    update public.config_operacao
+       set ciclos = ciclos || jsonb_build_object(p_chave, jsonb_build_object('n', 0, 'desde', floor(extract(epoch from now()) * 1000), 'por', public.nome_de_quem()))
+     where empresa_id = p_empresa;
+    return jsonb_build_object('ok', true);
+end $$;
+
+-- a cópia da empresa leva as regras da operação (0.40); os ciclos não (são da frota daquela fábrica)
+create or replace function public.exportar_empresa(p_empresa uuid, p_historico_dias integer default 0) returns jsonb
+language plpgsql stable security definer set search_path = public, pg_temp as $$
+declare
+    r jsonb;
+    v_dias integer := greatest(0, least(coalesce(p_historico_dias, 0), 400));
+    v_desde timestamptz := now() - make_interval(days => greatest(0, least(coalesce(p_historico_dias, 0), 400)));
+    tira constant text[] := array['empresa_id', 'atualizado_por', 'usuarios'];
+begin
+    if not public.pode(p_empresa, 'administrar') then raise exception 'Só o administrador exporta os dados da empresa.'; end if;
+    r := jsonb_build_object(
+        'formato', 'eciton-copia', 'versao', 1, 'gerado_em', now(),
+        'empresa', (select jsonb_build_object('nome', nome, 'codigo', codigo, 'plano', plano) from public.empresas where id = p_empresa),
+        'agvs', coalesce((select jsonb_agg((to_jsonb(a) - tira) order by a.id) from public.agvs a where a.empresa_id = p_empresa), '[]'::jsonb),
+        'planta', (select jsonb_build_object('rascunho', rascunho, 'publicada', publicada, 'revisao', revisao) from public.plantas where empresa_id = p_empresa),
+        'missoes', coalesce((select jsonb_agg((to_jsonb(m) - tira) order by m.id) from public.missoes m where m.empresa_id = p_empresa), '[]'::jsonb),
+        'postos', coalesce((select jsonb_agg((to_jsonb(x) - tira) order by x.id) from public.postos x where x.empresa_id = p_empresa), '[]'::jsonb),
+        'programacoes', coalesce((select jsonb_agg((to_jsonb(x) - tira) order by x.posto, x.missao) from public.programacoes x where x.empresa_id = p_empresa), '[]'::jsonb),
+        'calendario', (select to_jsonb(x) - tira from public.calendarios x where x.empresa_id = p_empresa),
+        'sinalizacao', (select to_jsonb(x) - tira from public.sinalizacao x where x.empresa_id = p_empresa),
+        'bateria', (select (to_jsonb(x) - tira) - 'agora' from public.bateria_config x where x.empresa_id = p_empresa),
+        'trafego', (select to_jsonb(x) - tira from public.trafego_config x where x.empresa_id = p_empresa),
+        'ambiente', (select to_jsonb(x) - tira from public.ambiente_config x where x.empresa_id = p_empresa),
+        'alertas', (select to_jsonb(x) - tira from public.alertas_config x where x.empresa_id = p_empresa),
+        'regras', (select valores from public.config_operacao x where x.empresa_id = p_empresa)
+    );
+    if v_dias > 0 then
+        r := r || jsonb_build_object('historico', jsonb_build_object('desde', v_desde, 'dias', v_dias,
+            'pedidos', coalesce((select jsonb_agg(to_jsonb(x) - 'empresa_id') from (select * from public.pedidos where empresa_id = p_empresa and criado_em >= v_desde order by criado_em limit 50000) x), '[]'::jsonb),
+            'alarmes', coalesce((select jsonb_agg(to_jsonb(x) - 'empresa_id') from (select * from public.alarmes where empresa_id = p_empresa and inicio >= v_desde order by inicio limit 20000) x), '[]'::jsonb),
+            'acoes', coalesce((select jsonb_agg(to_jsonb(x) - 'empresa_id') from (select * from public.acoes where empresa_id = p_empresa and em >= v_desde order by em limit 50000) x), '[]'::jsonb),
+            'manutencoes', coalesce((select jsonb_agg(to_jsonb(x) - 'empresa_id') from (select * from public.manutencoes where empresa_id = p_empresa and inicio >= v_desde order by inicio limit 10000) x), '[]'::jsonb),
+            'eventos_frota', coalesce((select jsonb_agg(to_jsonb(x) - 'empresa_id') from (select * from public.eventos_frota where empresa_id = p_empresa and em >= v_desde order by em limit 50000) x), '[]'::jsonb)));
+    end if;
+    return r;
+end $$;
+
+create or replace function public.importar_empresa(p_empresa uuid, p_dados jsonb, p_partes text[]) returns jsonb
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare x jsonb; n jsonb := '{}'::jsonb; k integer;
+begin
+    if not public.pode(p_empresa, 'administrar') then raise exception 'Só o administrador importa dados para a empresa.'; end if;
+    if coalesce(p_dados ->> 'formato', '') <> 'eciton-copia' then raise exception 'Este arquivo não é uma cópia do Eciton.'; end if;
+    if 'agvs' = any(p_partes) then
+        k := 0;
+        for x in select * from jsonb_array_elements(coalesce(p_dados -> 'agvs', '[]'::jsonb)) loop
+            if x ->> 'modelo' is not null and not exists (select 1 from public.modelos where id = x ->> 'modelo') then x := x - 'modelo'; end if;
+            perform public.copia_gravar('agvs', p_empresa, x, array['empresa_id', 'id']); k := k + 1;
+        end loop;
+        n := n || jsonb_build_object('agvs', k);
+    end if;
+    if 'missoes' = any(p_partes) then
+        k := 0;
+        for x in select * from jsonb_array_elements(coalesce(p_dados -> 'missoes', '[]'::jsonb)) loop
+            perform public.copia_gravar('missoes', p_empresa, x, array['empresa_id', 'id']); k := k + 1;
+        end loop;
+        n := n || jsonb_build_object('missoes', k);
+    end if;
+    if 'postos' = any(p_partes) then
+        k := 0;
+        for x in select * from jsonb_array_elements(coalesce(p_dados -> 'postos', '[]'::jsonb)) loop
+            perform public.copia_gravar('postos', p_empresa, x, array['empresa_id', 'id']); k := k + 1;
+        end loop;
+        n := n || jsonb_build_object('postos', k);
+    end if;
+    if 'programacoes' = any(p_partes) then
+        k := 0;
+        for x in select * from jsonb_array_elements(coalesce(p_dados -> 'programacoes', '[]'::jsonb)) loop
+            perform public.copia_gravar('programacoes', p_empresa, x - 'id', array['empresa_id', 'posto', 'missao']); k := k + 1;
+        end loop;
+        n := n || jsonb_build_object('programacoes', k);
+    end if;
+    if 'calendario' = any(p_partes) and jsonb_typeof(p_dados -> 'calendario') = 'object' then perform public.copia_gravar('calendarios', p_empresa, (p_dados -> 'calendario') - 'rev' - 'por_nome', array['empresa_id']); n := n || '{"calendario": 1}'; end if;
+    if 'sinalizacao' = any(p_partes) and jsonb_typeof(p_dados -> 'sinalizacao') = 'object' then perform public.copia_gravar('sinalizacao', p_empresa, (p_dados -> 'sinalizacao') - 'rev' - 'por_nome', array['empresa_id']); n := n || '{"sinalizacao": 1}'; end if;
+    if 'bateria' = any(p_partes) and jsonb_typeof(p_dados -> 'bateria') = 'object' then perform public.copia_gravar('bateria_config', p_empresa, p_dados -> 'bateria', array['empresa_id']); n := n || '{"bateria": 1}'; end if;
+    if 'trafego' = any(p_partes) and jsonb_typeof(p_dados -> 'trafego') = 'object' then perform public.copia_gravar('trafego_config', p_empresa, p_dados -> 'trafego', array['empresa_id']); n := n || '{"trafego": 1}'; end if;
+    if 'ambiente' = any(p_partes) and jsonb_typeof(p_dados -> 'ambiente') = 'object' then perform public.copia_gravar('ambiente_config', p_empresa, p_dados -> 'ambiente', array['empresa_id']); n := n || '{"ambiente": 1}'; end if;
+    if 'alertas' = any(p_partes) and jsonb_typeof(p_dados -> 'alertas') = 'object' then perform public.copia_gravar('alertas_config', p_empresa, p_dados -> 'alertas', array['empresa_id']); n := n || '{"alertas": 1}'; end if;
+    if 'regras' = any(p_partes) and jsonb_typeof(p_dados -> 'regras') = 'object' then
+        insert into public.config_operacao (empresa_id, valores) values (p_empresa, p_dados -> 'regras')
+        on conflict (empresa_id) do update set valores = excluded.valores, atualizado_em = now();
+        n := n || '{"regras": 1}';
+    end if;
+    return n;
+end $$;
+
+revoke all on function public.fluxo_da_missao(uuid, text), public.prioridade_da_missao(uuid, text), public.missao_do_posto(uuid, text, text),
+    public.criar_pedido_preparo(uuid, text, text, text, bigint), public.pedido_pronto(bigint), public.pedido_falta(bigint, text),
+    public.pedido_adiar(bigint, integer), public.marcar_linha_parada(uuid, text, text, text),
+    public.pedir_reposicao(uuid, text, integer, jsonb, text, text, text, boolean, text), public.reposicao_linha_parada(uuid, text, text, text),
+    public.reposicao_falta(uuid, bigint, text), public.reposicao_primeira(uuid, bigint, boolean),
+    public.montar_viagem(uuid, text, text, text, timestamptz, jsonb, boolean, boolean),
+    public.criar_ordem_frota(uuid, text, text), public.salvar_config_operacao(uuid, text, jsonb),
+    public.contar_ciclo(uuid, text), public.zerar_ciclos(uuid, text) from public, anon;
+grant execute on function public.fluxo_da_missao(uuid, text), public.prioridade_da_missao(uuid, text), public.missao_do_posto(uuid, text, text),
+    public.criar_pedido_preparo(uuid, text, text, text, bigint), public.pedido_pronto(bigint), public.pedido_falta(bigint, text),
+    public.pedido_adiar(bigint, integer), public.marcar_linha_parada(uuid, text, text, text),
+    public.pedir_reposicao(uuid, text, integer, jsonb, text, text, text, boolean, text), public.reposicao_linha_parada(uuid, text, text, text),
+    public.reposicao_falta(uuid, bigint, text), public.reposicao_primeira(uuid, bigint, boolean),
+    public.montar_viagem(uuid, text, text, text, timestamptz, jsonb, boolean, boolean),
+    public.criar_ordem_frota(uuid, text, text), public.salvar_config_operacao(uuid, text, jsonb),
+    public.contar_ciclo(uuid, text), public.zerar_ciclos(uuid, text) to authenticated;
 
 -- o PostgREST relê as funções novas (no Supabase isso já é automático)
 notify pgrst, 'reload schema';

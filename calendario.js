@@ -535,7 +535,9 @@ const Calendario = (function () {
         intervaloDoPosto: (posto, ms = Date.now()) => intervaloAgora(atual, ms, posto),
         paradaDoPosto: (posto, ms = Date.now()) => paradaAgora(atual, ms, posto),
         janelaDosTurnos: (ids, ms = Date.now()) => janelaTurnos(atual, ids, ms),
-        pacoteDoAgv: (turnos, ms = Date.now()) => pacoteAgv(atual, turnos, ms)
+        pacoteDoAgv: (turnos, ms = Date.now()) => pacoteAgv(atual, turnos, ms),
+        // 0.40: o começo do turno de agora (sem turno: a meia-noite), para os limites "por turno"
+        inicioDoTurno: (ms = Date.now()) => { const t = turnoAgora(atual, ms); if (t && t.inicioMs) return t.inicioMs; const d = new Date(ms); d.setHours(0, 0, 0, 0); return d.getTime(); }
     });
 })();
 if (typeof module !== "undefined") module.exports = Calendario;

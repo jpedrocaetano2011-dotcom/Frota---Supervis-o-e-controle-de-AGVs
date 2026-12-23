@@ -483,3 +483,6 @@ body.papel-posto .main { --pad-x: 14px; }
 .ev-modal .btn { min-height: 36px; font-size: 13px; padding: 0 14px; border-radius: var(--raio-pequeno); }
 
 :root[data-tema="escuro"] .ev-cor { --c: var(--ce); }
+
+/* 0.40: PIN digitado com os números escondidos, sem ser campo de senha (o Chrome não oferece login nem guarda o PIN) */
+.campo-pin { -webkit-text-security: disc; text-security: disc; letter-spacing: .12em; }
