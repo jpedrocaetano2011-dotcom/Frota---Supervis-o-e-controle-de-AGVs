@@ -2203,6 +2203,12 @@
                     const mm = Math.max(ENCOSTO.minimo, Math.min(ENCOSTO.maximo, Math.round(Number(etapa.encostoMm) || ENCOSTO.padrao)));
                     const re = etapa.chegada === "encostar_re";
                     etapas.push(trechoEncosto(ponto, orientacao, mm, re, i, false));
+                    // 0.39: encostar de novo no mesmo posto (cada encosto solta uma bandeja do carrinho de rota)
+                    const vezes = Math.max(1, Math.min(4, Math.round(Number(etapa.encostos) || 1)));
+                    for (let k = 1; k < vezes; k++) {
+                        etapas.push(trechoEncosto(ponto, orientacao, mm, re, i, true));
+                        etapas.push(trechoEncosto(ponto, orientacao, mm, re, i, false));
+                    }
                     encostado = { ponto, orientacao, mm, re, indice: i };
                 }
                 continue;

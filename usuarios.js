@@ -10,7 +10,7 @@ const Usuarios = (() => {
     "use strict";
 
     const esc = t => ui.escapar(String(t ?? ""));
-    const PAPEIS_EMPRESA = [["admin", "Administrador"], ["operador", "Operador"], ["visualizador", "Visualizador"], ["lider", "Líder"], ["posto", "Posto (tablet)"], ["manutencao", "Manutenção"]];
+    const PAPEIS_EMPRESA = [["admin", "Administrador"], ["operador", "Operador"], ["visualizador", "Visualizador"], ["lider", "Líder"], ["posto", "Posto (tablet)"], ["manutencao", "Manutenção"], ["almoxarifado", "Almoxarifado"]];
     const TEM_PIN = ["admin", "operador", "lider"];
     let comPin = new Set();
     let carregando = false;

@@ -378,6 +378,9 @@ function obterMissaoPorId(id) {
     const casa = /^CASA-(.+)$/.exec(String(id));
     if (casa) return { id: String(id), nome: `Voltar ao berço ${casa[1]}`, prioridade: 2, etapas: [{ tipo: "IR_PARA", destino: casa[1], exato: true }] };
 
+    // 0.39: a viagem do almoxarifado (VG<viagem>-<n>) é montada na hora pelo carrinho de rota
+    if (/^VG\d+-\d+$/.test(String(id))) return typeof Almox !== "undefined" ? Almox.missaoDaViagem(id) : null;
+
     const missoesSalvas =
         localStorage.getItem("missoesAGV");
 

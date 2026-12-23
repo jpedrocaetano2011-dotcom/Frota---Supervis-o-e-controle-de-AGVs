@@ -6,6 +6,9 @@
      transferencia  o carrinho do posto recebe as caixas do carrinho de rota
      troca          dois carrinhos (Carrinho 1 e 2), cada um com a sua vaga e a
                     sua tag; o Atta leva o vazio e traz o cheio à mesma vaga
+     reposicao      (0.39) estante com muitos part numbers: o tablet marca o que
+                    acabou e quantas bandejas; o almoxarifado monta o carrinho
+                    de rota e o Atta solta a bandeja no encosto
    Cadastro: lista à esquerda, o posto escolhido no painel à direita.
    "Quem atende" sai sozinho da missão (os modelos que servem); o resto fica
    escondido em "mudar". O supermercado também é um posto (botões "pronto").
@@ -17,15 +20,21 @@
 const TIPOS_POSTO = {
     chamada: { nome: "Chamada", texto: "Botões que chamam missões: pedir kit, levar o vazio." },
     transferencia: { nome: "Transferência", texto: "O carrinho de rota encosta e passa as caixas para o carrinho do posto." },
-    troca: { nome: "Troca", texto: "Dois carrinhos: o Atta leva o vazio e traz o cheio à mesma vaga." }
+    troca: { nome: "Troca", texto: "Dois carrinhos: o Atta leva o vazio e traz o cheio à mesma vaga." },
+    reposicao: { nome: "Reposição", texto: "Estante de muitos itens: o tablet marca o que acabou; a bandeja chega no carrinho de rota." }
 };
 
 // desenhos pequenos de cada tipo (cadastro) e ícones dos módulos (botões do tablet)
 const DESENHO_TIPO = {
     chamada: `<svg viewBox="0 0 64 40" aria-hidden="true"><rect x="8" y="6" width="22" height="28" rx="4" class="d-tablet"/><rect x="12" y="11" width="14" height="7" rx="2" class="d-botao"/><rect x="12" y="21" width="14" height="7" rx="2" class="d-botao"/><path d="M36 20h18M48 14l6 6-6 6" class="d-seta"/></svg>`,
     transferencia: `<svg viewBox="0 0 64 40" aria-hidden="true"><path d="M2 34h60" class="d-chao"/><rect x="4" y="22" width="12" height="7" rx="2" class="d-atta"/><rect x="17" y="14" width="16" height="15" rx="2" class="d-carro"/><rect x="38" y="14" width="18" height="15" rx="2" class="d-posto"/><path d="M33 10h6" class="d-seta"/></svg>`,
-    troca: `<svg viewBox="0 0 64 40" aria-hidden="true"><path d="M2 34h60" class="d-chao"/><rect x="5" y="12" width="20" height="17" rx="2" class="d-carro"/><text x="15" y="24" class="d-n">1</text><rect x="32" y="12" width="20" height="17" rx="2" class="d-carro vazio"/><text x="42" y="24" class="d-n">2</text><path d="M54 8c4 4 4 10 0 14" class="d-seta"/></svg>`
+    troca: `<svg viewBox="0 0 64 40" aria-hidden="true"><path d="M2 34h60" class="d-chao"/><rect x="5" y="12" width="20" height="17" rx="2" class="d-carro"/><text x="15" y="24" class="d-n">1</text><rect x="32" y="12" width="20" height="17" rx="2" class="d-carro vazio"/><text x="42" y="24" class="d-n">2</text><path d="M54 8c4 4 4 10 0 14" class="d-seta"/></svg>`,
+    reposicao: `<svg viewBox="0 0 64 40" aria-hidden="true"><path d="M2 34h60" class="d-chao"/><rect x="4" y="22" width="12" height="7" rx="2" class="d-atta"/><rect x="17" y="10" width="17" height="19" rx="2" class="d-carro"/><path d="M19 16h13M19 22h13" class="d-seta"/><rect x="40" y="18" width="16" height="11" rx="2" class="d-posto"/><path d="M42 23h12" class="d-seta"/></svg>`
 };
+// 0.39: cores dos cartões da estante (o operador acha o item pela cor)
+const CORES_CARTAO = [["amarelo", "Amarelo", "#F5C431"], ["rosa", "Rosa", "#F08CC8"], ["azul", "Azul", "#6FA8F0"], ["laranja", "Laranja", "#F39A4C"],
+    ["vermelho", "Vermelho", "#F06A6A"], ["branco", "Branco", "#E9EDF2"], ["verde", "Verde", "#7ED39A"], ["roxo", "Roxo", "#B79CF0"], ["cinza", "Cinza", "#AEB8C4"]];
+const corCartao = c => (CORES_CARTAO.find(x => x[0] === c) || CORES_CARTAO[5])[2];
 const ICONE_MODULO = {
     E: `<svg viewBox="0 0 48 48" aria-hidden="true"><rect x="8" y="10" width="32" height="20" rx="3" class="i-carga"/><path d="M12 30v6M36 30v6" class="i-traco"/><circle cx="12" cy="39" r="3" class="i-roda"/><circle cx="36" cy="39" r="3" class="i-roda"/><path d="M14 17h20M14 23h20" class="i-traco fino"/></svg>`,
     G: `<svg viewBox="0 0 48 48" aria-hidden="true"><rect x="13" y="18" width="22" height="16" rx="2" class="i-carga"/><path d="M8 12v20M40 12v20M8 12h8M40 12h-8" class="i-traco"/></svg>`,
@@ -93,15 +102,15 @@ const Postos = (function () {
 
     function htmlLista(lista) {
         const busca = (document.getElementById("pcBusca")?.value || "").trim().toLowerCase();
-        const cont = { todos: lista.length, chamada: 0, transferencia: 0, troca: 0 };
+        const cont = { todos: lista.length, chamada: 0, transferencia: 0, troca: 0, reposicao: 0 };
         lista.forEach(p => cont[tipoDe(p)]++);
         const vis = lista.filter(p => (filtroTipo === "todos" || tipoDe(p) === filtroTipo) && (!busca || `${p.id} ${p.nome} ${p.ponto}`.toLowerCase().includes(busca)));
-        const chips = [["todos", "Todos"], ["chamada", "Chamada"], ["transferencia", "Transferência"], ["troca", "Troca"]].filter(([k]) => k === "todos" || cont[k])
+        const chips = [["todos", "Todos"], ["chamada", "Chamada"], ["transferencia", "Transferência"], ["troca", "Troca"], ["reposicao", "Reposição"]].filter(([k]) => k === "todos" || cont[k])
             .map(([k, t]) => `<button type="button" class="mt-filtro ${filtroTipo === k ? "ativo" : ""}" data-pc-filtro="${k}" aria-pressed="${filtroTipo === k}">${t} <b>${cont[k]}</b></button>`).join("");
         const itens = vis.map(p => {
             const t = tipoDe(p), n = pedidosAbertos(p.id);
             const sel = p.id === selecionado;
-            const sub = t === "troca" ? `${(p.carrinhos || []).length} carrinhos` : `${(p.botoes || []).length} botõ${(p.botoes || []).length === 1 ? "ão" : "es"}`;
+            const sub = t === "troca" ? `${(p.carrinhos || []).length} carrinhos` : t === "reposicao" ? `${(p.partNumbers || []).length} part numbers` : `${(p.botoes || []).length} botõ${(p.botoes || []).length === 1 ? "ão" : "es"}`;
             const tablet = (p.usuarios || []).length;
             return `<button type="button" class="pc-item ${sel ? "selecionado" : ""}" data-pc-posto="${esc(p.id)}" aria-current="${sel}">
                 <span class="pc-item-desenho">${DESENHO_TIPO[t]}</span>
@@ -207,6 +216,7 @@ const Postos = (function () {
                 : `<p class="suave">Nenhum usuário com papel Posto. Convide em Usuários (um por posto).</p>`}</section>` : "";
         let corpo = "";
         if (t === "troca") corpo = `<section class="pc-secao"><h3>Os dois carrinhos</h3>${htmlCarrinhos(p, pode)}</section>`;
+        else if (t === "reposicao") corpo = htmlReposicaoCadastro(p, pode);
         else {
             const rotas = t === "transferencia" ? rotasQuePassam(p) : [];
             corpo = (t === "transferencia" ? `<section class="pc-secao"><h3>Rotas que passam aqui</h3>${rotas.length ? `<ul class="pc-rotas">${rotas.map(m => `<li><button type="button" class="btn-link" data-pc="abrirMissao" data-missao="${esc(m.id)}">${esc(m.id)} · ${esc(m.nome)}</button></li>`).join("")}</ul>` : `<p class="suave">Nenhuma missão de transferência encosta em ${esc(p.ponto || "—")}. Crie em Missões › + Nova › Transferência.</p>`}</section>` : "") +
@@ -242,9 +252,42 @@ const Postos = (function () {
             </div>
         </section>`;
     }
+    // 0.39: Reposição: os part numbers da estante (com a cor do cartão) e o circuito do carrinho de rota
+    function htmlReposicaoCadastro(p, pode) {
+        const pns = p.partNumbers || [];
+        const circuitos = typeof Almox !== "undefined" ? Almox.circuitos() : [];
+        const noCircuito = circuitos.filter(c => c.postos.includes(p.id)).map(c => c.nome);
+        const opCor = sel => CORES_CARTAO.map(([k, r]) => `<option value="${k}" ${k === sel ? "selected" : ""}>${r}</option>`).join("");
+        const linhas = pns.map((i, n) => `<div class="pc-pn" data-pn="${n}">
+                <span class="pc-pn-cor" style="background:${corCartao(i.cor)}" aria-hidden="true"></span>
+                <input type="text" data-campo="pn" value="${esc(i.pn)}" maxlength="30" class="mono" placeholder="Part number" aria-label="Part number ${n + 1}" ${pode}>
+                <input type="text" data-campo="pnNome" value="${esc(i.nome || "")}" maxlength="60" placeholder="Descrição (opcional)" aria-label="Descrição" ${pode}>
+                <select data-campo="pnCor" aria-label="Cor do cartão" ${pode}>${opCor(i.cor || "branco")}</select>
+                ${pode ? "" : `<button type="button" class="btn btn-mini" data-pc="tirarPn" aria-label="Tirar ${esc(i.pn)}">×</button>`}
+            </div>`).join("");
+        return `<section class="pc-secao pc-secao-pn"><h3>Part numbers da estante <small class="suave">${pns.length}/120 · a cor é a do cartão da caixa</small></h3>
+                ${pns.length ? `<div class="pc-pns">${linhas}</div>` : `<p class="suave">Nenhum part number ainda. O tablet mostra estes itens para o operador marcar o que acabou.</p>`}
+                ${pode ? "" : `<div class="pc-pn-acoes"><button type="button" class="btn btn-mini" data-pc="maisPn">+ Part number</button><button type="button" class="btn btn-mini" data-pc="colarPns">Colar uma lista</button></div>`}
+            </section>
+            <section class="pc-secao"><h3>Como chega</h3>
+                <p class="suave">O almoxarifado monta as bandejas num carrinho de rota. O Atta encosta neste posto uma vez por bandeja: cada encosto solta a cheia e recolhe a vazia.</p>
+                <p>${noCircuito.length ? `No circuito ${esc(noCircuito.join(", "))}.` : `Em nenhum circuito ainda: o pedido sai numa viagem avulsa. Cadastre os circuitos no Almoxarifado › Configurar.`}</p>
+                ${p.ponto ? "" : `<p class="vermelho">Escolha o ponto da planta onde o Atta encosta.</p>`}
+            </section>`;
+    }
+    function lerColagem(texto) {
+        // uma linha por item: "PN; descrição; cor" (aceita tab ou vírgula; a cor é opcional)
+        const cores = new Map(CORES_CARTAO.map(([k, r]) => [r.toLowerCase(), k]).concat(CORES_CARTAO.map(([k]) => [k, k])));
+        return String(texto || "").split(/\r?\n/).map(l => l.trim()).filter(Boolean).map(l => {
+            const c = l.split(/\t|;|,/).map(x => x.trim());
+            const cor = cores.get((c[2] || c[1] || "").toLowerCase());
+            return { pn: (c[0] || "").slice(0, 30), nome: (cores.has((c[1] || "").toLowerCase()) ? "" : c[1] || "").slice(0, 60), cor: cor || "branco" };
+        }).filter(i => i.pn);
+    }
     const normalizarParaComparar = p => ({ id: p.id, nome: p.nome || "", ponto: p.ponto || "", tipo: tipoDe(p), permiteUrgente: Boolean(p.permiteUrgente), pinPessoal: Boolean(p.pinPessoal),
         usuarios: (p.usuarios || []).slice().sort(), botoes: (p.botoes || []).map(b => ({ rotulo: b.rotulo || "", missao: b.missao || "", carga: b.carga || "", modelos: b.modelos || [], preferidos: b.preferidos || [], soEstes: Boolean(b.soEstes) })),
-        carrinhos: tipoDe(p) === "troca" ? (p.carrinhos || []) : [] });
+        carrinhos: tipoDe(p) === "troca" ? (p.carrinhos || []) : [],
+        partNumbers: tipoDe(p) === "reposicao" ? (p.partNumbers || []).map(i => ({ pn: i.pn, nome: i.nome || "", cor: i.cor || "" })) : [] });
 
     // Lê o painel (os campos que estão na tela) para o rascunho
     function lerPainel(painel) {
@@ -258,8 +301,10 @@ const Postos = (function () {
         if (tipo) r.tipo = tipo.value;
         if (v("permiteUrgente")) r.permiteUrgente = v("permiteUrgente").checked;
         if (v("pinPessoal")) r.pinPessoal = v("pinPessoal").checked;
+        const pns = [...painel.querySelectorAll("[data-pn]")];
+        if (pns.length || r.tipo === "reposicao") r.partNumbers = pns.map(l => ({ pn: l.querySelector('[data-campo="pn"]').value.trim(), nome: l.querySelector('[data-campo="pnNome"]').value.trim(), cor: l.querySelector('[data-campo="pnCor"]').value }));
         const linhas = [...painel.querySelectorAll("[data-botao]")];
-        if (linhas.length || r.tipo !== "troca") r.botoes = linhas.map(l => {
+        if (linhas.length || !["troca", "reposicao"].includes(r.tipo)) r.botoes = linhas.map(l => {
             const b = { rotulo: l.querySelector('[data-campo="rotulo"]').value.trim(), missao: l.querySelector('[data-campo="missao"]').value };
             const antes = (r.botoes || [])[Number(l.dataset.botao)] || {};
             const carga = (l.querySelector('[data-campo="carga"]')?.value || "").trim().slice(0, 120);
@@ -362,6 +407,13 @@ const Postos = (function () {
             p.botoes = botoesDaTroca(p);
             if (!p.ponto) p.ponto = p.carrinhos[0].vaga;
         } else p.carrinhos = [];
+        if (p.tipo === "reposicao") {
+            // 0.39: sem botões; o tablet pede bandejas ao almoxarifado
+            p.botoes = [];
+            const vistos = new Set();
+            p.partNumbers = (p.partNumbers || []).filter(i => i.pn).filter(i => !vistos.has(i.pn) && vistos.add(i.pn)).slice(0, 120);
+            if (!p.ponto) { ui.aviso("Reposição: escolha o ponto da planta onde o Atta encosta.", "aviso"); return; }
+        } else p.partNumbers = [];
         p.botoes = (p.botoes || []).filter(b => b.missao || b.rotulo);
         const semMissao = p.botoes.find(b => !b.missao);
         if (semMissao) { ui.aviso(`Escolha a missão do botão “${semMissao.rotulo}”.`, "aviso"); return; }
@@ -422,7 +474,7 @@ const Postos = (function () {
             const b = rascunho.botoes[Number(linha.dataset.botao)];
             if (b) { delete b.modelos; delete b.preferidos; delete b.soEstes; if (!b.rotulo) b.rotulo = Despacho.nomeMissao(b.missao); }
         }
-        if (["tipo", "missao", "modelo", "preferido", "ponto", "cMissao", "cVaga"].includes(c)) redesenharPainel();
+        if (["tipo", "missao", "modelo", "preferido", "ponto", "cMissao", "cVaga", "pnCor"].includes(c)) redesenharPainel();
         else { const est = painel.querySelector(".mt-estado"); if (est && selecionado !== "") { est.textContent = "alterações não salvas"; est.className = "mt-estado ambar"; } }
     });
     document.addEventListener("input", e => {
@@ -455,6 +507,26 @@ const Postos = (function () {
         if (acao === "exemplos") { b.closest("details")?.removeAttribute("open"); adicionarExemplos(); return; }
         if (!painel || !rascunho) return;
         lerPainel(painel);
+        if (acao === "maisPn") {
+            rascunho.partNumbers = (rascunho.partNumbers || []).concat([{ pn: "", nome: "", cor: "amarelo" }]).slice(0, 120);
+            redesenharPainel();
+            setTimeout(() => { const l = [...document.querySelectorAll('#postosLista [data-pn] [data-campo="pn"]')].pop(); l?.focus(); }, 30);
+            return;
+        }
+        if (acao === "tirarPn") { rascunho.partNumbers.splice(Number(b.closest("[data-pn]").dataset.pn), 1); redesenharPainel(); return; }
+        if (acao === "colarPns") {
+            const v = await ui.formulario({ titulo: "Colar part numbers", texto: "Uma linha por item: part number; descrição; cor (a cor é opcional). Dá para colar direto de uma planilha.", confirmar: "Adicionar",
+                campos: [{ nome: "lista", rotulo: "Lista", tipo: "textarea", valor: "", largo: true, placeholder: "3922907; Anel de retenção; amarelo\n5541120; Bucha 12 mm; rosa" }] });
+            if (!v) return;
+            const novos = lerColagem(v.lista);
+            if (!novos.length) { ui.aviso("Nenhum part number na lista.", "aviso"); return; }
+            const atuais = (rascunho.partNumbers || []).filter(i => i.pn);
+            const tem = new Set(atuais.map(i => i.pn));
+            rascunho.partNumbers = atuais.concat(novos.filter(i => !tem.has(i.pn))).slice(0, 120);
+            ui.aviso(`${rascunho.partNumbers.length - atuais.length} part numbers adicionados.`, "sucesso");
+            redesenharPainel();
+            return;
+        }
         if (acao === "maisBotao") { rascunho.botoes = (rascunho.botoes || []).concat([{ rotulo: "", missao: "" }]); redesenharPainel(); return; }
         if (acao === "tirarBotao") { rascunho.botoes.splice(Number(b.closest("[data-botao]").dataset.botao), 1); abertoAtende = new Set(); redesenharPainel(); return; }
         if (acao === "atende") {
@@ -811,12 +883,91 @@ const TelaPosto = (function () {
         ${(posto.botoes || []).length ? `<div class="tp-botoes">${htmlChamada(posto, pedidos)}</div>` : ""}`;
     }
 
+    /* ---------------- REPOSIÇÃO (0.39): marcar o que acabou e pedir bandejas ---------------- */
+
+    const marcadosRep = new Map();   // posto -> Set(pn)
+    const bandejasRep = new Map();   // posto -> 1..4
+    const filtroRep = new Map();     // posto -> texto da busca
+    let enviandoRep = false;
+
+    function statusReposicao(posto) {
+        if (typeof Almox === "undefined") return [];
+        const rs = Almox.reposicoes().filter(r => r.posto === posto.id);
+        const ativos = rs.filter(r => ["aberto", "no_carrinho", "na_rua"].includes(r.estado));
+        const recente = rs.filter(r => r.estado === "entregue" && Date.now() - (r.entregueEm || 0) < 10 * 60000).sort((a, b) => b.entregueEm - a.entregueEm)[0];
+        const canc = rs.filter(r => r.estado === "cancelado" && Date.now() - (r.criadoEm || 0) < 30 * 60000 && r.origem === "tablet").slice(-1)[0];
+        return ativos.concat(recente ? [recente] : []).concat(canc && !ativos.length ? [canc] : []);
+    }
+    function linhaStatusRep(r) {
+        const via = r.viagem ? Almox.viagemPorId(r.viagem) : null;
+        const hm = t => new Date(t).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
+        let titulo, detalhe = "", cor = "ambar", passo = 0;
+        if (r.estado === "aberto") { titulo = "Pedido no almoxarifado"; detalhe = `há ${Math.max(0, Math.round((Date.now() - r.criadoEm) / 60000))} min · esperando montar o carrinho`; }
+        else if (r.estado === "no_carrinho") { titulo = "Separado no carrinho"; detalhe = via ? `carrinho ${via.carrinho}${via.saidaPrevista ? ` · sai ${hm(via.saidaPrevista)}` : " · sai quando o Atta pegar"}` : ""; cor = "azul"; passo = 1; }
+        else if (r.estado === "na_rua") {
+            const ps = via ? Almox.paradas(via) : [];
+            const meu = ps.findIndex(p => p.posto === r.posto);
+            const antes = ps.slice(0, Math.max(0, meu)).filter(p => via.entregues < p.inicio + p.bandejas).length;
+            titulo = `${via?.agv ? "Atta " + via.agv : "O Atta"} a caminho`; detalhe = antes ? `${antes} posto${antes > 1 ? "s" : ""} antes deste` : "você é o próximo"; cor = "azul"; passo = 2;
+        } else if (r.estado === "entregue") { titulo = "Entregue"; detalhe = `às ${hm(r.entregueEm)} · ${r.bandejas} bandeja${r.bandejas > 1 ? "s" : ""}`; cor = "verde"; passo = 3; }
+        else { titulo = "Pedido cancelado"; detalhe = r.motivo || ""; cor = "vermelho"; passo = -1; }
+        const etapas = ["Pedido", "No carrinho", "A caminho", "Entregue"];
+        return `<div class="tp-rep-status ${cor}">
+            <div class="tp-rep-st-cab"><b>${esc(titulo)}</b><span>${esc(detalhe)}</span></div>
+            ${passo >= 0 ? `<ol class="tp-rep-passos">${etapas.map((e, i) => `<li class="${i < passo ? "feito" : i === passo ? "agora" : ""}">${e}</li>`).join("")}</ol>` : ""}
+            ${r.itens.length ? `<div class="tp-rep-itens">${r.itens.map(i => `<span class="tp-pn mini" style="--cor:${corCartao(i.cor)}">${esc(i.pn)}</span>`).join("")}</div>` : ""}
+            ${["aberto", "no_carrinho"].includes(r.estado) ? `<button type="button" class="btn btn-mini" data-posto="cancelarRep" data-id="${r.id}">Cancelar o pedido</button>` : ""}
+        </div>`;
+    }
+    function htmlPns(posto, vis, marc) {
+        return vis.map(i => `<button type="button" class="tp-pn ${marc.has(i.pn) ? "marcado" : ""}" style="--cor:${corCartao(i.cor)}" data-posto="pn" data-posto-id="${esc(posto.id)}" data-pn="${esc(i.pn)}" aria-pressed="${marc.has(i.pn)}"><b>${esc(i.pn)}</b>${i.nome ? `<small>${esc(i.nome)}</small>` : ""}</button>`).join("") || `<p class="suave">Nada encontrado.</p>`;
+    }
+    function htmlReposicao(posto) {
+        const pns = posto.partNumbers || [];
+        const marc = marcadosRep.get(posto.id) || new Set();
+        const n = bandejasRep.get(posto.id) || 1;
+        const filtro = (filtroRep.get(posto.id) || "").toLowerCase();
+        const vis = pns.filter(i => !filtro || `${i.pn} ${i.nome || ""}`.toLowerCase().includes(filtro));
+        const status = statusReposicao(posto);
+        const aberto = status.find(r => r.estado === "aberto");
+        return `<div class="tp-rep">
+            <div class="tp-rep-esq">
+                <div class="tp-rep-cab"><h3>O que acabou?</h3><span class="suave">${marc.size ? `${marc.size} marcado${marc.size > 1 ? "s" : ""}` : "toque nos itens"}</span>
+                    ${pns.length > 16 ? `<input type="search" class="tp-rep-busca" data-rep-busca="${esc(posto.id)}" placeholder="Buscar part number" aria-label="Buscar part number" value="${esc(filtroRep.get(posto.id) || "")}">` : ""}</div>
+                ${pns.length ? `<div class="tp-pns" role="group" aria-label="Part numbers">${htmlPns(posto, vis, marc)}</div>`
+                    : `<p class="suave">Nenhum part number cadastrado para este posto. Dá para pedir só as bandejas.</p>`}
+            </div>
+            <div class="tp-rep-dir">
+                <div class="tp-rep-qtd"><span>Bandejas</span>
+                    <div class="tp-stepper"><button type="button" data-posto="bandejas" data-posto-id="${esc(posto.id)}" data-d="-1" aria-label="Menos" ${n <= 1 ? "disabled" : ""}>−</button><b aria-live="polite">${n}</b><button type="button" data-posto="bandejas" data-posto-id="${esc(posto.id)}" data-d="1" aria-label="Mais" ${n >= 4 ? "disabled" : ""}>+</button></div>
+                    <small class="suave">uma bandeja por encosto</small></div>
+                <button type="button" class="tp-rep-pedir" data-posto="pedirRep" data-posto-id="${esc(posto.id)}" ${enviandoRep ? "disabled" : ""}>${aberto ? "Juntar ao pedido aberto" : "Pedir reposição"}</button>
+                ${status.map(linhaStatusRep).join("")}
+            </div>
+        </div>`;
+    }
+    async function pedirReposicao(posto) {
+        if (typeof Almox === "undefined") return;
+        const marc = marcadosRep.get(posto.id) || new Set();
+        const itens = (posto.partNumbers || []).filter(i => marc.has(i.pn));
+        const n = bandejasRep.get(posto.id) || 1;
+        if (!itens.length && !await ui.confirmar({ titulo: "Pedir sem marcar os itens?", texto: `Pedir ${n} bandeja${n > 1 ? "s" : ""} sem dizer o que acabou? O almoxarifado não vai saber o que separar.`, confirmar: "Pedir assim" })) return;
+        enviandoRep = true; desenhar();
+        const idem = (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random()).slice(0, 40);
+        const r = await Almox.pedirReposicao(posto.id, n, itens, ehTablet() ? "tablet" : "almoxarifado", idem);
+        enviandoRep = false;
+        if (!r.ok) { ui.aviso(r.erro, "erro"); desenhar(); return; }
+        marcadosRep.delete(posto.id); bandejasRep.delete(posto.id);
+        ui.aviso(r.juntou ? "Juntou ao pedido que já estava aberto." : "Pedido enviado ao almoxarifado.", "sucesso");
+        desenhar();
+    }
+
     /* ---------------- o posto inteiro ---------------- */
 
     function htmlPosto(posto) {
         const pedidos = Despacho.lista().filter(p => p.posto === posto.id);
         const t = tipoDe(posto);
-        const corpo = t === "troca" ? htmlTroca(posto, pedidos) : t === "transferencia" ? htmlTransferencia(posto, pedidos) : `<div class="tp-botoes">${htmlChamada(posto, pedidos)}</div>`;
+        const corpo = t === "troca" ? htmlTroca(posto, pedidos) : t === "reposicao" ? htmlReposicao(posto) : t === "transferencia" ? htmlTransferencia(posto, pedidos) : `<div class="tp-botoes">${htmlChamada(posto, pedidos)}</div>`;
         return `<section class="posto-painel tp-painel tp-tipo-${t}" data-painel="${esc(posto.id)}" aria-label="Posto ${esc(posto.nome)}">
             <header class="posto-cabecalho"><h2>${esc(posto.nome)}</h2><span class="posto-id">${esc(posto.id)}</span></header>
             ${corpo}
@@ -1109,6 +1260,33 @@ const TelaPosto = (function () {
             if (posto) await trocar(posto, b.dataset.carrinho);
             return;
         }
+        if (acao === "pn") {
+            const id = b.dataset.postoId;
+            const set = marcadosRep.get(id) || new Set();
+            if (set.has(b.dataset.pn)) set.delete(b.dataset.pn); else set.add(b.dataset.pn);
+            marcadosRep.set(id, set);
+            desenhar();
+            return;
+        }
+        if (acao === "bandejas") {
+            const id = b.dataset.postoId;
+            bandejasRep.set(id, Math.max(1, Math.min(4, (bandejasRep.get(id) || 1) + Number(b.dataset.d))));
+            desenhar();
+            return;
+        }
+        if (acao === "pedirRep") {
+            const posto = Despacho.postos().find(p => p.id === b.dataset.postoId);
+            if (posto) await pedirReposicao(posto);
+            return;
+        }
+        if (acao === "cancelarRep") {
+            const id = Number(b.dataset.id);
+            if (!await ui.confirmar({ titulo: "Cancelar o pedido de reposição?", texto: "O almoxarifado deixa de separar estas bandejas.", confirmar: "Cancelar o pedido", perigo: true })) return;
+            const r = await Almox.cancelarReposicao(id, "cancelado no posto");
+            if (!r.ok) ui.aviso(r.erro, "erro");
+            desenhar();
+            return;
+        }
         if (acao === "usando") { gravarEmUso(b.dataset.postoId, b.dataset.carrinho); ui.aviso("Anotado: este carrinho está em uso.", "sucesso"); desenhar(); return; }
         if (acao === "pedir" || acao === "maisUm") {
             const x = botaoDe(b);
@@ -1137,6 +1315,16 @@ const TelaPosto = (function () {
             if (!r.ok) ui.aviso(r.erro, "erro");
             desenhar();
         }
+    });
+    document.addEventListener("input", e => {
+        const q = e.target.closest("[data-rep-busca]");
+        if (!q) return;
+        filtroRep.set(q.dataset.repBusca, q.value);
+        const posto = Despacho.postos().find(p => p.id === q.dataset.repBusca);
+        const grade = q.closest(".tp-rep")?.querySelector(".tp-pns");
+        if (!posto || !grade) return;
+        const f = q.value.toLowerCase();
+        grade.innerHTML = htmlPns(posto, (posto.partNumbers || []).filter(i => !f || `${i.pn} ${i.nome || ""}`.toLowerCase().includes(f)), marcadosRep.get(posto.id) || new Set());
     });
     document.addEventListener("change", e => {
         const c = e.target.closest("[data-junto]");

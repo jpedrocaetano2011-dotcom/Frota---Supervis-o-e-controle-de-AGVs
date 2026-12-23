@@ -114,7 +114,11 @@ const Indicadores = (function () {
     "use strict";
 
     const ABAS = [["resumo", "Resumo"], ["entregas", "Entregas"], ["frota", "Frota"], ["paradas", "Paradas"],
-                  ["trafego", "Tráfego"], ["ganhos", "Ganhos"], ["manutencao", "Manutenção"], ["ocorrencias", "Alarmes e ações"]];
+                  ["trafego", "Tráfego"], ["ganhos", "Ganhos"], ["manutencao", "Manutenção"], ["ocorrencias", "Alarmes e ações"], ["abastecimento", "Abastecimento"]];
+    // 0.39: o papel Almoxarifado vê só a aba Abastecimento; sem posto Reposição, a aba não aparece
+    const soAlmox = () => Boolean(window.Nuvem && Nuvem.emNuvem() && Nuvem.papel() === "almoxarifado");
+    const temAbastecimento = () => soAlmox() || (typeof Almox !== "undefined" && (Almox.vagas().length || Almox.viagens().length || (window.Nuvem ? Nuvem.postos() : []).some(p => p.tipo === "reposicao")));
+    const abas = () => soAlmox() ? ABAS.filter(a => a[0] === "abastecimento") : ABAS.filter(a => a[0] !== "abastecimento" || temAbastecimento());
     // 0.26: "Turno" = o turno de agora (Turnos e berços › calendário); sem calendário, as últimas 8 h
     const PERIODOS = [["turno", "Turno"], ["turnoAnterior", "Turno anterior"], ["hoje", "Hoje"], ["7", "7 dias"], ["30", "30 dias"], ["mes", "Mês passado"], ["datas", "Datas…"]];
     // 0.37: período escolhido à mão (Datas…), em "aaaa-mm-dd"
@@ -676,7 +680,34 @@ const Indicadores = (function () {
                 (o.acoes || []).slice().reverse().slice(0, 300).map(x => [hora(x.em), esc(textoAcao(x)), esc(x.texto || "")]), "Nenhuma ação no período.")}</section>`;
     }
 
-    const HTML_ABA = { resumo: htmlResumo, entregas: htmlEntregas, frota: htmlFrota, paradas: htmlParadas, trafego: htmlTrafego, ganhos: htmlGanhos, manutencao: htmlManutencao, ocorrencias: htmlOcorrencias };
+    // 0.39: o abastecimento por bandejas (almoxarifado, circuitos, postos Reposição)
+    function htmlAbastecimento(r) {
+        if (typeof Almox === "undefined") return `<div class="empty-state">Sem dados do almoxarifado.</div>`;
+        const k = Almox.indicadores(r.d.desde, r.d.ate);
+        const min = v => (v == null ? "--" : `${ui.numero(v, v < 10 ? 1 : 0)} min`);
+        const horas = Array.from({ length: 24 }, (_, h) => ({ rotulo: String(h), valor: k.porHora[h] || 0, dica: `${h}h: ${k.porHora[h] || 0} bandeja(s) entregue(s)` }));
+        const nome = id => ((window.Nuvem ? Nuvem.postos() : []).find(p => p.id === id)?.nome || id);
+        return `
+            <div class="ind-tiles">
+                ${tile("Saídas no horário", pct(k.saidasNoHorario), k.saidasComHora ? `${ui.milhar(k.saidasComHora)} saídas com hora marcada` : "nenhuma saída de circuito")}
+                ${tile("Bandejas entregues", ui.milhar(k.bandejasEntregues), `${ui.milhar(k.feitas)} viage${k.feitas === 1 ? "m" : "ns"}`)}
+                ${tile("Do pedido à entrega", min(k.tempoMedio), k.tempoP90 != null ? `9 em 10 em até ${min(k.tempoP90)}` : "")}
+                ${tile("Ocupação do carrinho", pct(k.ocupacao), "bandejas por viagem / lugares")}
+                ${tile("Tempo para montar", min(k.montagem), "do primeiro item ao “carrinho pronto”")}
+                ${tile("Viagens economizadas", ui.milhar(k.viagensEvitadas), "postos atendidos na mesma viagem")}
+            </div>
+            <div class="ind-duas">
+                <section class="card ind-card"><h3>Bandejas entregues por hora do dia</h3>${barras(horas, { passo: 2 })}</section>
+                <section class="card ind-card"><h3>Pedidos</h3>${tabela(["", ""], [["Pedidos dos postos", ui.milhar(k.pedidos)], ["Pedidos do almoxarifado (urgentes ou por telefone)", ui.milhar(k.urgentes)], ["Cancelados", ui.milhar(k.cancelados)], ["Esperando agora", ui.milhar(k.esperando)]])}</section>
+            </div>
+            <section class="card ind-card"><h3>Por posto</h3>${tabela(["Posto", "Pedidos", "Bandejas", "Entregues", "Do pedido à entrega", "O que mais acaba"],
+                k.porPosto.map(p => [`<b>${esc(nome(p.posto))}</b> <span class="suave mono">${esc(p.posto)}</span>`, ui.milhar(p.pedidos), ui.milhar(p.bandejas), ui.milhar(p.entregues), min(p.tempoMedio),
+                    esc(p.maisPedidos.map(([pn, n]) => `${pn} (${n})`).join(", "))]), "Nenhum pedido de reposição no período.")}</section>
+            ${k.problemas.length ? `<section class="card ind-card"><h3>Viagens com problema</h3>${tabela(["Viagem", "Quando", "O que houve"], k.problemas.slice(-30).reverse().map(x => [`#${x.viagem}`, x.em ? new Date(x.em).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : "", esc(x.motivo)]))}</section>` : ""}
+            <p class="suave ind-nota">Saída no horário: o carrinho ficou pronto até a hora marcada do circuito. Os dados vêm do almoxarifado (últimos 60 dias).</p>`;
+    }
+
+    const HTML_ABA = { abastecimento: htmlAbastecimento, resumo: htmlResumo, entregas: htmlEntregas, frota: htmlFrota, paradas: htmlParadas, trafego: htmlTrafego, ganhos: htmlGanhos, manutencao: htmlManutencao, ocorrencias: htmlOcorrencias };
 
     function desenharCalor(r, container) {
         if (!container || typeof MapaSVG === "undefined") return null;
@@ -718,6 +749,7 @@ const Indicadores = (function () {
 
     function desenharMoldura(caixa, r) {
         const sim = demo();
+        if (!abas().some(a => a[0] === aba)) aba = abas()[0][0];
         caixa.innerHTML = `
             ${sim ? `<div class="alerta-faixa ind-simulacao"><b>SIMULAÇÃO</b><span>Dados de exemplo, gerados a partir da planta e das missões de demonstração. Não são de uma operação real.</span></div>` : ""}
             <div class="barra-acoes ind-barra">
@@ -730,7 +762,7 @@ const Indicadores = (function () {
                 </div>
             </div>
             ${r && r.d.turno ? `<p class="suave ind-turno">${esc(r.d.turno)} · ${new Date(r.d.desde).toLocaleString("pt-BR", { weekday: "short", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })} até ${new Date(r.d.ate).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}</p>` : ""}
-            <nav class="ind-abas" role="tablist">${ABAS.map(([k, n]) => `<button type="button" role="tab" data-ind-aba="${k}" class="${aba === k ? "ativo" : ""}" aria-selected="${aba === k}">${n}</button>`).join("")}</nav>
+            <nav class="ind-abas" role="tablist">${abas().map(([k, n]) => `<button type="button" role="tab" data-ind-aba="${k}" class="${aba === k ? "ativo" : ""}" aria-selected="${aba === k}">${n}</button>`).join("")}</nav>
             <div class="ind-corpo">${r ? HTML_ABA[aba](r) : `<div class="empty-state">${carregando ? "Carregando…" : "Sem dados."}</div>`}</div>
             ${r && !sim && !r.d.estados.length && !r.d.pedidos.length ? `<p class="suave ind-nota">Ainda sem histórico. Ele é gravado enquanto alguma tela (supervisório ou tablet de posto) estiver despachando.</p>` : ""}`;
         if (r && aba === "paradas") mapaCalor = desenharCalor(r, document.getElementById("indMapaCalor"));
@@ -843,7 +875,8 @@ const Indicadores = (function () {
         desenharMoldura(document.getElementById("indicadoresConteudo"), dados);
     });
 
-    function abrir() { atualizar(true); }
+    function abrir() { if (typeof Almox !== "undefined") Almox.carregar().then(() => { if (dados && aba === "abastecimento") desenharMoldura(document.getElementById("indicadoresConteudo"), dados); }).catch(() => {}); atualizar(true); }
+    function abrirAba(k) { if (ABAS.some(a => a[0] === k)) aba = k; }
 
-    return { abrir, atualizar, relatorio, calcular, exemplo, intervalos, exportarCsv, dados: () => dados, periodo: () => periodo };
+    return { abrir, abrirAba, atualizar, relatorio, calcular, exemplo, intervalos, exportarCsv, dados: () => dados, periodo: () => periodo };
 })();

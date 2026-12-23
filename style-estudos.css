@@ -691,3 +691,4 @@ body.ambiente-planta #toasts, body.ambiente-planta .toasts { z-index: 1001; }
     body.menu-aberto .sidebar { z-index: 1000; }
 }
 
+.estudo-chip.estudo-novo { background: var(--red-soft); color: var(--red); font-weight: 600; }   /* 0.39 */

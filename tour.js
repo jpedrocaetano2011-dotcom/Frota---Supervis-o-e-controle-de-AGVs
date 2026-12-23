@@ -145,7 +145,7 @@ const Tour = (function () {
         if (!forcar && visto()) return;
         if (document.body.classList.contains("modo-tv") || document.body.classList.contains("tela-posto")) return;
         if (!forcar && navigator.webdriver) return;   // testes automáticos: não abre sozinho
-        if (!forcar && window.Nuvem && typeof Nuvem.papel === "function" && Nuvem.papel() === "posto") return;   // tablet do posto
+        if (!forcar && window.Nuvem && typeof Nuvem.papel === "function" && ["posto", "almoxarifado"].includes(Nuvem.papel())) return;   // tablet do posto
         passos = TODOS.filter(p => acessivel(p.tela));
         telaInicial = telaAtual();
         document.body.classList.add("tour-ativo");

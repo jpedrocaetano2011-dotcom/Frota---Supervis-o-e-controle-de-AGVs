@@ -39,20 +39,65 @@ const EstudosTela = (function () {
     const gravarLocal = l => { try { localStorage.setItem(CHAVE, JSON.stringify(l)); return true; } catch (e) { ui.aviso("Sem espaço no navegador para guardar o estudo (a planta com DXF ocupa muito). Use a nuvem.", "erro"); return false; } };
     const RESUMO = "id, nome, setor, cidade, etapa, rev, empresa_id, respondido_em, atualizado_em, criado_em";
 
+    // 0.39: resposta nova do cliente (o questionário chegou depois da última vez que a E4M abriu o prospect)
+    const respostaNova = p => Boolean(p && p.respondido_em && (!p.resposta_vista_em || Date.parse(p.resposta_vista_em) < Date.parse(p.respondido_em)));
     async function carregarLista() {
         if (naNuvem()) {
-            const r = await Nuvem.cliente().from("prospects").select(RESUMO + ", payback:resultado->financeiro->cenarios->provavel->compra->payback, frota:resultado->simulacao->recomendado->>nome").order("atualizado_em", { ascending: false });
+            const extra = ", payback:resultado->financeiro->cenarios->provavel->compra->payback, frota:resultado->simulacao->recomendado->>nome";
+            let r = await Nuvem.cliente().from("prospects").select(RESUMO + ", resposta_vista_em" + extra).order("atualizado_em", { ascending: false });
+            if (r.error && /resposta_vista_em/.test(r.error.message || "")) r = await Nuvem.cliente().from("prospects").select(RESUMO + extra).order("atualizado_em", { ascending: false });
             if (r.error) { ui.aviso(/prospects/.test(r.error.message || "") ? "O banco ainda não tem os estudos (rode o 01_esquema.sql da 0.22)." : r.error.message, "erro"); lista = []; }
             else lista = r.data || [];
             const t = await Nuvem.cliente().from("tabela_precos").select("dados").maybeSingle();
             precosTabela = t.data?.dados || null;
             await juntarPlanosDoBanco();
         } else {
-            lista = lerLocal().map(p => ({ id: p.id, nome: p.nome, setor: p.setor, cidade: p.cidade, etapa: p.etapa, rev: p.rev, respondido_em: p.respondido_em, atualizado_em: p.atualizado_em, criado_em: p.criado_em,
+            lista = lerLocal().map(p => ({ id: p.id, nome: p.nome, setor: p.setor, cidade: p.cidade, etapa: p.etapa, rev: p.rev, respondido_em: p.respondido_em, resposta_vista_em: p.resposta_vista_em || null, atualizado_em: p.atualizado_em, criado_em: p.criado_em,
                 payback: p.resultado?.financeiro?.cenarios?.provavel?.compra?.payback, frota: p.resultado?.simulacao?.recomendado?.nome }));
             try { precosTabela = JSON.parse(localStorage.getItem(CHAVE_PRECOS) || "null"); } catch (e) { precosTabela = null; }
         }
         carregado = true;
+        badgeRespostas(lista.filter(respostaNova).length);
+    }
+    function badgeRespostas(n) {
+        const b = document.getElementById("menuBadgeEstudos");
+        if (!b) return;
+        b.hidden = !n;
+        b.textContent = n;
+        b.title = n ? `${n} questionário${n > 1 ? "s" : ""} respondido${n > 1 ? "s" : ""} pelo cliente, ainda não aberto${n > 1 ? "s" : ""}` : "";
+    }
+    async function marcarVista(p) {
+        if (!respostaNova(p)) return;
+        const agoraIso = new Date().toISOString();
+        if (naNuvem()) { const { error } = await Nuvem.cliente().rpc("marcar_resposta_vista", { p_id: p.id }); if (error) return; }
+        else { const l = lerLocal(); const x = l.find(o => o.id === p.id); if (x) { x.resposta_vista_em = agoraIso; gravarLocal(l); } }
+        p.resposta_vista_em = agoraIso;
+        const naLista = lista.find(o => o.id === p.id);
+        if (naLista) naLista.resposta_vista_em = agoraIso;
+        badgeRespostas(lista.filter(respostaNova).length);
+    }
+    // só o número do menu, sem abrir a tela (a cada 2 min, para o fornecedor)
+    async function conferirRespostas() {
+        if (!naNuvem() || Nuvem.papel() !== "fornecedor" || document.hidden) return;
+        const r = await Nuvem.cliente().from("prospects").select("id, respondido_em, resposta_vista_em").not("respondido_em", "is", null).limit(2000);
+        if (!r.error) badgeRespostas((r.data || []).filter(respostaNova).length);
+    }
+    setTimeout(() => { conferirRespostas().catch(() => {}); setInterval(() => conferirRespostas().catch(() => {}), 120000); }, 4000);
+    // avisos por e-mail quando um cliente responde (servidor da E4M manda pelo Resend)
+    async function configurarAvisos() {
+        if (!naNuvem()) { ui.aviso("Os avisos por e-mail precisam da nuvem.", "aviso"); return; }
+        const r = await Nuvem.cliente().from("e4m_avisos").select("emails, resposta_estudo").eq("id", 1).maybeSingle();
+        if (r.error) { ui.aviso(/e4m_avisos/.test(r.error.message || "") ? "Rode o 06_e4m.sql da 0.39 no Supabase da E4M antes." : r.error.message, "erro"); return; }
+        const v = await ui.formulario({ titulo: "Avisos de resposta do estudo", confirmar: "Salvar",
+            texto: "Quando um cliente envia o questionário pelo link, o menu mostra um número em Estudos de frota. Com e-mails aqui, chega também um e-mail (precisa da chave do Resend no Vault do Supabase).",
+            campos: [{ nome: "emails", rotulo: "E-mails (separados por vírgula)", valor: (r.data?.emails || []).join(", "), largo: true, placeholder: "comercial@e4m.com.br" },
+                { nome: "ligado", rotulo: "Mandar e-mail quando um cliente responder", tipo: "checkbox", valor: r.data ? r.data.resposta_estudo !== false : true }] });
+        if (!v) return;
+        const emails = String(v.emails || "").split(/[,;\s]+/).map(x => x.trim()).filter(Boolean);
+        const ruim = emails.find(x => !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(x));
+        if (ruim) { ui.aviso(`E-mail inválido: ${ruim}`, "erro"); return; }
+        const { error } = await Nuvem.cliente().rpc("salvar_avisos_e4m", { p_emails: emails.slice(0, 10), p_resposta_estudo: v.ligado });
+        ui.aviso(error ? Nuvem.traduzirErro(error) : "Avisos salvos.", error ? "erro" : "sucesso");
     }
     // 0.36: os planos da Tabela da E4M são as linhas da tabela planos (Silver, Gold, Platinum):
     // o mesmo preço no estudo, na proposta, na licença e no site de vendas
@@ -81,8 +126,10 @@ const EstudosTela = (function () {
             if (r.error) { ui.aviso(r.error.message, "erro"); return; }
             atual = r.data;
             await carregarLinks();
+            marcarVista(atual).catch(() => {});
         } else {
             atual = JSON.parse(JSON.stringify(lerLocal().find(p => p.id === id) || null));
+            if (atual) marcarVista(atual).catch(() => {});
             links = []; viagens = [];
             propostas = (atual?.propostas || []).slice().sort((a, b) => String(b.emitida_em).localeCompare(String(a.emitida_em)));
         }
@@ -732,12 +779,12 @@ const EstudosTela = (function () {
     function htmlLista() {
         return `<section class="card estudos-topo">
             <div class="estudo-topo-linha"><div><h2>Estudos de frota</h2><p class="suave">Prospects em negociação: o cliente responde o questionário pelo link, o estudo gera a planta, simula, testa as ações e faz as contas; o relatório vai pelo link ou em PDF. Fechou: converter em empresa.</p></div>
-            <div class="grupo"><button type="button" class="btn" data-es="precos">Tabela da E4M</button><button type="button" class="btn btn-primario" data-es="novo">+ Prospect</button></div></div>
+            <div class="grupo"><button type="button" class="btn" data-es="avisos">Avisos por e-mail</button><button type="button" class="btn" data-es="precos">Tabela da E4M</button><button type="button" class="btn btn-primario" data-es="novo">+ Prospect</button></div></div>
             ${naNuvem() ? "" : `<p class="missao-dica ambar">Sem nuvem: os estudos ficam neste navegador e não há links para o cliente.</p>`}
         </section>
         ${lista.length ? `<section class="card">${tabela(["Prospect", "Setor", "Etapa", "Questionário", "Frota", "Payback provável", "Atualizado"], lista.map(p => [
             `<button type="button" class="btn-link" data-es-abrir="${esc(p.id)}"><b>${esc(p.nome)}</b></button>${p.cidade ? `<small class="suave estudo-origem">${esc(p.cidade)}</small>` : ""}`,
-            esc(p.setor || "--"), `<span class="estudo-chip">${esc(etapaTxt(p.etapa))}</span>`, p.respondido_em ? `respondido em ${dataTxt(p.respondido_em)}` : `<span class="suave">aguardando</span>`,
+            esc(p.setor || "--"), `<span class="estudo-chip">${esc(etapaTxt(p.etapa))}</span>`, p.respondido_em ? `${respostaNova(p) ? `<span class="estudo-chip estudo-novo">Nova resposta</span> ` : ""}respondido em ${dataTxt(p.respondido_em)}` : `<span class="suave">aguardando</span>`,
             esc(p.frota || "--"), p.payback !== undefined && p.frota ? esc(RelatorioEstudo.meses(p.payback)) : "--", dataTxt(p.atualizado_em)]))}</section>`
             : `<div class="empty-state">Nenhum prospect ainda. Comece por <b>+ Prospect</b> e mande o link do questionário.</div>`}`;
     }
@@ -948,6 +995,7 @@ const EstudosTela = (function () {
                 if (!await ui.confirmar({ titulo: "Tirar a variante?", texto: atual.estudo.variantes[i]?.nome || "", confirmar: "Tirar", perigo: true })) return;
                 atual.estudo.variantes.splice(i, 1); marcar("estudo"); desenhar(); return;
             }
+            if (a === "avisos") { configurarAvisos(); return; }
             if (a === "novo") novoProspect();
             else if (a === "precos") abrirTabela();
             else if (a === "salvarTabela") salvarTabela();

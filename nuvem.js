@@ -32,9 +32,9 @@
     const URL_BIBLIOTECA = cfg.biblioteca || "vendor/supabase.js";   // 0.37: cópia local (abre sem internet)
     const CHAVES_DADOS = ["plantaAGV2", "plantaAGV2Publicada", "missoesAGV", "agvsFrota", "agvSelecionado", "telaAtual", "postosFrota", "pedidosFrota",
                           "manutencoesFrota", "copiasConfig", "historicoFrota"];
-    const PAPEIS = { fornecedor: "Fornecedor", admin: "Administrador", operador: "Operador", lider: "Líder", posto: "Posto", manutencao: "Manutenção", visualizador: "Visualizador" };
+    const PAPEIS = { fornecedor: "Fornecedor", admin: "Administrador", operador: "Operador", lider: "Líder", posto: "Posto", manutencao: "Manutenção", visualizador: "Visualizador", almoxarifado: "Almoxarifado" };
     const NIVEIS = {
-        ver: ["fornecedor", "admin", "operador", "lider", "posto", "manutencao", "visualizador"],
+        ver: ["fornecedor", "admin", "operador", "lider", "posto", "manutencao", "visualizador", "almoxarifado"],
         operar: ["fornecedor", "admin", "operador"],
         administrar: ["fornecedor", "admin"],
         pedir: ["fornecedor", "admin", "operador", "posto"],
@@ -52,7 +52,9 @@
         // 0.22: só a E4M (o cliente vê o relatório pelo link)
         estudo: ["fornecedor"],
         // 0.23: baterias (carregar agora, liberar o carregador, pular a fila)
-        bateria: ["fornecedor", "admin", "operador", "lider"]
+        bateria: ["fornecedor", "admin", "operador", "lider"],
+        // 0.39: montar os carrinhos de rota e mexer nos pedidos de reposição
+        almoxarifado: ["fornecedor", "admin", "operador", "almoxarifado"]
     };
     // Comandos que o despachante manda (o tablet do posto também despacha)
     // 0.23: a aba que despacha também manda a bateria (perfil, carregar) e o desvio automático
@@ -238,7 +240,7 @@
                 .then(r => r.error ? cliente.from("agvs").select("id, nome, rotina").eq("empresa_id", id).order("id") : r),
             cliente.from("plantas").select("rascunho, publicada, revisao, atualizado_em").eq("empresa_id", id).maybeSingle(),
             cliente.from("missoes").select("id, nome, etapas, prioridade, grupo, modelo, atualizado_em").eq("empresa_id", id).order("id"),
-            cliente.from("postos").select("id, nome, ponto, botoes, permite_urgente, usuarios, pin_pessoal, tipo, carrinhos").eq("empresa_id", id).order("id")
+            lerPostos(id)
         ]);
         [a, p, m].forEach(r => { if (r.error) throw r.error; });
         dados = {
@@ -684,10 +686,17 @@
     }
 
     /* ---------- postos (0.13) ---------- */
+    // 0.39: part numbers e circuito (banco antigo: lê sem eles)
+    function lerPostos(id) {
+        const base = "id, nome, ponto, botoes, permite_urgente, usuarios, pin_pessoal, tipo, carrinhos";
+        return cliente.from("postos").select(base + ", part_numbers, circuito").eq("empresa_id", id).order("id")
+            .then(r => r.error ? cliente.from("postos").select(base).eq("empresa_id", id).order("id") : r);
+    }
     function postoDoBanco(x) {
         return { id: x.id, nome: x.nome, ponto: x.ponto || "", botoes: Array.isArray(x.botoes) ? x.botoes : [],
                  permiteUrgente: Boolean(x.permite_urgente), usuarios: Array.isArray(x.usuarios) ? x.usuarios : [], pinPessoal: Boolean(x.pin_pessoal),
-                 tipo: x.tipo || "chamada", carrinhos: Array.isArray(x.carrinhos) ? x.carrinhos : [] };
+                 tipo: x.tipo || "chamada", carrinhos: Array.isArray(x.carrinhos) ? x.carrinhos : [],
+                 partNumbers: Array.isArray(x.part_numbers) ? x.part_numbers : [], circuito: x.circuito || "" };
     }
     function postos() {
         if (modo === "nuvem" && dados) return dados.postos;
@@ -705,13 +714,21 @@
                 const { error } = await cliente.from("postos").delete().eq("empresa_id", empresa.id).eq("id", idAntigo);
                 if (error) throw error;
             }
-            const { error } = await cliente.from("postos").upsert({
+            const linha = {
                 empresa_id: empresa.id, id: posto.id, nome: posto.nome, ponto: posto.ponto || "",
                 botoes: posto.botoes || [], permite_urgente: Boolean(posto.permiteUrgente), usuarios: posto.usuarios || [],
                 pin_pessoal: Boolean(posto.pinPessoal),
-                tipo: ["chamada", "transferencia", "troca"].includes(posto.tipo) ? posto.tipo : "chamada",   // 0.38
-                carrinhos: (posto.carrinhos || []).slice(0, 4)
-            });
+                tipo: ["chamada", "transferencia", "troca", "reposicao"].includes(posto.tipo) ? posto.tipo : "chamada",   // 0.38 (0.39: reposicao)
+                carrinhos: (posto.carrinhos || []).slice(0, 4),
+                part_numbers: (posto.partNumbers || []).slice(0, 120).map(i => ({ pn: String(i.pn || "").slice(0, 30), nome: String(i.nome || "").slice(0, 60), cor: String(i.cor || "") })),   // 0.39
+                circuito: posto.circuito || ""
+            };
+            let { error } = await cliente.from("postos").upsert(linha);
+            // banco antes da 0.39 (sem part_numbers): grava o resto
+            if (error && /part_numbers|circuito/.test(error.message || "") && posto.tipo !== "reposicao") {
+                delete linha.part_numbers; delete linha.circuito;
+                ({ error } = await cliente.from("postos").upsert(linha));
+            }
             if (error) throw error;
         }
         gravarPostosLocal(lista);
@@ -728,7 +745,7 @@
     }
     async function recarregarPostos() {
         if (modo !== "nuvem") return postos();
-        const r = await cliente.from("postos").select("id, nome, ponto, botoes, permite_urgente, usuarios, pin_pessoal, tipo, carrinhos").eq("empresa_id", empresa.id).order("id");
+        const r = await lerPostos(empresa.id);
         if (!r.error) gravarPostosLocal(r.data.map(postoDoBanco));
         return postos();
     }

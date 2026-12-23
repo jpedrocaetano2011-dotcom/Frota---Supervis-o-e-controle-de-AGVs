@@ -1,0 +1,199 @@
+/* 0.39: almoxarifado (abastecimento por bandejas) e o posto Reposição */
+:root { --alm-metal: #8A96A6; --alm-metal-e: #5E6B7A; --alm-rolete: #C9D1DB; --alm-roda: #28323C; --alm-vazia: #F1F4F7; }
+:root[data-tema="escuro"] { --alm-metal: #6F7E90; --alm-metal-e: #4B5A6B; --alm-rolete: #3A4A5C; --alm-roda: #05080C; --alm-vazia: #172231; }
+
+/* papel Almoxarifado: só a tela dele e os indicadores no menu */
+body.papel-almoxarifado .menu .menu-item:not([data-tela="almoxarifado"]):not([data-tela="indicadores"]),
+body.papel-almoxarifado .menu .menu-titulo, body.papel-almoxarifado .menu .menu-divider, body.papel-almoxarifado .agv-atual { display: none !important; }
+
+.almox { display: grid; gap: 14px; }
+.alm-barra .alm-relogio { font-family: var(--mono); font-size: 18px; }
+.alm-hoje { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); align-items: stretch; }
+.alm-kpi { background: var(--card); border: 1px solid var(--border); border-radius: var(--raio); padding: 10px 14px; display: grid; gap: 2px; min-width: 0; }
+.alm-kpi span { font-size: 12px; color: var(--muted); }
+.alm-kpi b { font-size: 24px; font-variant-numeric: tabular-nums; letter-spacing: -.01em; }
+.alm-kpi small { font-size: 11.5px; color: var(--muted); }
+.alm-ver-periodo { align-self: center; justify-self: start; }
+.alm-avisos { display: flex; gap: 8px; flex-wrap: wrap; }
+.alm-avisos:empty { display: none; }
+.alm-alerta { display: flex; gap: 8px; align-items: center; padding: 8px 12px; border-radius: 10px; background: var(--amber-soft); font-size: 13.5px; }
+.alm-alerta.vermelho { background: var(--red-soft); }
+.alm-alerta i { font-style: normal; font-weight: 700; color: var(--amber); }
+.alm-alerta.vermelho i { color: var(--red); }
+
+.alm-grade { display: grid; gap: 14px; grid-template-columns: minmax(0, 1fr) minmax(0, 380px);
+    grid-template-areas: "saidas saidas" "vagas pedidos" "rua pedidos"; }
+@media (max-width: 1100px) { .alm-grade { grid-template-columns: minmax(0, 1fr); grid-template-areas: "saidas" "vagas" "rua" "pedidos"; } }
+.alm-c-saidas { grid-area: saidas; }
+.alm-c-vagas { grid-area: vagas; }
+.alm-c-rua { grid-area: rua; }
+.alm-c-pedidos { grid-area: pedidos; align-self: start; }
+.alm-grade .card { min-width: 0; }
+
+.alm-estado { font-size: 12px; font-weight: 600; padding: 2px 8px; border-radius: 99px; white-space: nowrap; }
+.e-montando { background: var(--accent-soft); color: var(--accent); }
+.e-pronto { background: var(--green-soft); color: var(--green); }
+.e-vazias { background: var(--amber-soft); color: var(--amber); }
+.e-rua { background: var(--purple-soft); color: var(--purple); }
+.e-livre { background: var(--track); color: var(--muted); }
+.almox .tag, .alm-modal .tag { font-family: var(--mono); font-size: 12px; color: var(--muted); }
+
+/* linha do tempo das saídas */
+.alm-lt-rolo { overflow-x: auto; border: 1px solid var(--border); border-radius: 12px; margin-top: 8px; }
+.alm-lt { position: relative; }
+.alm-regua { position: relative; height: 26px; border-bottom: 1px solid var(--border); }
+.alm-regua span { position: absolute; top: 5px; font-family: var(--mono); font-size: 11.5px; color: var(--muted); transform: translateX(-50%); }
+.alm-lt-linha { position: relative; height: 100px; border-bottom: 1px solid var(--border); }
+.alm-lt-linha:last-child { border-bottom: 0; }
+.alm-lt-nome { position: sticky; left: 0; z-index: 2; width: 120px; height: 100%; display: flex; flex-direction: column; justify-content: center; padding: 0 10px;
+    background: var(--card); border-right: 1px solid var(--border); }
+.alm-lt-nome b { font-size: 13.5px; }
+.alm-lt-nome small { color: var(--muted); font-size: 11px; overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; }
+.alm-lt-faixa { position: absolute; left: 120px; right: 0; top: 0; bottom: 0; }
+.alm-lt-agora { position: absolute; left: 0; top: 0; bottom: 0; width: 2px; background: var(--red); z-index: 1; }
+.alm-lt-agora span { position: absolute; top: 2px; left: 5px; font-size: 10.5px; font-weight: 700; color: var(--red); }
+.alm-saida { position: absolute; top: 8px; bottom: 8px; width: 150px; border-radius: 10px; border: 1px solid var(--border); background: var(--soft); padding: 6px 8px;
+    display: grid; align-content: start; gap: 3px; transform: translateX(-6px); }
+.alm-saida.pronto { border-color: var(--green); background: var(--green-soft); }
+.alm-saida.montando { border-color: var(--accent); background: var(--accent-soft); }
+.alm-saida.atraso { border-color: var(--red); background: var(--red-soft); }
+.alm-saida .h { font-family: var(--mono); font-weight: 600; font-size: 14px; display: flex; justify-content: space-between; gap: 6px; }
+.alm-saida .h small { font-family: var(--fonte); font-weight: 600; font-size: 11px; color: var(--muted); }
+.alm-rot { font-size: 11.5px; color: var(--muted); font-weight: 600; }
+.alm-mini-l, .alm-mini { display: flex; gap: 3px; flex-wrap: wrap; }
+.alm-mini-l i, .alm-mini i { min-width: 22px; height: 20px; border-radius: 5px; display: inline-grid; place-items: center; font-style: normal; font-size: 10.5px; font-weight: 700; color: #fff; padding: 0 4px; }
+.alm-mini-l i.prev { opacity: .45; }
+.alm-mini i.livre { background: transparent; border: 1.5px dashed var(--border-forte); }
+.alm-legenda { display: flex; gap: 14px; flex-wrap: wrap; font-size: 12px; color: var(--muted); margin-top: 8px; }
+.alm-legenda span::before { content: ""; display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 5px; vertical-align: -1px; background: var(--c); }
+
+/* vagas: cards resumidos; um toque abre o carrinho grande */
+.alm-vagas { display: grid; gap: 10px; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); }
+.alm-vaga { text-align: left; border: 1px solid var(--border); border-radius: 12px; padding: 12px; display: grid; gap: 8px; background: var(--soft); min-width: 0; align-content: start;
+    font: inherit; color: inherit; cursor: pointer; transition: border-color .15s, box-shadow .15s; }
+.alm-vaga:hover, .alm-vaga:focus-visible { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); outline: none; }
+.alm-vaga.atraso { border-color: var(--red); background: var(--red-soft); }
+.alm-vaga.atencao { border-color: var(--amber-line, var(--amber)); background: var(--amber-soft); }
+.alm-vaga-cab { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.alm-vaga-cab b { font-size: 15px; }
+.alm-vaga-linha { font-size: 12.5px; color: var(--muted); }
+.alm-falta { font-size: 12px; font-weight: 700; color: var(--accent); }
+.alm-falta.vermelho { color: var(--red); }
+
+/* desenho do carrinho */
+.alm-carro { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 4px; min-width: 0; }
+.alm-carro-svg { display: block; width: 100%; height: auto; }
+.alm-bdj { transition: transform .9s cubic-bezier(.3, .7, .3, 1), opacity .6s; }
+@media (prefers-reduced-motion: reduce) { .alm-bdj, .alm-atta { transition: none !important; } }
+
+/* na rua */
+.alm-lista { display: grid; gap: 8px; }
+.alm-viagem { border: 1px solid var(--border); border-radius: 12px; padding: 12px; display: grid; gap: 10px; grid-template-columns: minmax(0, 1fr) minmax(0, 300px); align-items: start; }
+@media (max-width: 760px) { .alm-viagem { grid-template-columns: minmax(0, 1fr); } }
+.alm-viagem p { margin: 6px 0 0; font-size: 13px; }
+.alm-rota { position: relative; padding: 26px 34px 8px; }
+.alm-rota-linha { position: absolute; left: 34px; right: 34px; top: 37px; height: 3px; background: var(--track); border-radius: 2px; }
+.alm-rota-paradas { position: relative; display: flex; justify-content: space-between; }
+.alm-parada { display: grid; justify-items: center; gap: 4px; font-size: 11.5px; color: var(--muted); width: 0; white-space: nowrap; }
+.alm-parada i { width: 26px; height: 26px; border-radius: 99px; display: grid; place-items: center; font-style: normal; font-weight: 700; font-size: 10px; color: #fff; border: 3px solid var(--card); }
+.alm-parada.feita i { opacity: .35; }
+.alm-atta { position: absolute; top: 2px; width: 38px; height: 20px; border-radius: 6px; background: #1B2430; color: #fff; font-size: 10px; font-weight: 700;
+    display: grid; place-items: center; transform: translateX(-50%); transition: left 1s ease; border: 1px solid var(--border-forte); }
+
+/* pedidos dos postos */
+.alm-ped { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 10px; padding: 10px; border: 1px solid var(--border); border-radius: 10px; }
+.alm-ped.no-carrinho { border-color: var(--accent); background: var(--accent-soft); }
+.alm-ped b { display: block; }
+.alm-ped small { color: var(--muted); }
+.alm-bolinha { width: 30px; height: 30px; border-radius: 8px; display: grid; place-items: center; color: #fff; font-weight: 700; font-size: 11px; }
+.alm-bolinha.p { width: 26px; height: 22px; border-radius: 6px; font-size: 10.5px; }
+.alm-pns { display: flex; gap: 4px; flex-wrap: wrap; margin-top: 5px; }
+.alm-pn { font-family: var(--mono); font-size: 11px; padding: 1px 6px; border-radius: 4px; color: #15202B; font-weight: 600; }
+.alm-ped-acoes { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+
+/* vaga aberta */
+.alm-modal { max-width: 980px; width: min(980px, calc(100vw - 24px)); }
+.alm-modal-corpo { display: grid; gap: 16px; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); align-items: start; }
+@media (max-width: 820px) { .alm-modal-corpo { grid-template-columns: minmax(0, 1fr); } }
+.alm-carro-grande { padding: 10px; }
+.alm-campos { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); margin-bottom: 10px; }
+.alm-ordem { display: grid; gap: 4px; font-size: 13.5px; }
+.alm-ordem > div { display: grid; grid-template-columns: 28px 30px minmax(0, 1fr) auto auto; gap: 8px; align-items: center; padding: 4px 0; border-bottom: 1px solid var(--border); }
+.alm-ordem .n { font-family: var(--mono); font-weight: 600; color: var(--muted); }
+.alm-ordem .onde { color: var(--muted); font-size: 12px; }
+.alm-dica { font-size: 12.5px; margin: 10px 0; }
+.alm-acoes { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+
+/* configurar */
+.alm-cfg { max-width: 760px; width: min(760px, calc(100vw - 24px)); }
+.alm-cfg-sec + .alm-cfg-sec { margin-top: 18px; }
+.alm-cfg-cab { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+.alm-cfg-cab h3 { margin: 0; font-size: 15px; }
+.alm-cfg-lista { list-style: none; padding: 0; margin: 8px 0 0; display: grid; gap: 6px; }
+.alm-cfg-item { width: 100%; text-align: left; display: grid; gap: 2px; border: 1px solid var(--border); border-radius: 10px; padding: 8px 12px; background: var(--card); color: inherit; font: inherit; cursor: pointer; }
+.alm-cfg-item:hover { border-color: var(--accent); }
+.alm-cfg-item b { font-family: var(--mono); font-size: 13px; }
+.alm-cfg-item span { font-size: 12.5px; color: var(--muted); }
+
+/* modo TV: tela cheia, sem menu, letras maiores, saídas sempre à vista */
+.alm-tv-sair { display: none; }
+body.almox-tv .sidebar, body.almox-tv .topo, body.almox-tv .faixa-licenca, body.almox-tv #mira, body.almox-tv .mira-botao, body.almox-tv .faixa-atividade { display: none !important; }
+body.almox-tv .main { padding: 12px; margin: 0; max-width: none; }
+body.almox-tv .almox { font-size: 16.5px; }
+body.almox-tv .so-edicao, body.almox-tv .alm-legenda, body.almox-tv .alm-ver-periodo, body.almox-tv .alm-ped-acoes { display: none !important; }
+body.almox-tv .alm-grade { grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) minmax(0, 400px); grid-template-areas: "saidas saidas saidas" "vagas rua pedidos"; }
+body.almox-tv .alm-viagem { grid-template-columns: minmax(0, 1fr); }
+body.almox-tv .alm-kpi b { font-size: 30px; }
+body.almox-tv .alm-relogio { font-size: 26px; }
+body.almox-tv .alm-tv-sair { display: flex; gap: 8px; position: fixed; right: max(12px, env(safe-area-inset-right, 0px)); top: max(12px, env(safe-area-inset-top, 0px)); z-index: 50; opacity: .7; transition: opacity .2s; }
+body.almox-tv .alm-barra { padding-right: 330px; }
+body.almox-tv .alm-tv-sair:hover, body.almox-tv .alm-tv-sair:focus-within { opacity: 1; }
+@media (max-width: 1100px) { body.almox-tv .alm-grade { grid-template-columns: minmax(0, 1fr); grid-template-areas: "saidas" "vagas" "rua" "pedidos"; } }
+
+/* ---------- cadastro do posto Reposição ---------- */
+.pc-secao-pn { grid-column: 1 / -1; }
+.pc-pns { display: grid; gap: 6px; max-height: 420px; overflow: auto; padding-right: 4px; }
+.pc-pn { display: grid; grid-template-columns: 14px minmax(90px, 160px) minmax(0, 1fr) 120px auto; gap: 8px; align-items: center; }
+.pc-pn-cor { width: 14px; height: 28px; border-radius: 4px; border: 1px solid var(--border-forte); }
+.pc-pn input, .pc-pn select { min-width: 0; }
+.pc-pn-acoes { display: flex; gap: 8px; margin-top: 8px; }
+@media (max-width: 640px) { .pc-pn { grid-template-columns: 14px minmax(0, 1fr) 100px auto; } .pc-pn [data-campo="pnNome"] { grid-column: 2 / -1; grid-row: 2; } }
+
+/* ---------- tablet do posto Reposição ---------- */
+.posto-sair-conta { margin-left: auto; }
+.tp-rep { display: grid; gap: 16px; grid-template-columns: minmax(0, 1.6fr) minmax(260px, 1fr); align-items: start; }
+@media (max-width: 820px) { .tp-rep { grid-template-columns: minmax(0, 1fr); } }
+.tp-rep-cab { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; margin-bottom: 10px; }
+.tp-rep-cab h3 { margin: 0; font-size: 20px; }
+.tp-rep-busca { margin-left: auto; min-height: 42px; padding: 0 12px; border-radius: 10px; border: 1px solid var(--border); background: var(--card); color: var(--text); font: inherit; min-width: 0; }
+.tp-pns { display: grid; gap: 10px; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); }
+.tp-pn { position: relative; display: grid; gap: 2px; text-align: left; padding: 12px 12px 12px 18px; border-radius: 12px; border: 2px solid var(--border); background: var(--card);
+    color: var(--text); font: inherit; cursor: pointer; min-height: 64px; overflow: hidden; }
+.tp-pn::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 8px; background: var(--cor); }
+.tp-pn b { font-family: var(--mono); font-size: 17px; }
+.tp-pn small { font-size: 12.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tp-pn.marcado { border-color: var(--text); background: color-mix(in srgb, var(--cor) 30%, var(--card)); }
+.tp-pn.marcado::after { content: "✓"; position: absolute; right: 10px; top: 8px; font-weight: 800; font-size: 18px; }
+.tp-pn.mini { display: inline-block; padding: 2px 8px 2px 12px; min-height: 0; border-width: 1px; border-radius: 6px; font-family: var(--mono); font-size: 12px; cursor: default; }
+.tp-pn.mini::before { width: 5px; }
+.tp-rep-dir { display: grid; gap: 12px; }
+.tp-rep-qtd { display: grid; gap: 6px; justify-items: start; background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 12px 14px; }
+.tp-rep-qtd > span { font-weight: 600; }
+.tp-stepper { display: inline-flex; align-items: center; border: 1px solid var(--border); border-radius: 12px; overflow: hidden; }
+.tp-stepper button { width: 60px; height: 56px; border: 0; background: var(--soft); font-size: 28px; color: var(--text); cursor: pointer; }
+.tp-stepper button:disabled { opacity: .35; cursor: default; }
+.tp-stepper b { min-width: 64px; text-align: center; font-size: 28px; font-variant-numeric: tabular-nums; }
+.tp-rep-pedir { min-height: 76px; border-radius: 16px; border: 0; background: var(--accent); color: #fff; font: inherit; font-size: 22px; font-weight: 700; cursor: pointer; }
+.tp-rep-pedir:disabled { opacity: .5; cursor: wait; }
+.tp-rep-status { border-radius: 14px; padding: 12px 14px; border: 1px solid var(--border); background: var(--card); display: grid; gap: 8px; justify-items: start; }
+.tp-rep-status.ambar { border-color: var(--amber); background: var(--amber-soft); }
+.tp-rep-status.azul { border-color: var(--accent); background: var(--accent-soft); }
+.tp-rep-status.verde { border-color: var(--green); background: var(--green-soft); }
+.tp-rep-status.vermelho { border-color: var(--red); background: var(--red-soft); }
+.tp-rep-st-cab b { display: block; font-size: 17px; }
+.tp-rep-st-cab span { font-size: 13px; color: var(--muted); }
+.tp-rep-passos { list-style: none; display: flex; gap: 4px; padding: 0; margin: 0; flex-wrap: wrap; }
+.tp-rep-passos li { font-size: 11.5px; padding: 3px 8px; border-radius: 99px; background: var(--track); color: var(--muted); font-weight: 600; }
+.tp-rep-passos li.feito { background: var(--green-soft); color: var(--green); }
+.tp-rep-passos li.agora { background: var(--text); color: var(--card); }
+.tp-rep-itens { display: flex; gap: 4px; flex-wrap: wrap; }
