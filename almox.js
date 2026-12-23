@@ -25,6 +25,8 @@ const Almox = (function () {
     const PALETA_POSTO = ["#2F6FD6", "#D8701F", "#2FA36B", "#C2417A", "#7A5AC8", "#0E8C99", "#8A6A1E", "#5C6B7F", "#B5452E", "#3B7A2E", "#6A4BB5", "#9C2F6B"];
     const ESTADOS_VAGA = { livre: ["Livre", "e-livre"], montando: ["Montando", "e-montando"], pronto: ["Pronto", "e-pronto"], na_rua: ["Na rua", "e-rua"], vazias: ["Chegou com vazias", "e-vazias"] };
     const RE_MISSAO = /^VG(\d+)-(\d+)$/;
+    // tempo encostado em cada encosto: a bandeja rola ~1 m pelo rolete freio e as vazias entram (ajustar no piloto)
+    const ESPERA_ENCOSTO_S = 6;
 
     let d = { circuitos: [], carrinhos: [], vagas: [], reposicoes: [], viagens: [] };
     let carregado = false, carregando = null, ultimaCarga = 0;
@@ -318,7 +320,7 @@ const Almox = (function () {
         const p = ps[n - 1];
         if (!p) return null;
         return Object.assign(base, { nome: `Viagem ${v.id}: ${nomePosto(p.posto)} (${p.bandejas} bandeja${p.bandejas > 1 ? "s" : ""})`,
-            etapas: [{ tipo: "IR_PARA", destino: posto(p.posto)?.ponto || "", chegada: "encostar", encostoMm: encostoMm(), encostos: p.bandejas }] });
+            etapas: [{ tipo: "IR_PARA", destino: posto(p.posto)?.ponto || "", chegada: "encostar", encostoMm: encostoMm(), encostos: p.bandejas, esperaEncostoS: ESPERA_ENCOSTO_S }] });
     }
     function missoesDasViagens() {
         const r = [];
