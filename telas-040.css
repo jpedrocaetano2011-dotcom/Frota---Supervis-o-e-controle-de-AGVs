@@ -47,12 +47,15 @@
 
 /* o jeito do tablet e a prévia */
 .pc-tablet-cfg { display: flex; flex-direction: column; gap: 6px; }
-.pc-tab-linha { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; gap: 10px; align-items: center; border: 1px solid var(--border); border-radius: var(--raio-pequeno); padding: 6px 10px; }
-.pc-tab-ordem { display: flex; gap: 4px; }
-.pc-tab-nome { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+/* a linha quebra pela largura do painel (não da janela): nome em cima, as opções embaixo quando falta espaço */
+.pc-tab-linha { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; border: 1px solid var(--border); border-radius: var(--raio-pequeno); padding: 6px 10px; }
+.pc-tab-ordem { display: flex; gap: 4px; flex: 0 0 auto; }
+.pc-tab-ordem:empty { display: none; }
+.pc-tab-nome { display: flex; flex-direction: column; gap: 4px; min-width: 0; flex: 1 1 200px; }
+.pc-tab-nome b { overflow-wrap: anywhere; }
+.pc-tab-linha .rotina-check { display: flex; flex: 0 0 auto; min-height: 28px; white-space: nowrap; }
 .pc-tab-rotulo { display: flex; gap: 8px; align-items: center; font-size: 12px; }
 .pc-tab-rotulo input { min-width: 0; flex: 1; }
-@media (max-width: 760px) { .pc-tab-linha { grid-template-columns: auto minmax(0, 1fr); } }
 .pc-tablet-previa { border: 1px solid var(--border); border-radius: var(--raio-medio); background: var(--bg); overflow: hidden; }
 .tp-previa { pointer-events: none; user-select: none; height: 320px; overflow: hidden; position: relative; }
 .tp-previa::after { content: "prévia"; position: absolute; right: 8px; top: 8px; font-size: 11px; font-weight: 700; color: var(--muted); background: var(--card); border: 1px solid var(--border); border-radius: 999px; padding: 1px 8px; }

@@ -3,7 +3,7 @@
    - Páginas, scripts e estilos: da rede primeiro (atualização chega na hora);
      sem rede, o que ficou no cache, para a tela abrir mesmo assim.
    - config.js, a nuvem (Supabase), o MQTT e qualquer outro endereço: nunca passam pelo cache. */
-const CACHE = "eciton-0.40.0";
+const CACHE = "eciton-0.40.1";
 const FIXOS = ["vendor/", "img/"];
 
 self.addEventListener("install", ev => {

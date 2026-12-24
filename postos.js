@@ -218,12 +218,15 @@ const Postos = (function () {
         const modo = Fluxos.MODOS[f.modo];
         if (modo?.viagem) {
             const enc = f.modo === "reposicao" ? "encosta uma vez por bandeja deste posto" : f.espera === "tempo" ? `encosta e espera ${f.segundos} s` : "encosta e espera o operador confirmar a transferência";
-            return `<p class="pc-previa-txt">O almoxarifado monta a viagem num carrinho de rota${f.de ? ` no ${esc(nome(f.de))}` : ""}. O Atta pega o carrinho na vaga, vai aos postos na ordem, ${enc}, e devolve o carrinho na vaga.</p>`;
+            return `<p class="pc-previa-txt">O almoxarifado monta a viagem num carrinho de rota${f.de ? ` (${esc(nome(f.de))})` : ""}. O Atta pega o carrinho na vaga, vai aos postos na ordem, ${enc}, e devolve o carrinho na vaga.</p>`;
         }
         const b = Fluxos.botoesDoFluxo(p, f, c).filter(x => !x.interno)[0];
         const m = b ? Fluxos.missao(b.missao, c) : null;
         if (!m) return `<p class="pc-previa-txt suave">A prévia aparece quando o fluxo estiver completo.</p>`;
-        const passos = m.etapas.map(e => e.tipo === "IR_PARA" ? `vai a ${nome(e.destino)}` : e.tipo === "CARREGAR" ? (e.carrinho ? `pega o carrinho (confere a tag ${e.carrinho})` : "pega a carga") : e.tipo === "DESCARREGAR" ? "deixa a carga" : e.tipo.toLowerCase());
+        const carrinho = f.modo === "troca";
+        const passos = m.etapas.map(e => e.tipo === "IR_PARA" ? `vai até ${nome(e.destino)}` : e.tipo === "CARREGAR" ? (e.carrinho ? `pega o carrinho (confere a tag ${e.carrinho})` : carrinho ? "pega o carrinho" : "pega a carga")
+            : e.tipo === "DESCARREGAR" ? (carrinho ? "deixa o carrinho" : "deixa a carga") : e.tipo === "AGUARDAR" ? `espera ${e.tempo || 0} s` : e.tipo === "AGUARDAR_CONFIRMACAO" ? "espera a confirmação no tablet"
+            : e.tipo === "AVISAR" ? "avisa o posto" : e.tipo === "ESPERAR_SINAL" ? "espera o sinal" : e.tipo === "ACIONAR_SAIDA" ? "aciona a saída" : e.tipo.toLowerCase().replace(/_/g, " "));
         let tempo = "";
         try {
             const est = Despachante.prever(planta, m, null, null);

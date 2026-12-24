@@ -231,8 +231,10 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); width
 .btn-perigo.ativo, .btn-perigo[aria-pressed="true"] { background: var(--red-soft); color: var(--red); border-color: var(--red); }
 .btn-largo { width: 100%; }
 
-.grupo-segmentado { display: inline-flex; border: 1px solid var(--border); border-radius: var(--raio-medio); overflow: hidden; background: var(--card); }
-.grupo-segmentado > button { min-width: 48px; min-height: 42px; border: 0; background: transparent; font-weight: 600; cursor: pointer; padding: 0 12px; }
+/* 0.40.1: no celular a faixa rola de lado em vez de esmagar os botões ("Datas…" sumia) */
+.grupo-segmentado { display: inline-flex; max-width: 100%; border: 1px solid var(--border); border-radius: var(--raio-medio); overflow-x: auto; overflow-y: hidden; scrollbar-width: none; background: var(--card); }
+.grupo-segmentado::-webkit-scrollbar { display: none; }
+.grupo-segmentado > button { flex: 0 0 auto; white-space: nowrap; min-width: 48px; min-height: 42px; border: 0; background: transparent; font-weight: 600; cursor: pointer; padding: 0 12px; }
 .grupo-segmentado > button + button { border-left: 1px solid var(--border); }
 .grupo-segmentado > button.ativo { background: var(--accent-soft); color: var(--accent); }
 

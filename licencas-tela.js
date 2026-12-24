@@ -29,6 +29,8 @@
         if (estado.carregando) return;
         estado.carregando = true;
         try {
+            // 0.40.1: sem nuvem (arquivo aberto no computador) não há banco: diz isso em vez do erro do JavaScript
+            if (!cli()) { estado.dados = null; estado.erro = "A central de licenças fica na nuvem da E4M. Abra o Eciton publicado (com o config.js preenchido) e entre com a conta da E4M."; return; }
             const { data, error } = await cli().rpc("lic_painel");
             if (error) throw error;
             estado.dados = data;

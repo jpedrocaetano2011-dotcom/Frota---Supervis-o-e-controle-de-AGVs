@@ -181,7 +181,8 @@ body.entrando > :not(.tela-entrada):not(.toasts):not(script) { visibility: hidde
 .desp-bloco { padding: 12px 16px 14px; border-bottom: 1px solid var(--border); display: flex; flex-direction: column; gap: 8px; }
 .desp-bloco:last-child { border-bottom: 0; }
 .desp-bloco h3 { font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); font-weight: 600; }
-.desp-alternar { background: none; border: 0; padding: 0; font: inherit; color: inherit; text-transform: inherit; letter-spacing: inherit; cursor: pointer; }
+.desp-alternar { display: inline-flex; align-items: baseline; gap: 2px; text-align: left; background: none; border: 0; padding: 0; font: inherit; color: inherit; text-transform: inherit; letter-spacing: inherit; cursor: pointer; }
+.desp-alternar > h2, .desp-alternar > h3 { margin: 0; display: inline; }   /* 0.40.1: o título dentro do botão ia para a linha de baixo da seta */
 .desp-alternar::before { content: "▸ "; }
 .desp-alternar[aria-expanded="true"]::before { content: "▾ "; }
 .desp-vazio { font-size: 13px; }
@@ -801,7 +802,8 @@ details.rotina-proprio > summary { cursor: pointer; color: var(--muted); font-si
 .sin-cartao .fita-led i { width: 7px; height: 7px; }
 .sin-balao { position: absolute; z-index: 60; background: var(--card); color: var(--text); border: 1px solid var(--border); border-radius: 12px; box-shadow: var(--sombra); padding: 12px 14px; display: grid; gap: 6px; }
 .sin-balao p { margin: 0; font-size: 13.5px; }
-@media (max-width: 900px) {
+/* 0.40.1: com o menu aberto, abaixo de ~1200 px as 4 colunas não cabem (a tela rolava de lado) */
+@media (max-width: 1200px) {
     .sin-linha { grid-template-columns: auto 1fr; }
     .sin-fazer, .sin-editar { grid-column: 1 / -1; justify-content: flex-start; }
     .sin-cadeado { text-align: left; }
@@ -976,6 +978,8 @@ body.tv-mouse .tv-sair { opacity: 1; }
 .tv-pedidos li.suave, .tv-alarmes li.suave { display: block; }
 .tv-alarmes-bloco { flex: 1; overflow: hidden; }
 @media (max-width: 1100px) { .tv-corpo { grid-template-columns: 1fr; } .tv-lado { display: none; } .tv-numeros > div { min-width: 0; padding: 8px 10px; } .tv-numeros b { font-size: 26px; } }
+/* 0.40.1: no celular os números vão para baixo do nome, 2 por linha (passavam da direita) */
+@media (max-width: 700px) { .tv-topo { flex-wrap: wrap; gap: 12px; } .tv-numeros { flex: 1 1 100%; flex-wrap: wrap; justify-content: flex-start; } .tv-numeros > div { flex: 1 1 calc(50% - 14px); } }
 
 .copia-bloco { margin-top: 16px; }
 .copia-acoes { margin-top: 10px; gap: 10px; flex-wrap: wrap; }

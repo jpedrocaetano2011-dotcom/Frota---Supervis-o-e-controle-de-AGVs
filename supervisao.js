@@ -352,12 +352,17 @@ const Atividade = (function () {
         }
         if (it.tipo === "pedido") {
             const carga = [it.carga, it.referencia].filter(Boolean).join(" · ");
-            const onde = it.posto ? ` para o posto ${it.posto}` : "";
-            const n = `#${it.pedido} ${it.missao}`;
+            // 0.40.1: o nome do posto e o da missão (as geradas pelos fluxos têm código, F4-R, que ninguém lê)
+            let nomePosto = it.posto || "", nomeMissao = it.missao || "";
+            try { const po = it.posto && typeof Despacho !== "undefined" ? Despacho.postos().find(x => x.id === it.posto) : null; if (po && po.nome) nomePosto = po.nome; } catch (e) { /* sem despacho */ }
+            try { const m = it.missao && typeof obterMissaoPorId === "function" ? obterMissaoPorId(it.missao) : null; if (m && m.nome) nomeMissao = m.nome; } catch (e) { /* missão que não existe mais */ }
             const quem = it.quem || "Alguém";
-            if (it.codigo === "PEDIDO_CRIADO") return { titulo: `${quem} pediu ${it.missao}${onde}`, detalhe: [n, carga, it.origem === "integracao" ? "pelo MES/ERP" : it.origem === "programado" ? "programação" : ""].filter(Boolean).join(" · ") };
+            const jaDisseOPosto = it.posto && (quem.includes(it.posto) || (nomePosto && quem.includes(nomePosto)));
+            const onde = it.posto && !jaDisseOPosto ? ` para o posto ${nomePosto}` : "";
+            const n = `#${it.pedido} ${it.missao}`;
+            if (it.codigo === "PEDIDO_CRIADO") return { titulo: `${quem} pediu ${nomeMissao}${onde}`, detalhe: [n, carga, it.origem === "integracao" ? "pelo MES/ERP" : it.origem === "programado" ? "programação" : ""].filter(Boolean).join(" · ") };
             if (it.codigo === "PEDIDO_ATRIBUIDO") return { titulo: `${n} saiu com ${it.agv}`, detalhe: [carga, it.texto].filter(Boolean).join(" · ") };
-            if (it.codigo === "PEDIDO_ENTREGUE") return { titulo: `${n} entregue${it.agv ? ` por ${it.agv}` : ""}${it.posto ? ` no posto ${it.posto}` : ""}`, detalhe: carga };
+            if (it.codigo === "PEDIDO_ENTREGUE") return { titulo: `${n} entregue${it.agv ? ` por ${it.agv}` : ""}${it.posto ? ` no posto ${nomePosto}` : ""}`, detalhe: carga };
             if (it.codigo === "PEDIDO_FALHOU") return { titulo: `${n} falhou${it.agv ? ` (${it.agv})` : ""}`, detalhe: [it.texto, carga].filter(Boolean).join(" · ") };
             return { titulo: `${n} cancelado`, detalhe: [it.texto, carga].filter(Boolean).join(" · ") };
         }

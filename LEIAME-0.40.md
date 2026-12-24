@@ -17,12 +17,44 @@ Entraram também:
 - os **ciclos e falhas** de cada Atta e carrinho, os **indicadores de linha parada** e as
   **ordens de frota**.
 
-Versões: site **0.40.0**, firmware do Atta **0.28.0**. O Eciton I/O **não muda** (0.21.0).
+Versões: site **0.40.1**, firmware do Atta **0.28.0**. O Eciton I/O **não muda** (0.21.0).
 
 Nenhum cliente usa ainda as missões antigas, então **não há migração**. Postos antigos
 abrem como postos sem fluxos, com os botões que tinham como botões extras.
 
 ---
+
+## 0.40.1: revisão das telas
+
+Correções de tela, sem mudança no banco nem no firmware:
+
+- **Postos › Tablet**: as linhas de cada cartão ("Outros botões", "Esconder do tablet",
+  "Sempre grande") se sobrepunham com o painel estreito. Agora o nome fica em cima e as
+  opções quebram para baixo quando falta espaço.
+- **Cabeçalho das telas**: era translúcido; o conteúdo rolando por baixo aparecia como
+  manchas atrás do título. Agora é sólido.
+- **Sinalização**: em telas até ~1200 px de largura (com o menu aberto), a tabela rolava de
+  lado e cortava as opções. Agora quebra em duas linhas.
+- **Modo TV no celular**: os números passavam da direita. Agora vão para baixo do nome, 2
+  por linha.
+- **Botões de período** (Indicadores e outros): no celular, "Datas…" sumia. Agora a faixa rola
+  de lado.
+- **Integrações**: o título "Como o MES/ERP usa" ficava embaixo da seta.
+- **Clientes e licenças** sem nuvem: mostrava um erro do JavaScript; agora explica que a
+  central fica na nuvem da E4M.
+- **Prévia do fluxo**: "vai até…", "pega o carrinho" e "deixa o carrinho" na troca (antes:
+  "vai a…", "pega a carga").
+- **Faixa do rodapé e Histórico da frota**: o pedido mostra o nome da missão e do posto
+  ("Posto SOLDA pediu Box de solda → Expedição"), não o código (F4-R).
+- **Teste novo** `testes/revisao_visual.js`: passa por todas as telas em 1007 × 600, 1366 × 768 e
+  no celular, no tema escuro, e procura texto em cima de texto, peça que passa da borda e
+  erros de JavaScript.
+
+**Postos que vieram de antes da 0.40** (na nuvem de vocês): a planta publicada antes não tinha
+a função das estações, então toda estação virou posto (inclusive Expedição, Supermercado e
+Inspeção). Na Planta, escolha a função dessas estações (Supermercado, Expedição, Vaga) e
+publique de novo: os postos delas ficam desativados. Os botões antigos (por exemplo "CNC 3 ·
+M133") continuam como botões extras até você trocar por um fluxo.
 
 ## Planta: a função da estação
 
