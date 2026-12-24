@@ -14,6 +14,15 @@ O foco desta versão é **operar pela torre de controle** e fechar o que a 0.40 
 - o **estudo de frota** conta as viagens do carrinho de rota (bandejas);
 - a **especificação para o PLC em CODESYS** (`AGV_FROTA/PLC-CODESYS.md`).
 
+## 0.41.1 (ajuste de tela)
+
+- **Despacho em tela estreita** (janela até 1100 px de largura, por exemplo notebook com zoom
+  ou meia tela): o mapa fica em cima e os **pedidos logo abaixo dele**. O "Atta agora" e as
+  portas e elevadores passaram para um cartão **depois dos pedidos**, porque empurravam a fila
+  para fora da tela. Em tela larga nada mudou: mapa e fila lado a lado.
+- Para atualizar: só subir a pasta do site de novo (sem trocar o `config.js`). Banco e Mira
+  não mudaram.
+
 Versões: site **0.41.0**, firmware do Atta **0.28.0** (não muda), Eciton I/O **0.21.0**
 (não muda), Mira **0.41.0**.
 

@@ -159,6 +159,19 @@ const DespachoTorre = (function () {
         if (el.__html !== html) { el.__html = html; if (typeof ui !== "undefined" && ui.trocarHtml) ui.trocarHtml(el, html); else el.innerHTML = html; }
         el.hidden = !html;
     }
+    // tela estreita (mapa em cima, pedidos embaixo): o Atta agora e o I/O vão para depois dos pedidos,
+    // senão empurram a fila para fora da tela
+    const ESTREITO = typeof matchMedia === "function" ? matchMedia("(max-width: 1100px)") : null;
+    function posicionar() {
+        const baixo = document.getElementById("despachoTorreBaixo");
+        const lado = document.querySelector("#despacho .desp-lado");
+        const attas = document.getElementById("despachoAttas"), io = document.getElementById("despachoIO");
+        if (!baixo || !lado || !attas || !io) return;
+        const destino = ESTREITO && ESTREITO.matches ? baixo : lado;
+        if (attas.parentElement !== destino) destino.appendChild(attas);
+        if (io.parentElement !== destino) destino.appendChild(io);
+        baixo.hidden = destino !== baixo || (attas.hidden && io.hidden);
+    }
     function desenhar() {
         if (!document.getElementById("despacho")?.classList.contains("ativa")) return;
         trocar("despachoFrota", htmlFrota());
@@ -167,6 +180,7 @@ const DespachoTorre = (function () {
         // com o Atta agora, o "Fora do mapa" vira uma linha em cada Atta
         document.querySelector("#despacho .desp-lado")?.classList.toggle("com-torre", Boolean(attas));
         trocar("despachoIO", htmlIO());
+        posicionar();
         ajustarTopo();
     }
 
@@ -222,7 +236,8 @@ const DespachoTorre = (function () {
     // a bateria, os estados e as portas mudam sem pedido novo
     setInterval(() => { if (visivel()) desenhar(); }, 2000);
     window.addEventListener("resize", () => { if (visivel()) ajustarTopo(); });
+    if (ESTREITO) { const mudou = () => posicionar(); if (ESTREITO.addEventListener) ESTREITO.addEventListener("change", mudou); else if (ESTREITO.addListener) ESTREITO.addListener(mudou); }
 
-    return { desenhar, bateriaDe, grupoDe, pedidoDe, htmlAttas };
+    return { desenhar, bateriaDe, grupoDe, pedidoDe, htmlAttas, posicionar };
 })();
 if (typeof window !== "undefined") window.DespachoTorre = DespachoTorre;

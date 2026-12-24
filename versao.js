@@ -1,1 +1,1 @@
-window.ECITON_VERSAO = "0.41.0";
+window.ECITON_VERSAO = "0.41.1";

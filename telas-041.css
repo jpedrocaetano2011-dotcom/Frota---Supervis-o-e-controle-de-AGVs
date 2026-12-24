@@ -102,6 +102,10 @@ button.df-chip:hover { border-color: var(--border-forte); }
     .tv-corpo.tv-despacho .tv-lado > .tv-bloco, .tv-corpo.tv-despacho .tv-lado > .tv-bloco:first-child, .tv-corpo.tv-despacho .tv-lado > .tv-bloco:not(:first-child) { flex: none; max-height: none; overflow: visible; }
 }
 .desp-lado.com-torre #despachoForaDoMapa { display: none !important; }
+/* 0.41.1: tela estreita, o Atta agora e o I/O ficam num cartão depois dos pedidos */
+.desp-torre-baixo[hidden] { display: none !important; }
+.desp-torre-baixo > div { border-top: 0; }
+.desp-torre-baixo > div:not([hidden]) ~ div:not([hidden]) { border-top: 1px solid var(--border); }
 
 /* ---------- Postos: o fluxo que a Mira montou ---------- */
 .pc-fluxo.da-mira { border-color: var(--purple); box-shadow: 0 0 0 2px var(--purple-soft); }
