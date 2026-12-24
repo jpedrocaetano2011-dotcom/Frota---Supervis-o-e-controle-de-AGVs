@@ -62,8 +62,7 @@ body.papel-posto .main { --pad-x: 14px; }
 .topo {
     position: sticky; top: 0; z-index: 15;
     margin: 0 calc(-1 * var(--pad-x)); padding: 14px var(--pad-x);
-    background: color-mix(in srgb, var(--bg) 84%, transparent);
-    -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px);
+    background: var(--bg);   /* 0.40.1: era translúcido com blur; o conteúdo rolando por baixo aparecia como manchas */
     border-bottom: 1px solid var(--border);
 }
 .topo-textos { min-width: 0; }
