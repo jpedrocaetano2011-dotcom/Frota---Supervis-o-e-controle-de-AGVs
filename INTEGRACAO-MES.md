@@ -17,7 +17,62 @@ o Eciton **avisa** cada mudança de estado.
 - Erro: HTTP 4xx com `{"message": "…"}` em português (ex.: `A missão M999 não existe.`).
   Chave errada ou desligada: `Chave da integração ausente ou inválida.`
 
-## Pedir uma entrega — `mes_criar_pedido`
+## Pedir pelo posto e pelo fluxo — `mes_pedir` (0.41, o jeito recomendado)
+
+Desde a 0.40 cada posto tem **fluxos** (o caminho do material: troca de carrinho,
+transferência, reposição por bandejas, entre postos, retirada). O MES pede como o
+tablet pede: diz o posto e o fluxo, e o Eciton monta a missão certa.
+
+```
+curl -X POST 'https://<projeto>.supabase.co/rest/v1/rpc/mes_pedir' \
+  -H 'apikey: <chave pública>' -H 'X-Eciton-Chave: ecn_…' -H 'Content-Type: application/json' \
+  -d '{"p_posto": "P1", "p_modo": "troca", "p_referencia": "OP-4471", "p_externo_id": "OP-4471/1"}'
+```
+
+| Campo | Obrigatório | O que é |
+|---|---|---|
+| `p_posto` | sim | o posto: o id (`P1`), a estação da planta ou o nome (`Prensa 1`) |
+| `p_fluxo` | não | o fluxo: o código (`F3`) ou o nome (`Chapa`). Sem ele, use `p_modo` |
+| `p_modo` | não | `troca`, `transferencia`, `reposicao`, `entre_postos` ou `retirada`. Basta quando o posto tem um só fluxo daquele modo; se tiver mais, a resposta diz quais e pede `p_fluxo` |
+| `p_carrinho` | só na troca com mais de um carrinho | `C1` a `C4`, o número ou o nome do carrinho que acabou. Sem ele, vai o carrinho em uso (o da vez na troca alternada) |
+| `p_bandejas` | não | reposição e transferência: bandejas, de 1 a 4 (padrão 1) |
+| `p_itens` | não | reposição e transferência: os part numbers que acabaram, `[{"pn": "3922907"}, …]` (até 40) |
+| `p_referencia`, `p_carga`, `p_prioridade`, `p_externo_id` | não | como em `mes_criar_pedido` (abaixo) |
+
+O que volta depende do modo:
+
+- **Troca, entre postos e retirada** viram um pedido (`"tipo": "pedido"`), no mesmo formato
+  de `mes_criar_pedido`, com `"fluxo"` e `"modo"`. Na troca, o pedido é **levar o carrinho
+  vazio** ao supermercado; o "trazer cheio" nasce sozinho no Almoxarifado e sai quando o
+  almoxarifado marca "pronto".
+- **Reposição e transferência** vão na viagem do carrinho de rota, montada no Almoxarifado:
+  volta uma reposição (`"tipo": "reposicao"`): `id`, `externo_id`, `posto`, `fluxo`, `modo`,
+  `estado` (`aberto` → `no_carrinho` → `na_rua` → `entregue` | `cancelado`), `bandejas`, `itens`,
+  `urgente`, `linha_parada`, `viagem`, `falta` (o aviso de falta de material do almoxarifado),
+  `criado_em`, `entregue_em`. Se o posto já tinha um pedido aberto daquele fluxo, os itens
+  entram nele e a resposta traz `"juntou": true` (o `id` é o do pedido aberto; consulte por ele).
+  Consulte com `mes_consultar_reposicao` (`{"p_externo_id": "…"}` ou `{"p_id": …}`).
+
+Erros que valem tratar (em português, para mostrar ao operador do MES):
+`O posto P1 tem mais de um fluxo assim: diga qual em p_fluxo (F3 (retirada, Sucata); F6 (retirada, Cavaco)).`,
+`O posto P1 não tem esse fluxo. Fluxos dele: …`, `O posto P1 tem 2 carrinhos: diga qual vai ser trocado em p_carrinho (C1 a C2).`,
+`O fluxo F1 do posto P1 ainda não está completo (veja Operação › Postos).`
+
+### Urgentes: o limite por turno
+
+Cada posto tem um limite de pedidos **urgentes** por turno (Operação › Regras, ou a exceção
+do posto). Ele vale para todos os caminhos: tablet, Despacho, Mira e MES. Passou do limite,
+o pedido com `p_prioridade: 3` volta com o erro
+`Limite de 4 pedidos urgentes por turno neste posto. Fale com o líder (linha parada não conta).`
+(peça de novo sem a prioridade 3, ou fale com o líder). `mes_cadastro` mostra, por posto,
+`limite_urgentes_turno` e `urgentes_no_turno`.
+
+## Pedir uma missão — `mes_criar_pedido`
+
+Para as **missões livres** (os botões extras e as missões da biblioteca) ou quando o MES já
+sabe o código da missão do fluxo (`F3-L1`, `F5-E`, `F6-R`: aparecem em `mes_cadastro`).
+Com a missão de um fluxo, o posto vem dela. O "trazer cheio" da troca (`F<n>-T<k>`) não se
+pede: nasce sozinho.
 
 ```
 curl -X POST 'https://<projeto>.supabase.co/rest/v1/rpc/mes_criar_pedido' \
@@ -27,13 +82,13 @@ curl -X POST 'https://<projeto>.supabase.co/rest/v1/rpc/mes_criar_pedido' \
 
 | Campo | Obrigatório | O que é |
 |---|---|---|
-| `p_missao` | sim | a missão cadastrada no Eciton (veja `mes_cadastro`) |
+| `p_missao` | sim | a missão livre cadastrada no Eciton ou a de um fluxo (veja `mes_cadastro`) |
 | `p_posto` | não | o posto de destino (aparece no tablet do posto) |
 | `p_agv` | não | fixa um Atta (senão o Eciton escolhe o melhor livre) |
 | `p_referencia` | não | OP, lote, nota (até 60) — usado para achar depois |
 | `p_carga` | não | o que vai no Atta (até 120) — aparece no Atta, no tablet e no histórico |
 | `p_externo_id` | não, mas recomendado | o número do pedido no MES (até 64: letras, números, `_ . / : # -`). **Mesmo número = mesmo pedido**: chamar de novo devolve o que já existe, com `"ja_existia": true`. Pode repetir a chamada sem medo (queda de rede, reenvio). |
-| `p_prioridade` | não | 0 baixa, 1 normal, 2 alta, 3 urgente (padrão: a da missão) |
+| `p_prioridade` | não | 0 baixa, 1 normal, 2 alta, 3 urgente (padrão: a da missão). Urgente conta no limite do posto por turno |
 
 Resposta (o pedido):
 
@@ -78,9 +133,17 @@ pedido já terminado devolve o pedido como está.
 ```
 -d '{}'
 → { "missoes": [{"id": "M010", "nome": "Kit P1", "prioridade": 1}, …],
-    "postos": [{"id": "P1", "nome": "Prensa 1", "ponto": "E01"}, …],
+    "postos": [{"id": "P1", "nome": "Prensa 1", "ponto": "E01", "estacao": "E01", "urgente": true,
+                "limite_urgentes_turno": 4, "urgentes_no_turno": 1,
+                "fluxos": [
+                  {"fluxo": "F1", "nome": "Chapa", "modo": "troca",
+                   "carrinhos": [{"carrinho": "C1", "nome": "Carrinho 1", "missao": "F1-L1"}, {"carrinho": "C2", "nome": "Carrinho 2", "missao": "F1-L2"}]},
+                  {"fluxo": "F2", "nome": "Peça", "modo": "entre_postos", "missao": "F2-E"},
+                  {"fluxo": "F4", "nome": "", "modo": "reposicao", "part_numbers": ["3922907", "…"]}]}, …],
     "atta": [{"id": "V2", "nome": "Atta 2"}, …] }
 ```
+
+Só os postos ativos. `missoes` são as missões livres; as dos fluxos estão em cada posto.
 
 ## Avisos do Eciton para o MES (webhook)
 
@@ -131,5 +194,7 @@ var ok = CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(esperado
 ## Boas práticas
 
 - Use sempre `p_externo_id`: torna o pedido idempotente.
+- Peça pelo posto e pelo fluxo (`mes_pedir`): se o fluxo mudar no Eciton (outro supermercado,
+  mais um carrinho), o MES não precisa mudar nada.
 - Uma integração (chave) por sistema. Trocou de servidor ou vazou: gere chave nova.
 - Prefira os avisos a consultar em laço; se consultar, no máximo a cada 10–30 s.

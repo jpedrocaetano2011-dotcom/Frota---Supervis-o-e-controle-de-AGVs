@@ -1143,7 +1143,7 @@ const Conexao = (function () {
         const guardados = typeof Despacho !== "undefined" && Despacho.guardados ? Despacho.guardados().length : 0;
         const veAtta = typeof clienteMQTT !== "undefined" && clienteMQTT && clienteMQTT.connected;
         const texto = posto
-            ? `<b>Sem internet desde ${hora(desde)}.</b> <span>Os pedidos que você fizer ficam guardados neste tablet e saem sozinhos quando a conexão voltar.${guardados ? ` <b>${guardados} guardado${guardados > 1 ? "s" : ""}.</b>` : ""} Pedido urgente com PIN precisa de internet.</span>`
+            ? `<b>Sem internet desde ${hora(desde)}.</b> <span>Os pedidos que você fizer ficam guardados neste tablet e saem sozinhos quando a conexão voltar.${guardados ? ` <b>${guardados} guardado${guardados > 1 ? "s" : ""}.</b>` : ""} A linha parada e o urgente também ficam guardados (a nuvem confere o PIN quando voltar): se for urgente, chame o almoxarifado por rádio.</span>`
             : `<b>Sem internet desde ${hora(desde)}.</b> <span>${veAtta ? "Você continua vendo e comandando os Atta (rede local). " : "Os Atta continuam o que estavam fazendo. "}Pedidos novos, alarmes e o histórico esperam a conexão voltar${guardados ? ` (${guardados} pedido${guardados > 1 ? "s" : ""} guardado${guardados > 1 ? "s" : ""})` : ""}.</span>`;
         if (faixa.dataset.t !== texto) { faixa.dataset.t = texto; faixa.innerHTML = `${ui.icone("wifi", "icone-p")}<div>${texto}</div>`; }
     }
@@ -1235,9 +1235,12 @@ const Integracoes = (function () {
             <button type="button" class="desp-alternar" data-int="doc" aria-expanded="${abertaDoc}"><h2>Como o MES/ERP usa</h2></button>
             ${abertaDoc ? `
             <p>Tudo por HTTPS, no endereço do Supabase da empresa. Cada chamada leva a chave pública do projeto (<code>apikey</code>) e a chave da integração (<code>X-Eciton-Chave</code>). Até 120 chamadas por minuto. Erro volta como HTTP 4xx com <code>{"message": "..."}</code> em português.</p>
-            <h3>Pedir uma entrega</h3>
-            <pre class="int-pre">${esc(ex("mes_criar_pedido", '{"p_missao": "M010", "p_posto": "P1", "p_referencia": "OP-4471", "p_carga": "Kit chicote 45", "p_externo_id": "OP-4471/1", "p_prioridade": 2}'))}</pre>
-            <p class="suave">Só <code>p_missao</code> é obrigatório. <code>p_externo_id</code> é o número do pedido no MES: chamar de novo com o mesmo número devolve o mesmo pedido (pode repetir sem medo). <code>p_agv</code> fixa um Atta. Prioridade: 0 baixa, 1 normal, 2 alta, 3 urgente.</p>
+            <h3>Pedir pelo posto e pelo fluxo</h3>
+            <pre class="int-pre">${esc(ex("mes_pedir", '{"p_posto": "P1", "p_modo": "troca", "p_referencia": "OP-4471", "p_externo_id": "OP-4471/1"}'))}</pre>
+            <p class="suave">Como o tablet pede: o posto (id, estação ou nome) e o fluxo (<code>p_fluxo</code>: o código F3 ou o nome) ou o modo (<code>p_modo</code>: troca, transferencia, reposicao, entre_postos, retirada). Na troca com mais de um carrinho, <code>p_carrinho</code> (sem ele, vai o carrinho em uso). Reposição e transferência levam <code>p_bandejas</code> e <code>p_itens</code> (os part numbers) e entram no Almoxarifado; os outros modos viram um pedido na fila. <code>p_externo_id</code> é o número do pedido no MES: chamar de novo com o mesmo número devolve o mesmo pedido (pode repetir sem medo). Prioridade: 0 baixa, 1 normal, 2 alta, 3 urgente (conta no limite de urgentes do posto por turno).</p>
+            <h3>Pedir uma missão livre</h3>
+            <pre class="int-pre">${esc(ex("mes_criar_pedido", '{"p_missao": "M010", "p_posto": "P1", "p_referencia": "OP-4471", "p_carga": "Kit chicote 45", "p_externo_id": "OP-4471/2", "p_prioridade": 2}'))}</pre>
+            <p class="suave">Só <code>p_missao</code> é obrigatório. Serve para as missões livres e para a missão de um fluxo quando o MES já sabe o código (F3-L1, F5-E: estão no cadastro). <code>p_agv</code> fixa um Atta.</p>
             <h3>Onde está? (consultar)</h3>
             <pre class="int-pre">${esc(ex("mes_consultar_pedido", '{"p_externo_id": "OP-4471/1"}'))}</pre>
             <pre class="int-pre">${esc(ex("mes_listar_pedidos", '{"p_referencia": "OP-4471"}'))}</pre>
@@ -1247,6 +1250,7 @@ const Integracoes = (function () {
             <p class="suave">Só enquanto o pedido está na fila. Depois que saiu para um Atta, cancela-se pelo supervisório.</p>
             <h3>O que dá para pedir</h3>
             <pre class="int-pre">${esc(ex("mes_cadastro", "{}"))}</pre>
+            <p class="suave">As missões livres, os postos ativos com os fluxos de cada um (carrinhos, part numbers, o código da missão) e quantos urgentes cada posto ainda pode pedir no turno. A reposição se consulta com <code>mes_consultar_reposicao</code>.</p>
             <h3>Avisos (o Eciton chama o MES)</h3>
             <p>A cada mudança de estado de um pedido, o Eciton faz um <code>POST</code> no endereço dos avisos com o corpo <code>{"evento": "pedido.concluido", "em": "...", "pedido": {...}}</code> e os cabeçalhos <code>X-Eciton-Evento</code>, <code>X-Eciton-Envio</code> (o mesmo número nas novas tentativas) e <code>X-Eciton-Assinatura: sha256=…</code> (HMAC-SHA256 do corpo, exatamente como chegou, com o segredo). O MES responde 2xx; sem 2xx, o Eciton tenta de novo (até 8 vezes, esperando cada vez mais).</p>
             <pre class="int-pre">${esc(`// conferir a assinatura (Node.js)

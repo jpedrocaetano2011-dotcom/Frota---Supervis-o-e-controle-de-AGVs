@@ -119,7 +119,10 @@ const EstudoTela = (function () {
     /* ---------------- fluxos ---------------- */
     const idFluxo = () => "F" + Math.random().toString(36).slice(2, 8);
     function importarDaPlanta() {
-        const lista = Estudo.fluxosDaPlanta(listaPostos(), listaProgramacoes(), listaMissoes());
+        // 0.41: os circuitos do Almoxarifado viram viagens do carrinho de rota (reposição por bandejas e transferência)
+        const ab = typeof Almox !== "undefined" ? { circuitos: Almox.circuitos ? Almox.circuitos() : [], vagas: Almox.vagas ? Almox.vagas() : [],
+            encostoS: typeof Configuracao !== "undefined" ? Configuracao.valor("esperaEncostoS") : 6 } : {};
+        const lista = Estudo.fluxosDaPlanta(listaPostos(), listaProgramacoes(), listaMissoes(), ab);
         if (!lista.length) { ui.aviso("Nenhum posto com botão de missão. Cadastre os postos (Operação › Postos) ou monte os fluxos à mão.", "aviso"); return; }
         const ja = new Set(atual.dados.fluxos.map(f => f.id));
         const novos = lista.filter(f => !ja.has(f.id));
@@ -160,8 +163,12 @@ const EstudoTela = (function () {
             { nome: "prazoMin", rotulo: "Prazo (min, do pedido à entrega)", tipo: "number", valor: base.prazoMin },
             { nome: "de", rotulo: "Pega em (sem missão)", valor: base.de || "", opcoes: [["", "—"]].concat(pontos().map(n => [n.id, `${n.id}${n.nome ? " · " + n.nome : ""}`])) },
             { nome: "para", rotulo: "Entrega em (sem missão)", valor: base.para || "", opcoes: [["", "—"]].concat(pontos().map(n => [n.id, `${n.id}${n.nome ? " · " + n.nome : ""}`])) },
-            { nome: "tipo", rotulo: "Demanda", tipo: "radio", valor: d.tipo || "porHora", opcoes: [["porHora", "Viagens por hora"], ["consumo", "Pelo consumo", "peças por hora ÷ peças por viagem"], ["horarios", "Horários fixos"]] },
+            { nome: "tipo", rotulo: "Demanda", tipo: "radio", valor: d.tipo || "porHora", opcoes: [["porHora", "Viagens por hora"], ["consumo", "Pelo consumo", "peças por hora ÷ peças por viagem"], ["horarios", "Horários fixos"], ["ciclo", "De tempo em tempo", "o circuito sai a cada X min"]] },
             { nome: "porHora", rotulo: "Viagens por hora", tipo: "number", valor: d.porHora ?? "" },
+            { nome: "cicloMin", rotulo: "Sai a cada (min)", tipo: "number", valor: d.cicloMin ?? "" },
+            // 0.41: carrinho de rota (reposição por bandejas, transferência)
+            ...(base.entrega === "rota" ? [{ nome: "encostoS", rotulo: "Encostado em cada posto (s)", tipo: "number", valor: base.encostoS ?? 6 },
+                { nome: "bandejasParada", rotulo: "Bandejas por posto em cada viagem", tipo: "number", valor: base.bandejasParada ?? 1 }] : []),
             { nome: "horarios", rotulo: "Horários (separe com vírgula)", valor: (d.horarios || []).join(", "), placeholder: "08:00, 10:30, 14:00" },
             { nome: "pecasHora", rotulo: "Peças consumidas por hora", tipo: "number", valor: d.pecasHora ?? "" },
             { nome: "porViagem", rotulo: "Peças por viagem (carrinho, caixa)", tipo: "number", valor: d.porViagem ?? "" },
@@ -176,12 +183,14 @@ const EstudoTela = (function () {
         if (semMissao && (!v.de || !v.para || v.de === v.para)) { ui.aviso("Sem missão: escolha onde pega e onde entrega (pontos diferentes).", "aviso"); return; }
         const demanda = v.tipo === "consumo" ? { tipo: "consumo", pecasHora: numero(v.pecasHora, 0), consumoPeca: 1, porViagem: Math.max(1, numero(v.porViagem, 1)) }
             : v.tipo === "horarios" ? { tipo: "horarios", horarios: String(v.horarios || "").split(/[,;\s]+/).filter(h => /^\d{1,2}:\d{2}$/.test(h)).map(h => h.padStart(5, "0")).sort() }
+            : v.tipo === "ciclo" ? { tipo: "ciclo", cicloMin: Math.max(5, numero(v.cicloMin, 30)) }
             : { tipo: "porHora", porHora: Math.max(0, numero(v.porHora, 0)) };
         const pronto = Object.assign({}, base, {
             nome: v.nome.trim().slice(0, 60), missao: semMissao ? "" : v.missao, de: semMissao ? v.de : "", para: semMissao ? v.para : "",
             prazoMin: Math.max(1, numero(v.prazoMin, 15)), pegarS: Math.max(0, numero(v.pegarS, 30)), entregarS: Math.max(0, numero(v.entregarS, 30)),
             prioridade: Number(v.prioridade) || 0, demanda, modelos: mods.filter(m => v["m_" + m.id]).map(m => m.id)
         });
+        if (base.entrega === "rota") { pronto.encostoS = Math.max(0, Math.min(120, numero(v.encostoS, 6))); pronto.bandejasParada = Math.max(1, Math.min(4, Math.round(numero(v.bandejasParada, 1)))); }
         if (f) Object.assign(f, pronto); else atual.dados.fluxos.push(pronto);
         sincronizarFrotas(); mudou(); desenhar();
     }

@@ -112,16 +112,28 @@ const FrotaControle = (function () {
             { nome: "destino", rotulo: "Ponto", valor: pontos[0].id, opcoes: pontos.slice(0, 40).map(n => [n.id, `${n.id} · ${tipoNome[n.tipo]}${n.nome ? " · " + n.nome : ""}`]) }
         ], texto: ocupado ? "Ele está ocupado: vai para o ponto depois de terminar a missão (ou a viagem inteira) que está fazendo. Nada é interrompido. A ordem aparece no Despacho." : "Sem criar missão: ele vai até o ponto e para. Use para tirar um Atta do caminho." });
         if (!v?.destino) return;
-        if (ocupado) {
-            if (typeof Despacho === "undefined" || !Despacho.criarOrdemFrota) return;
-            const r = await Despacho.criarOrdemFrota(agvId, v.destino);
-            ui.aviso(r.ok ? `Ordem de frota: o ${agvId} vai para ${v.destino} quando terminar o que está fazendo.` : r.erro, r.ok ? "sucesso" : "erro");
-            return;
+        await irPara(agvId, v.destino);
+    }
+    // 0.41: sem perguntar (Despacho › Atta agora › Berço; Mira): ocupado vira ordem de frota
+    function ocupadoDe(agv) {
+        return Boolean(agv.missaoAtual && ["EM_EXECUCAO", "AGUARDANDO_CONFIRMACAO", "INTERROMPIDA", "CARREGADA"].includes(agv.estadoMissao)) ||
+            (agv.fila?.itens || []).length > 0 || (typeof Despacho !== "undefined" && Despacho.lista().some(p => p.agv === agv.id && ["atribuido", "em_execucao"].includes(p.estado)));
+    }
+    async function irPara(agvId, destino) {
+        const agv = typeof agvs !== "undefined" ? agvs[agvId] : null;
+        if (!agv || !destino) return { ok: false, erro: "Atta ou ponto não encontrado." };
+        if (!podeMandar()) { ui.aviso("Só operador e administrador mandam um Atta para um ponto.", "aviso"); return { ok: false, erro: "sem permissão" }; }
+        if (ocupadoDe(agv)) {
+            if (typeof Despacho === "undefined" || !Despacho.criarOrdemFrota) return { ok: false, erro: "Despacho indisponível." };
+            const r = await Despacho.criarOrdemFrota(agvId, destino);
+            ui.aviso(r.ok ? `Ordem de frota: o ${agvId} vai para ${destino} quando terminar o que está fazendo.` : r.erro, r.ok ? "sucesso" : "erro");
+            return r;
         }
-        const id = TEMP + v.destino;
-        temporarias[id] = { id, nome: `Ir para ${v.destino}`, temporaria: true, prioridade: 2, etapas: [{ tipo: "IR_PARA", destino: v.destino }] };
-        if (typeof iniciarMissaoPorId !== "function" || !iniciarMissaoPorId(agvId, id)) return;
-        ui.aviso(`AGV ${agvId} indo para ${v.destino}. ${agv.modo === "AUTOMATICO" ? "Aperte START MISSÃO se ele pedir." : "Passe para AUTOMÁTICO para ele sair."}`, "sucesso");
+        const id = TEMP + destino;
+        temporarias[id] = { id, nome: `Ir para ${destino}`, temporaria: true, prioridade: 2, etapas: [{ tipo: "IR_PARA", destino }] };
+        if (typeof iniciarMissaoPorId !== "function" || !iniciarMissaoPorId(agvId, id)) return { ok: false, erro: `Não deu para mandar o ${agvId} agora.` };
+        ui.aviso(`AGV ${agvId} indo para ${destino}. ${agv.modo === "AUTOMATICO" ? "Aperte START MISSÃO se ele pedir." : "Passe para AUTOMÁTICO para ele sair."}`, "sucesso");
+        return { ok: true };
     }
     const temporarias = {};
 
@@ -141,6 +153,6 @@ const FrotaControle = (function () {
     setInterval(() => { if (estado.lento < 1 && estado.ate) atualizar(); }, 30000);
     setTimeout(atualizar, 0);
 
-    return { processar, pausar, retomar, devagar, irParaPonto, estado: () => Object.assign({}, estado), missaoTemporaria: id => temporarias[id] || null, atualizar };
+    return { processar, pausar, retomar, devagar, irParaPonto, irPara, ocupadoDe, pode, podeMandar, lentoValendo, estado: () => Object.assign({}, estado), missaoTemporaria: id => temporarias[id] || null, atualizar };
 })();
 if (typeof window !== "undefined") window.FrotaControle = FrotaControle;

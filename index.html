@@ -23,6 +23,7 @@
 <link rel="stylesheet" href="supervisao.css">
 <link rel="stylesheet" href="telas-038.css">
 <link rel="stylesheet" href="telas-040.css">
+<link rel="stylesheet" href="telas-041.css">
 <script src="ui.js"></script>
 <script src="config.js"></script>
 <script src="versao.js"></script>
@@ -205,6 +206,8 @@
          DESPACHO (pedidos de missão)
          ======================================================== -->
     <section id="despacho" class="tela">
+        <!-- 0.41: a frota agora (torre.js) -->
+        <div id="despachoFrota" class="desp-frota" hidden></div>
         <div class="desp-grade">
             <section class="card card-sem-padding" aria-label="Pedidos">
                 <div class="card-barra">
@@ -230,6 +233,9 @@
                 <div class="card-barra"><div><h2>Mapa</h2><div class="card-sub">AGVs com posição conhecida, postos e o caminho do pedido selecionado.</div></div></div>
                 <div class="desp-mapa" id="mapaDespacho"></div>
                 <div class="desp-fora" id="despachoForaDoMapa" hidden></div>
+                <!-- 0.41: Atta agora e o Eciton I/O (torre.js) -->
+                <div id="despachoAttas" class="desp-attas" hidden></div>
+                <div id="despachoIO" class="desp-io" hidden></div>
             </section>
         </div>
         <div id="trafegoOperacao" class="trafego-operacao"></div>
@@ -886,6 +892,7 @@
                 <button type="button" class="btn btn-mini" id="editorImagem" data-requer="administrar">Imagem de fundo</button>
                 <button type="button" class="btn btn-mini" id="editorImportar" data-requer="administrar">Importar</button>
                 <button type="button" class="btn btn-mini" id="editorExportar">Exportar</button>
+                <button type="button" class="btn btn-mini" id="editorFuncoes" data-requer="administrar" title="A função de cada estação: posto de linha, supermercado, expedição ou vaga (sugerida pelo nome)">Funções</button>
                 <button type="button" class="btn btn-mini" id="editorAmbiente" title="Editor em tela cheia, com réguas, minimapa e barra de status">⛶ Ambiente</button>
                 <button type="button" class="btn btn-mini" id="editorNovaAba" title="Abrir o ambiente em outra aba (só uma aba edita por vez)">Abrir em nova aba</button>
                 <span id="editorStatus" class="editor-status"></span>
@@ -1139,13 +1146,13 @@
 <script>
     // Sem nuvem configurada (config.js) os scripts carregam na hora, como antes.
     // Com nuvem, carregam depois do login e dos dados da empresa.
-    Nuvem.iniciar(["planta.js", "fluxos.js", "operacao-config.js", "escala.js", "planta-exemplo.js", "importar-dxf.js", "area-desenho.js", "arquivos-3d.js", "mapa-svg.js", "planta-pdf.js", "planta-3d.js", "editor-planta.js", "interpretar-planta.js", "cobertura.js", "corrida-tags.js", "operacao-planta.js",
+    Nuvem.iniciar(["planta.js", "fluxos.js", "assistente-funcoes.js", "operacao-config.js", "escala.js", "planta-exemplo.js", "importar-dxf.js", "area-desenho.js", "arquivos-3d.js", "mapa-svg.js", "planta-pdf.js", "planta-3d.js", "editor-planta.js", "interpretar-planta.js", "cobertura.js", "corrida-tags.js", "operacao-planta.js",
                    "configuracoes.js", "agv-virtual.js", "script.js", "script-frota.js", "script-painel.js", "script-controle.js", "missoes-tela.js", "menu-lateral.js", "modulo-carga.js", "monitor-io.js", "calendario.js", "rotina.js", "usuarios.js",
                    "despachante.js", "despacho.js", "almox.js", "postos.js", "programacao.js",
                    "modelos.js", "manutencao.js", "copias.js", "indicadores.js", "mira.js",
                    "dispositivos.js", "io-virtual.js", "corredores.js", "bateria.js", "bateria-tela.js", "sinalizacao.js", "frota-controle.js", "camadas.js", "estudo.js", "estudo-tela.js",
                    "pesquisa.js", "estudo-negocio.js", "relatorio-estudo.js", "proposta.js", "estudos-tela.js", "supervisao.js",
-                   "noble-ed25519.js", "licenca.js", "licencas-tela.js", "copia-dados.js", "replay.js", "modo-tv.js", "tour.js"]);
+                   "noble-ed25519.js", "licenca.js", "licencas-tela.js", "copia-dados.js", "replay.js", "modo-tv.js", "torre.js", "tour.js"]);
 </script>
 <script src="eciton-visual.js"></script>
 <script>

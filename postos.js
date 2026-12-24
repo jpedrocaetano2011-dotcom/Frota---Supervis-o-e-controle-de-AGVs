@@ -156,6 +156,7 @@ const Postos = (function () {
                 </div></div>
             <label class="busca"><svg class="icone icone-p" viewBox="0 0 24 24" aria-hidden="true"><path d="M11 4a7 7 0 1 0 0 14a7 7 0 1 0 0-14zM20 20l-4-4"/></svg><input id="pcBusca" placeholder="Buscar posto" aria-label="Buscar posto" value="${esc(busca)}"></label>
             <div class="mt-filtros">${chips}</div>
+            ${typeof AssistenteFuncoes !== "undefined" ? AssistenteFuncoes.htmlAvisoPostos() : ""}
             ${htmlPendencias()}
             <div class="pc-itens">${itens || `<p class="suave pc-vazio">${lista.length ? "Nada encontrado." : "Nenhum posto ainda. Cada estação de função “Posto de linha” vira um posto quando você publica a planta (Planta › estação › Função)."}</p>`}</div>
         </aside>`;
@@ -321,7 +322,8 @@ const Postos = (function () {
         const aberto = abertos.has(f.id);
         const probs = Fluxos.problemasDoFluxo(p, f, c);
         const modo = Fluxos.MODOS[f.modo];
-        return `<div class="pc-fluxo ${aberto ? "aberto" : ""} ${probs.length ? "com-problema" : ""}" data-fluxo="${i}" data-fluxo-id="${esc(f.id)}">
+        return `<div class="pc-fluxo ${aberto ? "aberto" : ""} ${probs.length ? "com-problema" : ""} ${f._daMira ? "da-mira" : ""}" data-fluxo="${i}" data-fluxo-id="${esc(f.id)}">
+            ${f._daMira ? `<p class="pc-da-mira">Montado pela Mira: confira e salve o posto (nada mudou ainda).</p>` : ""}
             <div class="pc-fluxo-topo">
                 <span class="pc-fluxo-desenho">${DESENHO_TIPO[f.modo] || ""}</span>
                 <span class="pc-fluxo-sentido ${modo.sentido}">${Fluxos.SENTIDOS[modo.sentido]}</span>
@@ -638,6 +640,35 @@ const Postos = (function () {
         setTimeout(() => document.querySelector(`#postosLista [data-fluxo-id="${f.id}"]`)?.scrollIntoView({ block: "nearest", behavior: "smooth" }), 30);
     }
 
+    // 0.41: a Mira montou um fluxo pela conversa. Abre o posto com o fluxo novo no rascunho
+    // (aberto e marcado), para a pessoa conferir e salvar. Nada muda antes do Salvar.
+    // dados: { modo, nome, de, para, paraPosto, carrinhos }
+    async function abrirComFluxo(idPosto, dados) {
+        if (typeof mudarTela === "function") mudarTela("postos");
+        await carregarUsuarios();
+        const cru = (window.Nuvem ? Nuvem.postosCrus() : []).find(p => p.id === idPosto);
+        if (!cru) return { ok: false, erro: `O posto ${idPosto} não existe.` };
+        if (sujo() && selecionado !== idPosto && !(await ui.confirmar({ titulo: "Descartar alterações?", texto: `O posto ${rascunho.id || "novo"} tem mudanças não salvas.`, confirmar: "Descartar", perigo: true }))) return { ok: false, erro: "Ficou como estava." };
+        selecionado = idPosto;
+        if (!rascunho || rascunho._de !== idPosto) rascunho = Object.assign(Fluxos.normalizarPosto(JSON.parse(JSON.stringify(cru))), { _de: cru.id });
+        if ((rascunho.fluxos || []).length >= Fluxos.LIMITE_FLUXOS) { desenhar(); return { ok: false, erro: `O posto já tem ${Fluxos.LIMITE_FLUXOS} fluxos.` }; }
+        const modo = Fluxos.MODOS[dados.modo] ? dados.modo : "entre_postos";
+        const todos = (window.Nuvem ? Nuvem.postosCrus() : []).filter(x => x.id !== rascunho._de).concat([rascunho]);
+        const n = Math.max(1, Math.min(Fluxos.LIMITE_CARRINHOS, Number(dados.carrinhos) || 2));
+        const f = Fluxos.normalizarFluxo({
+            id: Fluxos.novoIdFluxo(todos), modo, nome: dados.nome || "", de: dados.de || "", paraPosto: dados.paraPosto || "", para: dados.para || "",
+            carrinhos: modo === "troca" ? Array.from({ length: n }, (_, i) => ({ nome: `Carrinho ${i + 1}` })) : undefined,
+            segundos: modo === "transferencia" && typeof Configuracao !== "undefined" ? Configuracao.valor("esperaTransfS") : undefined
+        });
+        f._daMira = true;
+        rascunho.fluxos = (rascunho.fluxos || []).concat([f]);
+        abertos = new Set([f.id]);
+        desenhar();
+        setTimeout(() => document.querySelector(`#postosLista [data-fluxo-id="${f.id}"]`)?.scrollIntoView({ block: "center", behavior: "smooth" }), 60);
+        ui.aviso(`Fluxo ${f.id} montado pela Mira no posto ${cru.nome || cru.id}. Confira (as vagas dos carrinhos, os part numbers…) e salve.`, "aviso");
+        return { ok: true, fluxo: f.id };
+    }
+
     /* ---------------- salvar ---------------- */
 
     async function salvar() {
@@ -927,7 +958,7 @@ const Postos = (function () {
         try { await Nuvem.salvarPostos(mudados); } catch (e) { ui.aviso(`Os postos não acompanharam a troca de ${antigo} para ${novo}: ${Nuvem.traduzirErro(e)}`, "erro"); }
     }
 
-    return { abrir, desenhar, modelosCompativeis, modulosDaMissao, sincronizarComPlanta, renomearEstacao };
+    return { abrir, desenhar, modelosCompativeis, modulosDaMissao, sincronizarComPlanta, renomearEstacao, abrirComFluxo };
 })();
 
 /* ============================================================
@@ -1107,8 +1138,9 @@ const TelaPosto = (function () {
             const mods = Postos.modulosDaMissao(b.missao);
             const ico = ICONE_MODULO[mods.length === 1 ? mods[0] : ""] || ICONE_MODULO[""];
             if (guardado && !aberto) {
-                return `<div class="tp-cartao cinza"><span class="tp-cartao-icone">${ico}</span><div class="tp-cartao-txt"><b>${esc(b.rotulo)}</b><span>Guardado neste tablet</span>
-                    <small>Sem internet: sai sozinho quando a conexão voltar · ${relativo(guardado.em)}</small></div></div>`;
+                const tit = guardado.tipo === "linha_parada" ? "Linha parada guardada" : guardado.urgente ? "Urgente guardado neste tablet" : "Guardado neste tablet";
+                return `<div class="tp-cartao ${guardado.urgente ? "vermelho" : "cinza"}"><span class="tp-cartao-icone">${ico}</span><div class="tp-cartao-txt"><b>${esc(b.rotulo)}</b><span>${tit}</span>
+                    <small>Sem internet: sai sozinho quando a conexão voltar · pedido ${relativo(guardado.em)}</small></div></div>`;
             }
             if (aberto) {
                 const s = statusPedido(aberto, posto);
@@ -1347,8 +1379,17 @@ const TelaPosto = (function () {
         if (!itens.length && !await ui.confirmar({ titulo: "Pedir sem marcar os itens?", texto: `Pedir ${n} bandeja${n > 1 ? "s" : ""} sem dizer o que acabou? O almoxarifado não vai saber o que separar.`, confirmar: "Pedir assim" })) return;
         enviandoRep = true; desenhar();
         const idem = (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random()).slice(0, 40);
-        const r = await Almox.pedirReposicao(posto.id, n, itens, ehTablet() ? "tablet" : "almoxarifado", idem, { fluxo: opcoes.fluxo || "", urgente: Boolean(opcoes.urgente), pin: opcoes.pin ?? null });
+        const fRep = (posto.fluxos || []).find(x => x.id === opcoes.fluxo);
+        const r = await Almox.pedirReposicao(posto.id, n, itens, ehTablet() ? "tablet" : "almoxarifado", idem, { fluxo: opcoes.fluxo || "", urgente: Boolean(opcoes.urgente), pin: opcoes.pin ?? null,
+            guardarSemInternet: ehTablet(), rotulo: fRep ? Fluxos.nomeFluxo(fRep) : "" });
         enviandoRep = false;
+        if (!r.ok && r.guardado) {
+            marcadosRep.delete(posto.id); bandejasRep.delete(posto.id);
+            ui.aviso(r.erro, "aviso");
+            repAberta = null;
+            desenhar();
+            return;
+        }
         if (!r.ok) { ui.aviso(r.erro, "erro"); desenhar(); return; }
         marcadosRep.delete(posto.id); bandejasRep.delete(posto.id);
         ui.aviso(r.juntou ? "Juntou ao pedido que já estava aberto." : opcoes.urgente ? "Pedido urgente enviado: o almoxarifado vê no topo, com som." : "Pedido enviado ao almoxarifado.", "sucesso");
@@ -1406,15 +1447,44 @@ const TelaPosto = (function () {
         const corpo = cartoes.length
             ? grupos.map(([titulo, l]) => `<div class="tp-grupo">${grupos.length > 1 ? `<h3 class="tp-grupo-tit">${titulo}</h3>` : ""}${l.map(html).join("")}</div>`).join("")
             : `<p class="suave">Este posto ainda não tem fluxos. Configure em Operação › Postos.</p>`;
-        const parada = !previa && pedidos.find(p => p.parada && Despacho.ESTADOS_ATIVOS.includes(p.estado));
+        // a linha parada de um pedido ou (0.41) de uma reposição/transferência do posto
+        const paradaRep = !previa && typeof Almox !== "undefined" && Almox.reposicoes ? Almox.reposicoes().find(r => r.posto === posto.id && r.parada && !r.paradaFim && ["aberto", "no_carrinho", "na_rua"].includes(r.estado)) : null;
+        const parada = (!previa && pedidos.find(p => p.parada && Despacho.ESTADOS_ATIVOS.includes(p.estado))) || (paradaRep ? { paradaEm: paradaRep.paradaEm || paradaRep.criadoEm } : null);
+        // 0.41: a linha parada guardada sem internet já conta o tempo (desde o aperto)
+        const paradaGuardada = !previa && !parada && typeof Despacho.guardados === "function"
+            ? Despacho.guardados().filter(g => g.posto === posto.id && (g.tipo === "linha_parada" || g.tipo === "linha_parada_rep")).sort((a, b) => a.em - b.em)[0] : null;
         const podeParar = posto.permiteUrgente && !previa && fluxos.some(f => Fluxos.MODOS[f.modo].sentido === "chega" || f.modo === "entre_postos" || f.modo === "retirada");
-        return `<section class="posto-painel tp-painel ${parada ? "linha-parada" : ""}" data-painel="${esc(posto.id)}" aria-label="Posto ${esc(posto.nome)}">
+        return `<section class="posto-painel tp-painel ${parada || paradaGuardada ? "linha-parada" : ""}" data-painel="${esc(posto.id)}" aria-label="Posto ${esc(posto.nome)}">
             <header class="posto-cabecalho"><h2>${esc(posto.nome)}</h2><span class="posto-id">${esc(posto.id)}</span>
                 ${parada ? `<span class="tp-parada-tag" role="status">Linha parada há ${Despacho.textoTempo(Math.round((Date.now() - parada.paradaEm) / 1000))}</span>` : ""}
-                ${podeParar && !parada ? `<button type="button" class="tp-btn-parada" data-posto="linhaParada" data-posto-id="${esc(posto.id)}">Linha parada</button>` : ""}</header>
+                ${paradaGuardada ? `<span class="tp-parada-tag" role="status">Linha parada há ${Despacho.textoTempo(Math.round((Date.now() - paradaGuardada.em) / 1000))} · guardada sem internet</span>` : ""}
+                ${podeParar && !parada && !paradaGuardada ? `<button type="button" class="tp-btn-parada" data-posto="linhaParada" data-posto-id="${esc(posto.id)}">Linha parada</button>` : ""}</header>
+            ${previa ? "" : htmlGuardadosPosto(posto)}
             <div class="tp-cartoes">${corpo}</div>
         </section>`;
     }
+    // 0.41: o que ficou guardado sem internet (linha parada, urgente, reposição), o que precisa do
+    // PIN de novo (o tablet foi reiniciado antes de a conexão voltar) e o que não entrou
+    function htmlGuardadosPosto(posto) {
+        if (typeof Despacho.guardados !== "function") return "";
+        const hora = ms => new Date(ms).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
+        const gs = Despacho.guardados().filter(g => g.posto === posto.id && g.tipo !== "pedido");
+        const semPin = Despacho.guardados().filter(g => g.posto === posto.id && Despacho.esperaPin(g));
+        const recus = (Despacho.recusados ? Despacho.recusados() : []).filter(x => x.posto === posto.id);
+        if (!gs.length && !semPin.length && !recus.length) return "";
+        const linhas = [];
+        gs.filter(g => !Despacho.esperaPin(g)).forEach(g => linhas.push(`<div class="tp-guardado"><b>${esc(Despacho.nomeGuardado(g))}</b>
+            <span>Guardado às ${hora(g.em)}, sem internet. Sai sozinho quando a conexão voltar${g.comPin ? " (a nuvem confere o PIN)" : ""}.${g.urgente ? " Enquanto isso, chame o almoxarifado por rádio." : ""}</span></div>`));
+        semPin.forEach(g => linhas.push(`<div class="tp-guardado atencao"><b>${esc(Despacho.nomeGuardado(g))}</b>
+            <span>Guardado às ${hora(g.em)}. O tablet foi reiniciado e o PIN não fica gravado: peça ao líder para digitar de novo.</span>
+            <span class="tp-guardado-acoes"><button type="button" class="btn btn-primario" data-posto="pinGuardado" data-idem="${esc(g.idem)}">Digitar o PIN</button>
+            <button type="button" class="btn" data-posto="descartarGuardado" data-idem="${esc(g.idem)}">Descartar</button></span></div>`));
+        recus.forEach(x => linhas.push(`<div class="tp-guardado erro"><b>${esc(Despacho.nomeGuardado(x))} não entrou</b>
+            <span>Guardado às ${hora(x.em)}: ${esc(x.erro)}</span>
+            <span class="tp-guardado-acoes"><button type="button" class="btn" data-posto="verRecusado" data-idem="${esc(x.idem)}">Entendi</button></span></div>`));
+        return `<div class="tp-guardados" role="status">${linhas.join("")}</div>`;
+    }
+
     // prévia para o cadastro (sem pedidos, sem cliques)
     function htmlPrevia(posto) {
         return `<div class="tp-previa" inert aria-hidden="true"><div class="tp-previa-tela">${htmlPosto(posto, true)}</div></div>`;
@@ -1434,8 +1504,9 @@ const TelaPosto = (function () {
         }
         const executar = async pin => {
             let r;
+            const guardarSemInternet = ehTablet(), rotulo = Fluxos.nomeFluxo(f);
             if (f.modo === "reposicao" || f.modo === "transferencia") {
-                r = typeof Almox !== "undefined" && Almox.linhaParada ? await Almox.linhaParada(posto.id, f.id, pin) : { ok: false, erro: "Almoxarifado indisponível." };
+                r = typeof Almox !== "undefined" && Almox.linhaParada ? await Almox.linhaParada(posto.id, f.id, pin, { guardarSemInternet, rotulo }) : { ok: false, erro: "Almoxarifado indisponível." };
             } else {
                 // troca: o pedido aberto do fluxo (de preferência o "trazer cheio", que é o material
                 // chegando); sem pedido aberto, a troca do carrinho em uso (é ele que acabou).
@@ -1448,9 +1519,10 @@ const TelaPosto = (function () {
                     if (aberto) missao = aberto.missao;
                     else { const c = posto.carrinhos.find(x => x.id === emUsoDe(posto)) || posto.carrinhos[0]; if (c) missao = c.missao; }
                 }
-                r = await Despacho.linhaParada({ posto: posto.id, missao, pin });
+                r = await Despacho.linhaParada({ posto: posto.id, missao, pin, guardarSemInternet, rotulo });
             }
             if (r.ok) { ui.aviso(`Linha parada marcada (${Fluxos.nomeFluxo(f)}). O pedido passa na frente de todos e o tempo está sendo contado.`, "sucesso"); bip(2); }
+            else if (r.guardado) { ui.aviso(r.erro, "aviso"); bip(2); }
             else ui.aviso(r.erro, "erro");
             desenhar();
         };
@@ -1649,7 +1721,7 @@ const TelaPosto = (function () {
                 const junto = botaoJunto(posto, b);
                 if (junto) await Despacho.criar({ missao: junto.missao, posto: posto.id, vinculoIdem: r.chave, repetir: true, criadoPor: posto.nome, carga: junto.carga || "", guardarSemInternet: true });
             }
-            ui.aviso(`${b.rotulo}: sem internet. O pedido ficou guardado neste tablet e sai sozinho quando a conexão voltar.`, "aviso");
+            ui.aviso(pin != null ? `${b.rotulo}: ${r.erro}` : `${b.rotulo}: sem internet. O pedido ficou guardado neste tablet e sai sozinho quando a conexão voltar.`, "aviso");
             desenhar();
             return null;
         }
@@ -1793,6 +1865,23 @@ const TelaPosto = (function () {
             if (posto) await linhaParada(posto);
             return;
         }
+        // 0.41: guardados sem internet
+        if (acao === "pinGuardado") {
+            const g = Despacho.guardados().find(x => x.idem === b.dataset.idem);
+            if (!g) return;
+            pinAberto = { titulo: Despacho.nomeGuardado(g), texto: "Peça para um líder digitar o PIN. O pedido sai assim que a conexão voltar, com a hora em que foi feito.",
+                executar: pin => { const r = Despacho.darPinGuardado(g.idem, pin); ui.aviso(r.ok ? "PIN anotado (só na memória do tablet). O pedido sai assim que a conexão voltar." : r.erro, r.ok ? "sucesso" : "erro"); desenhar(); } };
+            pinDigitado = "";
+            desenharPin();
+            return;
+        }
+        if (acao === "descartarGuardado") {
+            if (!await ui.confirmar({ titulo: "Descartar o pedido guardado?", texto: "Ele não vai sair quando a conexão voltar.", confirmar: "Descartar", perigo: true })) return;
+            Despacho.descartarGuardado(b.dataset.idem);
+            desenhar();
+            return;
+        }
+        if (acao === "verRecusado") { Despacho.verRecusado(b.dataset.idem); desenhar(); return; }
         if (acao === "cancelarRep") {
             const id = Number(b.dataset.id);
             if (!await ui.confirmar({ titulo: "Cancelar o pedido de reposição?", texto: "O almoxarifado deixa de separar estas bandejas.", confirmar: "Cancelar o pedido", perigo: true })) return;

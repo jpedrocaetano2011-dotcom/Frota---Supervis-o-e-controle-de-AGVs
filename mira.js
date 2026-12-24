@@ -9,6 +9,11 @@
      análise de indicadores, "A Mira notou" (regras detectam aqui,
      a IA explica quando a pessoa pede) e AÇÕES QUE A PESSOA CONFIRMA.
    - Não aparece no tablet do posto. Sem nuvem, explica que precisa dela.
+   - 0.41: vão também os postos com os FLUXOS (e o limite de urgentes), a
+     fila com a posição e o motivo, o almoxarifado, as pendências, e (na Pro)
+     os pontos e os trechos; ações novas: pedir pelo fluxo, linha parada,
+     marcar pronto, segurar, ordem de frota, fechar/reabrir trecho e montar
+     um fluxo (abre o posto preenchido, a pessoa confere e salva).
 */
 (function (raiz) {
     "use strict";
@@ -43,7 +48,31 @@
     const disponivel = () => papel() !== "posto";
 
     /* ---------- o retrato do que está acontecendo ---------- */
-    function contexto() {
+    // 0.41: os postos com os fluxos (como a pessoa fala: "a chapa da Prensa 1")
+    function postosComFluxos() {
+        if (typeof Despacho === "undefined") return [];
+        return Despacho.postos().slice(0, 40).map(p => {
+            const lim = typeof Configuracao !== "undefined" ? Configuracao.valor("urgentesPorTurno", p) : 0;
+            const usados = typeof Almox !== "undefined" && Almox.urgentesNoTurno ? Almox.urgentesNoTurno(p.id) : null;
+            const nomeE = id => (typeof Fluxos !== "undefined" && typeof plantaPublicada === "function" ? Fluxos.nomeEstacao(plantaPublicada(), id) : id);
+            return {
+                id: p.id, nome: p.nome, ativo: p.ativo !== false, estacao: p.estacao || p.ponto || "", urgente: Boolean(p.permiteUrgente),
+                urgentes: lim ? { usados, limite: lim } : { usados, limite: "sem limite" },
+                fluxos: (p.fluxos || []).map(f => {
+                    const m = typeof Fluxos !== "undefined" ? Fluxos.MODOS[f.modo] : null;
+                    const o = { id: f.id, nome: typeof Fluxos !== "undefined" ? Fluxos.nomeFluxo(f) : f.nome, modo: f.modo, modoNome: m ? m.nome : f.modo, sentido: m ? m.sentido : "" };
+                    if (f.de) o.de = `${f.de} (${nomeE(f.de)})`;
+                    if (f.para) o.para = `${f.para} (${nomeE(f.para)})`;
+                    if (f.paraPosto) o.paraPosto = f.paraPosto;
+                    if (f.modo === "troca") { o.carrinhos = (f.carrinhos || []).map(c => ({ id: c.id, nome: c.nome })); if (typeof TelaPosto !== "undefined" && TelaPosto.emUsoDe) o.carrinhoEmUso = TelaPosto.emUsoDe(p); }
+                    if (f.modo === "reposicao" || f.modo === "transferencia") o.partNumbers = (f.partNumbers || []).length;
+                    return o;
+                }),
+                botoesExtras: (p.botoes || []).filter(b => !b.gerado).map(b => b.missao)
+            };
+        });
+    }
+    function contexto(modo) {
         const lista = typeof agvs !== "undefined" ? Object.values(agvs) : [];
         const cat = a => (typeof categoriaEstadoAGV === "function" ? categoriaEstadoAGV(a) : { chave: "" });
         const c = {
@@ -56,16 +85,47 @@
             }))
         };
         if (typeof Despacho !== "undefined") {
-            const ativos = ["pendente", "atribuido", "em_execucao"];
-            c.pedidos = Despacho.lista().filter(p => ativos.includes(p.estado)).slice(0, 30).map(p => ({
-                id: p.id, missao: p.missao, posto: p.posto, estado: p.estado, agv: p.agv, prioridade: p.prioridade, urgente: p.urgente,
-                motivo: p.motivo, origem: p.origem, esperandoMin: p.criadoEm ? Math.round((Date.now() - p.criadoEm) / 6000) / 10 : null,
-                // 0.26: o que leva e o número no MES; onde está agora
-                carga: p.carga || "", referencia: p.referencia || "", externo: p.externoId || "", pedidoPor: p.criadoPor || "",
-                ondeEsta: Despacho.ondeEsta ? Despacho.ondeEsta(p) : ""
-            }));
-            if (Despacho.guardados) { const g = Despacho.guardados(); if (g.length) c.guardadosSemInternet = g.map(x => ({ missao: x.missao, posto: x.posto, haMin: Math.round((Date.now() - x.em) / 60000) })); }
-            c.postos = Despacho.postos().slice(0, 40).map(p => ({ id: p.id, nome: p.nome, botoes: (p.botoes || []).map(b => b.missao) }));
+            const ativos = ["preparando", "pendente", "atribuido", "em_execucao"];
+            // 0.41: a fila com a posição e o motivo (o mesmo do Despacho)
+            const t = Despacho.resumoTorre ? Despacho.resumoTorre() : null;
+            const naFila = new Map((t ? t.fila : []).map(x => [x.id, x]));
+            c.pedidos = Despacho.lista().filter(p => ativos.includes(p.estado)).sort((a, b) => ((naFila.get(a.id)?.posicao) || 999) - ((naFila.get(b.id)?.posicao) || 999) || a.id - b.id).slice(0, 40).map(p => {
+                const x = naFila.get(p.id);
+                const o = {
+                    id: p.id, missao: p.missao, nome: Despacho.nomeMissao(p.missao), posto: p.posto, estado: p.estado, agv: p.agv, agvFixo: p.agvFixo || "",
+                    prioridade: Despacho.nomePrioridade ? Despacho.nomePrioridade(p) : p.prioridade, urgente: p.urgente, linhaParada: Boolean(p.parada && !p.paradaFim),
+                    motivo: p.motivo, origem: p.origem, esperandoMin: p.criadoEm ? Math.round((Date.now() - p.criadoEm) / 6000) / 10 : null,
+                    // 0.26: o que leva e o número no MES; onde está agora
+                    carga: p.carga || "", referencia: p.referencia || "", externo: p.externoId || "", pedidoPor: p.criadoPor || "",
+                    ondeEsta: Despacho.ondeEsta ? Despacho.ondeEsta(p) : ""
+                };
+                if (x) { o.posicaoNaFila = x.posicao; o.motivoDaPosicao = x.motivoPosicao; o.porQueEspera = x.porQue; }
+                if (p.estado === "preparando") { o.noAlmoxarifado = true; if (p.falta) o.faltaMaterial = p.falta; if (p.adiadoAte && p.adiadoAte > Date.now()) o.adiadoAte = new Date(p.adiadoAte).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" }); }
+                const seg = Despacho.seguradoAte ? Despacho.seguradoAte(p) : null;
+                if (seg) o.seguradoAte = `${new Date(seg).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}${p.seguradoMotivo ? ` (${p.seguradoMotivo})` : ""}`;
+                const f = Despacho.faltam ? Despacho.faltam(p) : null;
+                if (f != null) o.terminaEmMin = Math.round(f / 6) / 10;
+                const conf = Despacho.esperaConfirmacao ? Despacho.esperaConfirmacao(p) : null;
+                if (conf) o.esperandoConfirmacaoNoPostoMin = Math.round((Date.now() - conf) / 6000) / 10;
+                if (p.ordemFrota) o.ordemDeFrota = true;
+                return o;
+            });
+            if (Despacho.guardados) { const g = Despacho.guardados(); if (g.length) c.guardadosSemInternet = g.map(x => ({ tipo: x.tipo || "pedido", missao: x.missao, posto: x.posto, haMin: Math.round((Date.now() - x.em) / 60000) })); }
+            c.postos = postosComFluxos();
+        }
+        // 0.41: o almoxarifado (reposições e transferências esperando, a caminho) e o que falta configurar
+        if (typeof Almox !== "undefined" && Almox.reposicoes) {
+            const r = Almox.reposicoes().filter(x => ["aberto", "no_carrinho", "na_rua"].includes(x.estado)).slice(0, 30).map(x => ({
+                id: x.id, posto: x.posto, modo: x.modo || "reposicao", fluxo: x.fluxo || "", estado: { aberto: "no almoxarifado", no_carrinho: "no carrinho", na_rua: "a caminho" }[x.estado] || x.estado,
+                bandejas: x.bandejas, itens: (x.itens || []).map(i => i.pn).slice(0, 12), urgente: Boolean(x.urgente), linhaParada: Boolean(x.parada && !x.paradaFim),
+                faltaMaterial: x.falta || "", haMin: Math.round((Date.now() - (x.criadoEm || Date.now())) / 60000) }));
+            if (r.length) c.almoxarifado = r;
+        }
+        if (typeof Fluxos !== "undefined" && typeof plantaPublicada === "function" && typeof Despacho !== "undefined") {
+            try {
+                const pend = Fluxos.pendencias({ planta: plantaPublicada(), postos: Despacho.postos(), vagas: typeof Almox !== "undefined" && Almox.vagas ? Almox.vagas() : [] });
+                if (pend.length) c.pendencias = pend.slice(0, 20).map(x => x.texto);
+            } catch (e) { /* ignora */ }
         }
         if (typeof Programacao !== "undefined" && Programacao.lista) {
             c.programacoes = Programacao.lista().filter(p => p.ativo !== false).slice(0, 40).map(p => {
@@ -75,10 +135,23 @@
             });
             try { const k = Programacao.capacidade(); c.capacidade = { viagensHora: k.viagensH, frota: k.frota, uso: k.uso }; } catch (e) { /* ignora */ }
         }
+        // as missões livres e (0.41) as dos fluxos, para a Mira entender os pedidos
         if (typeof missoes !== "undefined") c.missoes = missoes.slice(0, 80).map(m => ({ id: m.id, nome: m.nome }));
+        if (typeof Fluxos !== "undefined" && typeof contextoFluxos === "function") {
+            try { c.missoes = (c.missoes || []).concat(Fluxos.missoes(contextoFluxos()).slice(0, 80).map(m => ({ id: m.id, nome: m.nome, doFluxo: m.fluxo }))); } catch (e) { /* ignora */ }
+        }
         if (typeof plantaPublicada === "function") {
             const pl = plantaPublicada();
             if (pl) c.planta = { nome: pl.nome, revisao: pl.revisao, estacoes: (pl.estacoes || []).length, pontos: (pl.nos || []).length, desenhoCAD: Boolean(pl.desenho), modelos3d: (pl.modelos3d || []).length };
+            // 0.41: as estações com a função (para montar fluxos) e, na Pro, os pontos e os trechos (ordem de frota, fechar trecho)
+            if (pl) {
+                c.estacoes = (pl.estacoes || []).slice(0, 80).map(e => ({ id: e.id, nome: e.nome || "", funcao: typeof Fluxos !== "undefined" ? Fluxos.funcaoDe(e) : (e.funcao || "posto") }));
+                if (modo === "pro") {
+                    const tipo = { ESPERA: "espera", BERCO: "berço", ESTACAO: "estação" };
+                    c.pontos = (pl.nos || []).filter(n => tipo[n.tipo]).slice(0, 100).map(n => ({ id: n.id, tipo: tipo[n.tipo], nome: n.nome || "" }));
+                    c.trechos = (pl.segmentos || []).slice(0, 200).map(sg => `${sg.id}:${sg.a}-${sg.b}`);
+                }
+            }
         }
         // 0.19: Eciton I/O, corredores fechados e impasses
         if (typeof Dispositivos !== "undefined") {
@@ -124,8 +197,10 @@
         estado.ocupada = true; desenharEntrada();
         let r;
         try {
+            const ctx = opcoes.contexto || contexto(modo);
+            estado.ultimoContexto = ctx;
             const { data, error } = await Nuvem.cliente().functions.invoke("mira", {
-                body: { modo, tarefa, pergunta: texto, tela: TITULO_TELA(), contexto: opcoes.contexto || contexto(), historico: opcoes.semHistorico ? [] : hist, alerta: opcoes.alerta || null }
+                body: { modo, tarefa, pergunta: texto, tela: TITULO_TELA(), contexto: ctx, historico: opcoes.semHistorico ? [] : hist, alerta: opcoes.alerta || null }
             });
             if (error) {
                 let msg = error.message || "erro";
@@ -156,19 +231,100 @@
             const r = await Despacho.cancelar(p.id); return r && r.ok === false ? r : { ok: true };
         },
         async mudar_prioridade(a) { const r = await Despacho.alterarPrioridade(Number(a.pedido), Number(a.prioridade)); return r && r.ok === false ? r : { ok: true }; },
-        async por_em_manutencao(a) { await Manutencao.entrar(a.agv); return { ok: Boolean(Manutencao.ativa(a.agv)), erro: Manutencao.ativa(a.agv) ? "" : "Ficou fora da manutenção (o formulário foi cancelado?)." }; }
+        async por_em_manutencao(a) { await Manutencao.entrar(a.agv); return { ok: Boolean(Manutencao.ativa(a.agv)), erro: Manutencao.ativa(a.agv) ? "" : "Ficou fora da manutenção (o formulário foi cancelado?)." }; },
+        // 0.41: pelos fluxos dos postos
+        async pedir_fluxo(a) {
+            const { posto, f, erro } = postoEFluxo(a);
+            if (erro) return { ok: false, erro };
+            if (f.modo === "reposicao" || f.modo === "transferencia") {
+                const r = await Almox.pedirReposicao(posto.id, 1, [], "almoxarifado", null, { fluxo: f.id, urgente: Boolean(a.urgente) });
+                return r.ok ? { ok: true } : r;
+            }
+            let missao;
+            if (f.modo === "troca") {
+                const k = a.carrinho ? Number(String(a.carrinho).slice(1)) : (f.carrinhos || []).length === 1 ? 1
+                    : Number(String((typeof TelaPosto !== "undefined" && TelaPosto.emUsoDe ? TelaPosto.emUsoDe(posto) : "C1")).slice(1)) || 1;
+                missao = `${f.id}-L${k}`;
+            } else missao = f.modo === "entre_postos" ? `${f.id}-E` : `${f.id}-R`;
+            const r = await Despacho.criar({ missao, posto: posto.id, criadoPor: "Mira" });
+            if (!r.ok) return r;
+            if (a.urgente) {
+                const u = await Despacho.tornarUrgente(r.pedido.id, null);
+                if (!u.ok) return { ok: false, erro: `O pedido #${r.pedido.id} foi feito, mas não ficou urgente: ${u.erro}` };
+            }
+            return { ok: true };
+        },
+        async marcar_linha_parada(a) {
+            const { posto, f, erro } = postoEFluxo(a);
+            if (erro) return { ok: false, erro };
+            if (f.modo === "reposicao" || f.modo === "transferencia") { const r = await Almox.linhaParada(posto.id, f.id, null); return r.ok ? { ok: true } : r; }
+            // como no tablet: o pedido aberto do fluxo (na troca, de preferência o "trazer cheio"); sem pedido, a troca do carrinho em uso
+            let missao = (posto.botoes || []).find(b => b.fluxo === f.id && !b.interno)?.missao;
+            if (f.modo === "troca") {
+                const doFluxo = new Set((posto.botoes || []).filter(b => b.fluxo === f.id).map(b => b.missao));
+                const abertos = Despacho.lista().filter(p => p.posto === posto.id && doFluxo.has(p.missao) && Despacho.ESTADOS_ATIVOS.includes(p.estado));
+                const aberto = abertos.find(p => /-T\d$/.test(p.missao)) || abertos[0];
+                if (aberto) missao = aberto.missao;
+                else { const emUso = typeof TelaPosto !== "undefined" && TelaPosto.emUsoDe ? TelaPosto.emUsoDe(posto) : "C1"; const c = (posto.carrinhos || []).find(x => x.id === emUso) || (posto.carrinhos || [])[0]; if (c) missao = c.missao; }
+            }
+            if (!missao) return { ok: false, erro: "Este fluxo ainda não está completo (veja Operação › Postos)." };
+            const r = await Despacho.linhaParada({ posto: posto.id, missao, pin: null, por: "Mira" });
+            return r.ok ? { ok: true } : r;
+        },
+        async marcar_pronto(a) { const r = await Despacho.marcarPronto(Number(a.pedido)); return r && r.ok === false ? r : { ok: true }; },
+        async segurar_pedido(a) { const r = await Despacho.segurar(Number(a.pedido), Number(a.minutos), `${a.motivo} (sugerido pela Mira)`); return r && r.ok === false ? r : { ok: true }; },
+        async ordem_frota(a) { if (typeof FrotaControle === "undefined" || !FrotaControle.irPara) return { ok: false, erro: "Indisponível nesta tela." }; const r = await FrotaControle.irPara(a.agv, a.ponto); return r && r.ok === false ? r : { ok: true, silencioso: true }; },
+        async fechar_trecho(a) {
+            const pl = plantaPublicada();
+            const sg = pl && Planta.segmentoPorId(pl, a.trecho);
+            if (!sg) return { ok: false, erro: `O trecho ${a.trecho} não está na planta publicada.` };
+            const gemeo = Planta.segmentoGemeo ? Planta.segmentoGemeo(pl, sg) : null;
+            const ok = await TrafegoOperacao.fechar(gemeo ? [sg.id, gemeo.id] : [sg.id], `${a.motivo} (sugerido pela Mira)`, Number(a.minutos) || 0);
+            return ok ? { ok: true, silencioso: true } : { ok: false, erro: "Não deu para fechar o trecho." };
+        },
+        async reabrir_trecho(a) {
+            const fechados = new Set(TrafegoOperacao.ativos().map(x => x.segmento));
+            const pl = plantaPublicada();
+            const sg = pl && Planta.segmentoPorId(pl, a.trecho);
+            const gemeo = sg && Planta.segmentoGemeo ? Planta.segmentoGemeo(pl, sg) : null;
+            const ok = await TrafegoOperacao.reabrir([a.trecho].concat(gemeo && fechados.has(gemeo.id) ? [gemeo.id] : []));
+            return ok ? { ok: true, silencioso: true } : { ok: false, erro: "Não deu para reabrir o trecho." };
+        },
+        async configurar_fluxo(a) {
+            if (typeof Postos === "undefined" || !Postos.abrirComFluxo) return { ok: false, erro: "A tela de postos não está disponível." };
+            abrir(false);
+            const r = await Postos.abrirComFluxo(a.posto, { modo: a.modo, nome: a.nome || "", de: a.de || "", para: a.para || "", paraPosto: a.para_posto || "", carrinhos: a.carrinhos || 2 });
+            return r.ok ? { ok: true, silencioso: true } : r;
+        }
+    };
+    function postoEFluxo(a) {
+        const posto = typeof Despacho !== "undefined" ? Despacho.postos().find(p => p.id === a.posto) : null;
+        if (!posto || posto.ativo === false) return { erro: `O posto ${a.posto} não existe ou está desativado.` };
+        const f = (posto.fluxos || []).find(x => x.id === a.fluxo);
+        if (!f) return { erro: `O posto ${posto.nome || posto.id} não tem mais o fluxo ${a.fluxo}.` };
+        return { posto, f };
+    }
+    // 0.41: o que a pessoa precisa saber antes de confirmar
+    const AVISO_ACAO = {
+        marcar_linha_parada: "O pedido passa na frente de tudo (acima de urgente) e o tempo de linha parada começa a contar agora, em seu nome.",
+        pedir_fluxo: a => (a.urgente ? "Urgente conta no limite de urgentes do posto neste turno." : ""),
+        configurar_fluxo: "Abre o posto com o fluxo preenchido: confira e salve. Nada muda antes de você salvar.",
+        fechar_trecho: "O Atta em missão desvia no próximo ponto; sem outro caminho, o pedido espera.",
+        ordem_frota: "Se ele estiver ocupado, vai depois de terminar o que está fazendo."
     };
     async function confirmarAcao(m, i) {
         const ac = m.acoes?.[i];
         if (!ac || ac.feita) return;
-        const ok = ac.tipo === "por_em_manutencao" || await ui.confirmar({ titulo: "Fazer o que a Mira sugeriu?", texto: ac.rotulo + "\n\nA ação fica registrada como sugerida pela Mira e confirmada por você.", confirmar: "Confirmar" });
+        const extra = typeof AVISO_ACAO[ac.tipo] === "function" ? AVISO_ACAO[ac.tipo](ac.args || {}) : AVISO_ACAO[ac.tipo] || "";
+        const ok = ac.tipo === "por_em_manutencao" || await ui.confirmar({ titulo: "Fazer o que a Mira sugeriu?", texto: ac.rotulo + (extra ? "\n\n" + extra : "") + "\n\nA ação fica registrada como sugerida pela Mira e confirmada por você.",
+            confirmar: ac.tipo === "marcar_linha_parada" ? "Marcar linha parada" : "Confirmar", perigo: ac.tipo === "marcar_linha_parada" || ac.tipo === "fechar_trecho" });
         if (!ok) return;
         let r;
         try { r = await EXECUTAR[ac.tipo](ac.args); } catch (e) { r = { ok: false, erro: e.message }; }
         if (r && r.ok === false) { ui.aviso(r.erro || "Não deu para fazer.", "erro"); return; }
         ac.feita = true;
         if (m.id && naNuvem()) Nuvem.cliente().rpc("mira_confirmou", { p_conversa: m.id, p_acao: { tipo: ac.tipo, args: ac.args } }).then(() => {}, () => {});
-        ui.aviso(`Feito: ${ac.rotulo}.`, "sucesso");
+        if (!r || !r.silencioso) ui.aviso(`Feito: ${ac.rotulo}.`, "sucesso");
         desenharConversa();
     }
 
@@ -226,11 +382,12 @@
     const SUGESTOES = {
         visaoGeral: ["Por que este AGV está parado?", "Como mando uma missão para um AGV?"],
         frota: ["O que significa cada cor do LED?", "Como ponho um AGV em manutenção?"],
-        despacho: ["Por que este pedido não saiu?", "Como torno um pedido urgente?"],
+        despacho: ["Por que este pedido está parado?", "O que eu faço primeiro agora?"],
         programacao: ["Qual a diferença entre consumo e a cada X minutos?", "Por que a Prensa adiantou?"],
         controlePlanta: ["Como importo o DXF do AutoCAD?", "Como crio um ramal para o rebocador?"],
         indicadores: ["O que é tempo esperando passagem?", "Como tiro o relatório do piloto?"],
-        postos: ["Como escolho quem atende um botão?", "Para que serve o PIN pessoal?"],
+        postos: ["O que falta configurar?", "Monta a troca de carrinho deste posto"],
+        almoxarifado: ["O que eu preparo agora?", "Por que a reposição da montagem atrasou?"],
         agvVirtual: ["Como uso a frota de exemplo?", "Quantos Atta eu preciso?"],
         // 0.26
         alarmes: ["O que faço com este alarme?", "O que quer dizer reconhecer?"],

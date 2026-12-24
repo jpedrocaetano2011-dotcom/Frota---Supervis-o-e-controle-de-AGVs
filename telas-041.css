@@ -1,0 +1,132 @@
+/* ============================================================
+   0.41: tablet sem internet (linha parada e urgente guardados),
+   Despacho como torre de controle (mapa e fila lado a lado, Modo TV),
+   assistente de funções, almoxarifado (a próxima posição)
+   ============================================================ */
+
+/* ---------- tablet: o que ficou guardado sem internet ---------- */
+.tp-guardados { display: flex; flex-direction: column; gap: 8px; margin: 0 0 12px; }
+.tp-guardado { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; padding: 10px 14px; border-radius: 12px;
+    border: 1px solid var(--amber); background: var(--amber-soft); color: var(--text); font-size: 15px; min-width: 0; }
+.tp-guardado b { flex: 0 1 auto; }
+.tp-guardado > span { flex: 1 1 260px; min-width: 0; color: var(--text); }
+.tp-guardado.atencao { border-color: var(--red); background: var(--red-soft); }
+.tp-guardado.erro { border-color: var(--red); background: var(--red-soft); }
+.tp-guardado.erro b { color: var(--red); }
+.tp-guardado-acoes { display: flex; gap: 8px; flex: 0 0 auto !important; }
+.tp-guardado-acoes .btn { min-height: 44px; }
+
+/* ---------- Despacho como torre de controle ---------- */
+.desp-frota { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px; margin: 0 0 14px; padding: 10px 14px;
+    border: 1px solid var(--border); border-radius: var(--raio-medio, 12px); background: var(--card); }
+.df-numeros { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; min-width: 0; }
+.df-chip { display: inline-flex; align-items: baseline; gap: 5px; padding: 4px 10px; border-radius: 999px; background: var(--neutral-soft); color: var(--muted);
+    font: inherit; font-size: 12.5px; border: 1px solid transparent; white-space: nowrap; }
+button.df-chip { cursor: pointer; }
+button.df-chip:hover { border-color: var(--border-forte); }
+.df-chip b { color: var(--text); font-size: 14px; font-variant-numeric: tabular-nums; }
+.df-chip.verde { background: var(--green-soft); color: var(--green); }
+.df-chip.azul { background: var(--accent-soft); color: var(--accent); }
+.df-chip.ciano { background: var(--cyan-soft); color: var(--cyan); }
+.df-chip.ambar { background: var(--amber-soft); color: var(--amber); }
+.df-chip.vermelho { background: var(--red-soft); color: var(--red); }
+.df-chip.verde b, .df-chip.azul b, .df-chip.ciano b, .df-chip.ambar b, .df-chip.vermelho b { color: inherit; }
+.df-acoes { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+
+/* o mapa fica parado ao lado da fila (abaixo do cabeçalho fixo), com o Atta agora embaixo */
+@media (min-width: 1101px) {
+    .desp-grade .desp-lado { top: calc(var(--topo-despacho, 90px) + 12px); max-height: calc(100vh - var(--topo-despacho, 90px) - 24px); overflow-y: auto; overscroll-behavior: contain; }
+    .desp-grade .desp-mapa { height: clamp(300px, 44vh, 520px); }
+}
+.desp-attas, .desp-io { border-top: 1px solid var(--border); padding: 10px 14px 12px; }
+.da-cab { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-bottom: 6px; }
+.da-cab h3 { font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); font-weight: 600; margin: 0; }
+.da-cab .suave { font-size: 12px; }
+.da-lista, .dio-lista { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.da-atta { display: grid; grid-template-columns: 10px minmax(56px, auto) minmax(0, 1fr) minmax(64px, auto) auto; align-items: center; gap: 4px 10px;
+    padding: 6px 8px; border-radius: 10px; font-size: 13px; cursor: default; }
+.da-atta[data-pedido-atta] { cursor: pointer; }
+.da-atta:hover { background: var(--soft); }
+.da-ponto { width: 10px; height: 10px; border-radius: 50%; background: var(--off); }
+.da-ponto.pronto { background: var(--green); }
+.da-ponto.missao { background: var(--accent); }
+.da-ponto.atencao { background: var(--amber); }
+.da-ponto.falha, .da-ponto.emergencia { background: var(--red); }
+.da-ponto.manutencao { background: var(--muted); }
+.da-nome, .da-estado, .da-bat { display: flex; flex-direction: column; min-width: 0; }
+.da-nome small, .da-estado small, .da-bat small { color: var(--muted); font-size: 11.5px; overflow-wrap: anywhere; }
+.da-estado > span { font-weight: 600; font-size: 12px; letter-spacing: .02em; }
+.da-estado .da-conf { color: var(--amber); font-weight: 600; }
+.da-bat { font-variant-numeric: tabular-nums; text-align: right; }
+.da-bat.ambar, .da-bat.ambar small { color: var(--amber); }
+.da-bat.vermelho, .da-bat.vermelho small { color: var(--red); }
+.da-acoes { display: flex; gap: 4px; justify-content: flex-end; }
+.dio-lista li { display: flex; flex-wrap: wrap; gap: 2px 10px; padding: 5px 8px; border-radius: 8px; font-size: 13px; background: var(--soft); }
+.dio-lista li span { color: var(--muted); }
+.dio-lista li.falha { background: var(--red-soft); }
+.dio-lista li.falha span, .dio-lista li.falha b { color: var(--red); }
+@media (max-width: 1400px) {
+    .da-atta { grid-template-columns: 10px minmax(48px, auto) minmax(0, 1fr) minmax(56px, auto); }
+    .da-acoes { grid-column: 2 / -1; justify-content: flex-start; }
+}
+
+/* no pedido: o Atta esperando a confirmação do posto */
+.desp-confirma { display: flex; align-items: center; gap: 6px; padding: 6px 10px; border-radius: 8px; background: var(--amber-soft); color: var(--amber); font-size: 13px; }
+.desp-confirma b { color: inherit; }
+
+/* ---------- Modo TV do Despacho ---------- */
+.tv-corpo.tv-despacho { grid-template-columns: minmax(0, 1fr) 560px; }
+.tv-fila, .tv-andamento { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; font-size: 18px; }
+.tv-fila li { display: grid; grid-template-columns: 44px minmax(0, auto) minmax(0, 1fr); gap: 2px 10px; align-items: baseline; padding: 4px 0 6px; border-bottom: 1px solid var(--border); }
+.tv-fila li .suave { grid-column: 2 / -1; font-size: 15px; }
+.tv-fila .tv-pos { font-weight: 700; color: var(--muted); font-variant-numeric: tabular-nums; }
+.tv-fila li > span:not(.tv-pos):not(.suave), .tv-andamento li > span:not(.suave) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tv-andamento li { display: grid; grid-template-columns: 70px minmax(0, 1fr); gap: 2px 10px; align-items: baseline; padding: 4px 0 6px; border-bottom: 1px solid var(--border); }
+.tv-andamento li .suave { grid-column: 2; font-size: 15px; }
+.tv-fila li.urgente b, .tv-andamento li.urgente b { color: var(--red); }
+.tv-fila li.parada, .tv-andamento li.parada { background: var(--red-soft); border-radius: 8px; padding-left: 6px; }
+.tv-fila li.parada b, .tv-andamento li.parada b { color: var(--red); }
+.tv-andamento li.confirma { background: var(--amber-soft); border-radius: 8px; padding-left: 6px; }
+.tv-andamento li.confirma .suave { color: var(--amber); font-weight: 600; }
+.tv-fila li.suave, .tv-andamento li.suave { display: block; border: 0; }
+.tv-alarmes li.ambar:not(.suave) { border-left-color: var(--amber); }
+@media (max-width: 1400px) { .tv-corpo.tv-despacho { grid-template-columns: minmax(0, 1fr) 440px; } }
+/* a fila ocupa o que sobra; em andamento e atenção ficam do tamanho do que têm (até um teto); nada passa por cima do outro */
+.tv-corpo.tv-despacho .tv-lado > .tv-bloco { min-height: 0; overflow: hidden; display: flex; flex-direction: column; }
+.tv-corpo.tv-despacho .tv-lado > .tv-bloco:first-child { flex: 1 1 0; }
+.tv-corpo.tv-despacho .tv-lado > .tv-bloco:not(:first-child) { flex: 0 1 auto; max-height: 30%; }
+.tv-corpo.tv-despacho .tv-bloco > ol { min-height: 0; overflow: hidden; }
+@media (max-width: 1100px) {
+    .tv-corpo.tv-despacho { grid-template-columns: 1fr; grid-template-rows: minmax(240px, 45vh) auto; overflow-y: auto; }
+    .tv-corpo.tv-despacho .tv-lado { display: flex; overflow: visible; }
+    .tv-corpo.tv-despacho .tv-lado > .tv-bloco, .tv-corpo.tv-despacho .tv-lado > .tv-bloco:first-child, .tv-corpo.tv-despacho .tv-lado > .tv-bloco:not(:first-child) { flex: none; max-height: none; overflow: visible; }
+}
+.desp-lado.com-torre #despachoForaDoMapa { display: none !important; }
+
+/* ---------- Postos: o fluxo que a Mira montou ---------- */
+.pc-fluxo.da-mira { border-color: var(--purple); box-shadow: 0 0 0 2px var(--purple-soft); }
+.pc-da-mira { margin: 0; padding: 6px 10px; border-radius: var(--raio-pequeno, 8px); background: var(--purple-soft); color: var(--purple); font-size: 12.5px; font-weight: 600; }
+
+/* ---------- assistente de funções: aviso em Postos ---------- */
+.af-aviso { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border-radius: var(--raio-medio, 12px); background: var(--accent-soft); color: var(--text); font-size: 13px; }
+.af-aviso b { color: var(--accent); }
+.af-aviso .btn { align-self: flex-start; }
+
+/* ---------- Almoxarifado: a próxima posição do carrinho de rota ---------- */
+.alm-guia { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 10px 12px; margin: 0 0 10px; border-radius: 12px;
+    border: 2px solid var(--accent); background: var(--accent-soft); }
+.alm-guia.feita { border-color: var(--green); background: var(--green-soft); }
+.alm-guia.feita b { color: var(--green); }
+.alm-guia-n { font-weight: 700; font-size: 13px; color: var(--accent); font-variant-numeric: tabular-nums; }
+.alm-guia-txt { display: flex; flex-direction: column; min-width: 0; flex: 1 1 200px; }
+.alm-guia-txt > span { font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
+.alm-guia-acoes { display: flex; gap: 6px; margin-left: auto; }
+.alm-guia-acoes .btn-primario { min-height: 40px; padding: 0 18px; }
+.alm-ordem > div.carregada { opacity: .55; }
+.alm-ordem > div.carregada .n { color: var(--green); font-weight: 700; }
+.alm-ordem > div.proxima { outline: 2px solid var(--accent); outline-offset: 1px; border-radius: 8px; background: var(--accent-soft); }
+.alm-bdj.falta { opacity: .28 !important; }
+.alm-bdj.proxima rect:first-child { stroke: var(--accent); stroke-width: 4; }
+.alm-bdj.proxima { animation: alm-pisca 1.2s ease-in-out infinite; }
+@keyframes alm-pisca { 50% { filter: brightness(1.25) drop-shadow(0 0 6px var(--accent)); } }
+@media (prefers-reduced-motion: reduce) { .alm-bdj.proxima { animation: none; } }

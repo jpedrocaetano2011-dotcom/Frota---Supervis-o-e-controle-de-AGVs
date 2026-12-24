@@ -6,16 +6,28 @@
    missão, bateria), a fila de pedidos, os números do dia e os alarmes
    abertos. Entra pelo menu (Operação › Modo TV) ou pelo endereço com
    #tv no fim; sai com Esc ou com o botão (aparece ao mexer o mouse).
+   0.41: o Modo TV do Despacho (#tv-despacho, botão "TV do Despacho"), para a
+   TV da sala de controle: o mapa, a faixa de urgentes, a fila com a posição
+   e o motivo, o que está em andamento (quando termina, quem espera a
+   confirmação no posto) e o que pede atenção.
 */
 const ModoTv = (function () {
     "use strict";
     const esc = t => String(t ?? "").replace(/[&<>"']/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
-    let mapa = null, ativo = false, timerMapa = null, timerLista = null, timerMouse = null, telaAntes = "visaoGeral";
+    let mapa = null, ativo = false, timerMapa = null, timerLista = null, timerMouse = null, telaAntes = "visaoGeral", variante = "geral";
+    const HASH = { geral: "#tv", despacho: "#tv-despacho" };
 
     function montar() {
         const caixa = document.getElementById("tvConteudo");
-        if (!caixa || caixa.dataset.montado) return caixa;
-        caixa.dataset.montado = "1";
+        if (!caixa || caixa.dataset.montado === variante) return caixa;
+        caixa.dataset.montado = variante;
+        const lado = variante === "despacho" ? `
+                    <section class="tv-bloco"><h2>Na fila</h2><ol class="tv-fila" id="tvFila"></ol></section>
+                    <section class="tv-bloco"><h2>Em andamento</h2><ol class="tv-andamento" id="tvAndamento"></ol></section>
+                    <section class="tv-bloco tv-alarmes-bloco"><h2>Atenção</h2><ol class="tv-alarmes" id="tvAtencao"></ol></section>` : `
+                    <section class="tv-bloco"><h2>Frota</h2><div class="tv-frota" id="tvFrota"></div></section>
+                    <section class="tv-bloco"><h2>Pedidos na fila</h2><ol class="tv-pedidos" id="tvPedidos"></ol></section>
+                    <section class="tv-bloco tv-alarmes-bloco"><h2>Alarmes abertos</h2><ol class="tv-alarmes" id="tvAlarmes"></ol></section>`;
         caixa.innerHTML = `
             <header class="tv-topo">
                 <div class="tv-marca"><b id="tvEmpresa"></b><span id="tvPlanta" class="suave"></span></div>
@@ -24,12 +36,9 @@ const ModoTv = (function () {
                 <button type="button" class="btn btn-mini tv-sair" data-tv="sair">Sair do modo TV (Esc)</button>
             </header>
             <div id="tvFaixaUrgentes" hidden></div>
-            <div class="tv-corpo">
+            <div class="tv-corpo ${variante === "despacho" ? "tv-despacho" : ""}">
                 <section class="tv-mapa"><div id="tvMapa"></div></section>
-                <aside class="tv-lado">
-                    <section class="tv-bloco"><h2>Frota</h2><div class="tv-frota" id="tvFrota"></div></section>
-                    <section class="tv-bloco"><h2>Pedidos na fila</h2><ol class="tv-pedidos" id="tvPedidos"></ol></section>
-                    <section class="tv-bloco tv-alarmes-bloco"><h2>Alarmes abertos</h2><ol class="tv-alarmes" id="tvAlarmes"></ol></section>
+                <aside class="tv-lado">${lado}
                 </aside>
             </div>`;
         mapa = MapaSVG.criar(document.getElementById("tvMapa"), { rota: false, rastro: true, outros: true, mostrarTags: false, rotulos: true, grade: false, nome: "tv", tresD: false, zoomRoda: false });
@@ -56,6 +65,33 @@ const ModoTv = (function () {
     }
 
     function inicioDoDia() { const d = new Date(); d.setHours(0, 0, 0, 0); return d.getTime(); }
+    const tempo = s => (typeof Despacho !== "undefined" && Despacho.textoTempo ? Despacho.textoTempo(Math.max(0, s)) : `${Math.round(s / 60)} min`);
+    const hhmm = ms => new Date(ms).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
+    // 0.41: a TV do Despacho
+    function desenharDespacho() {
+        const t = typeof Despacho !== "undefined" && Despacho.resumoTorre ? Despacho.resumoTorre() : { fila: [], andamento: [], preparando: [], ordens: [], atencao: [] };
+        const fila = document.getElementById("tvFila");
+        if (fila) fila.innerHTML = t.fila.length ? t.fila.slice(0, 10).map(x => `<li class="${x.parada ? "parada" : x.urgente ? "urgente" : ""}">
+                <span class="tv-pos">${x.posicao}º</span><b>${esc(x.nomePosto || x.posto || "Despacho")}</b><span>${esc(x.nome)}</span>
+                <span class="suave">${esc(x.prioridade)} · esperando ${tempo(x.esperaS)}${x.motivoPosicao && x.motivoPosicao.toLowerCase() !== String(x.prioridade).toLowerCase() ? ` · ${esc(x.motivoPosicao)}` : ""}</span></li>`).join("")
+            + (t.fila.length > 10 ? `<li class="suave">e mais ${t.fila.length - 10}</li>` : "") : `<li class="suave">Fila vazia.</li>`;
+        const and = document.getElementById("tvAndamento");
+        if (and) and.innerHTML = t.andamento.length ? t.andamento.slice(0, 8).map(x => `<li class="${x.confirmacaoDesde ? "confirma" : x.parada ? "parada" : x.urgente ? "urgente" : ""}">
+                <b>${esc(x.agv || "")}</b><span>${esc(x.nomePosto ? x.nomePosto + " · " : "")}${esc(x.nome)}</span>
+                <span class="suave">${x.confirmacaoDesde ? `esperando a confirmação no posto há ${tempo(Math.round((Date.now() - x.confirmacaoDesde) / 1000))}` : x.faltamS != null ? `termina ~${hhmm(Date.now() + x.faltamS * 1000)}` : x.estado === "atribuido" ? "a caminho" : "em execução"}</span></li>`).join("")
+            + (t.andamento.length > 8 ? `<li class="suave">e mais ${t.andamento.length - 8}</li>` : "") : `<li class="suave">Nenhum Atta em pedido.</li>`;
+        const at = document.getElementById("tvAtencao");
+        const prep = t.preparando.length ? [{ cor: "", texto: `${t.preparando.length} pedido${t.preparando.length > 1 ? "s" : ""} no almoxarifado` }] : [];
+        const l = t.atencao.concat(prep);
+        if (at) at.innerHTML = l.length ? l.slice(0, 6).map(x => `<li class="${esc(x.cor)}"><span>${esc(x.texto)}</span></li>`).join("") : `<li class="suave">Nada pedindo atenção.</li>`;
+        const lista = Object.values(typeof agvs === "object" ? agvs : {});
+        const livres = typeof DespachoTorre !== "undefined" ? lista.filter(a => DespachoTorre.grupoDe(a) === "livre").length : 0;
+        const paradas = t.fila.concat(t.andamento, t.preparando).filter(x => x.parada).length;
+        const n = document.getElementById("tvNumeros");
+        if (n) n.innerHTML = `<div class="${paradas ? "alerta" : ""}"><b>${paradas}</b><span>linha${paradas === 1 ? "" : "s"} parada${paradas === 1 ? "" : "s"}</span></div>
+            <div><b>${t.fila.length}</b><span>na fila</span></div><div><b>${t.andamento.length}</b><span>em andamento</span></div>
+            <div><b>${livres}/${lista.length}</b><span>Atta livres</span></div>`;
+    }
     function desenharListas() {
         if (!ativo) return;
         const r = document.getElementById("tvRelogio");
@@ -63,7 +99,8 @@ const ModoTv = (function () {
         const e = document.getElementById("tvEmpresa");
         if (e) e.textContent = window.Nuvem && Nuvem.emNuvem && Nuvem.emNuvem() ? (Nuvem.empresa()?.nome || "") : "Eciton";
         const pl = document.getElementById("tvPlanta");
-        if (pl && typeof plantaPublicada === "function") pl.textContent = plantaPublicada()?.nome || "";
+        if (pl && typeof plantaPublicada === "function") pl.textContent = (variante === "despacho" ? "Despacho · " : "") + (plantaPublicada()?.nome || "");
+        if (variante === "despacho") { desenharDespacho(); return; }
         // frota
         const lista = Object.values(typeof agvs === "object" ? agvs : {}).sort((a, b) => String(a.id).localeCompare(String(b.id), "pt-BR", { numeric: true }));
         const frota = document.getElementById("tvFrota");
@@ -92,8 +129,11 @@ const ModoTv = (function () {
         if (al) al.innerHTML = abertos.length ? abertos.slice(0, 6).map(a => `<li class="${esc(typeof Alarmes.corSev === "function" ? Alarmes.corSev(a.sev) : "")}"><b>${esc(a.titulo || a.tipo)}</b><span class="suave">${a.agv ? esc(a.agv) + " · " : ""}desde ${new Date(a.inicio).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}</span></li>`).join("") : `<li class="suave">Nenhum.</li>`;
     }
 
-    function entrar() {
-        if (ativo) return;
+    function entrar(qual) {
+        const nova = qual === "despacho" ? "despacho" : "geral";
+        if (ativo && nova === variante) return;
+        if (ativo) { variante = nova; montar(); desenharListas(); setTimeout(() => { if (mapa) { mapa.ajustado = false; mapa.ajustar(); } desenharMapa(); }, 50); if (location.hash !== HASH[variante]) history.replaceState(null, "", HASH[variante]); return; }
+        variante = nova;
         montar();
         ativo = true;
         telaAntes = (() => { try { return localStorage.getItem("telaAtual") || "visaoGeral"; } catch (e) { return "visaoGeral"; } })();
@@ -101,7 +141,7 @@ const ModoTv = (function () {
         document.getElementById("tv")?.classList.add("ativa");
         document.querySelectorAll(".tela.ativa").forEach(t => { if (t.id !== "tv") t.classList.remove("ativa"); });
         if (document.documentElement.requestFullscreen && !document.fullscreenElement) document.documentElement.requestFullscreen().catch(() => {});
-        if (location.hash !== "#tv") history.replaceState(null, "", "#tv");
+        if (location.hash !== HASH[variante]) history.replaceState(null, "", HASH[variante]);
         desenharListas();
         setTimeout(() => { if (mapa) { mapa.ajustado = false; mapa.ajustar(); } desenharMapa(); }, 50);
         timerMapa = setInterval(desenharMapa, 250);
@@ -115,8 +155,8 @@ const ModoTv = (function () {
         document.body.classList.remove("modo-tv", "tv-mouse");
         document.getElementById("tv")?.classList.remove("ativa");
         if (document.fullscreenElement && document.exitFullscreen) document.exitFullscreen().catch(() => {});
-        if (location.hash === "#tv") history.replaceState(null, "", location.pathname + location.search);
-        if (typeof mudarTela === "function") mudarTela(telaAntes === "tv" ? "visaoGeral" : telaAntes);
+        if (location.hash === "#tv" || location.hash === "#tv-despacho") history.replaceState(null, "", location.pathname + location.search);
+        if (typeof mudarTela === "function") mudarTela(variante === "despacho" ? "despacho" : telaAntes === "tv" ? "visaoGeral" : telaAntes);
     }
     // o botão de sair aparece ao mexer o mouse e some depois de 3 s
     function mexeu() {
@@ -129,10 +169,10 @@ const ModoTv = (function () {
     document.addEventListener("keydown", ev => { if (ativo && ev.key === "Escape") sair(); });
     document.addEventListener("mousemove", mexeu, { passive: true });
     document.addEventListener("click", ev => { if (ev.target.closest('[data-tv="sair"]')) sair(); });
-    window.addEventListener("hashchange", () => { if (location.hash === "#tv") entrar(); else if (ativo) sair(); });
-    // abriu já com #tv
-    if (location.hash === "#tv") setTimeout(entrar, 300);
+    window.addEventListener("hashchange", () => { if (location.hash === "#tv") entrar("geral"); else if (location.hash === "#tv-despacho") entrar("despacho"); else if (ativo) sair(); });
+    // abriu já com #tv (ou #tv-despacho)
+    if (location.hash === "#tv" || location.hash === "#tv-despacho") setTimeout(() => entrar(location.hash === "#tv-despacho" ? "despacho" : "geral"), 300);
 
-    return { entrar, sair, ativo: () => ativo, desenharListas, desenharMapa };
+    return { entrar, sair, ativo: () => ativo, variante: () => variante, desenharListas, desenharMapa };
 })();
 if (typeof window !== "undefined") window.ModoTv = ModoTv;

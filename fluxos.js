@@ -39,6 +39,45 @@
         vaga:         { nome: "Vaga",           curto: "Vaga",         texto: "Onde um carrinho espera: no supermercado ou ao lado de um posto." }
     };
     const funcaoDe = e => (e && FUNCOES[e.funcao] ? e.funcao : "posto");
+
+    /* 0.41: o assistente de funções sugere a função pelo nome da estação (o id, o nome e a
+       máquina). A pessoa confirma numa tela só; a estação confirmada fica com "funcaoVista"
+       e não é sugerida de novo. A ordem importa: "Vaga do almoxarifado" é vaga. */
+    const PADROES_FUNCAO = [
+        ["vaga", /(^|[^a-z])(vaga|buffer|pulm[aã]o|estacionamento|parking)/i],
+        ["supermercado", /(almox|supermerc|supermarket|estoque|armaz[eé]m|dep[oó]sito|picking|kanban|recebimento|centro de distribui|(^|[^a-z])(super|cd|sm\d*)($|[^a-z]))/i],
+        ["expedicao", /(expedi|(^|[^a-z])doca|ca[çc]amba|sucata|descarte|refugo|produto acabado|acabados|embarque|shipping|(^|[^a-z])exped?($|[^a-z]))/i]
+    ];
+    function sugerirFuncao(e) {
+        const texto = [e && e.id, e && e.nome, e && e.maquina].filter(Boolean).join(" ");
+        for (const [f, re] of PADROES_FUNCAO) if (re.test(texto)) return f;
+        return "posto";
+    }
+    // As estações para o assistente: por padrão, só as que nunca foram vistas, estão como posto
+    // (o padrão) e o nome diz outra coisa; com todas, todas (a tela "Funções" do editor).
+    function sugestoesDeFuncao(planta, opcoes = {}) {
+        // proposta: o que já vem escolhido na tela (a sugestão só onde a pessoa ainda não decidiu)
+        return ((planta && planta.estacoes) || []).map(e => {
+            const x = { id: e.id, nome: e.nome || e.id, maquina: e.maquina || "", atual: funcaoDe(e), sugerida: sugerirFuncao(e), vista: Boolean(e.funcaoVista) };
+            x.nova = !x.vista && x.atual === "posto" && x.sugerida !== "posto";
+            x.proposta = x.nova ? x.sugerida : x.atual;
+            return x;
+        }).filter(x => opcoes.todas || x.nova);
+    }
+    // A planta ainda não disse a função de nenhuma estação (publicada antes da 0.40)
+    const plantaSemFuncoes = planta => ((planta && planta.estacoes) || []).length > 0 && !planta.estacoes.some(e => (e.funcao && FUNCOES[e.funcao]) || e.funcaoVista);
+    // Aplica as escolhas { idEstacao: funcao } e marca as estações como vistas; devolve quantas mudaram
+    function aplicarFuncoes(planta, escolhas) {
+        let n = 0;
+        ((planta && planta.estacoes) || []).forEach(e => {
+            if (!Object.prototype.hasOwnProperty.call(escolhas || {}, e.id)) return;
+            const f = FUNCOES[escolhas[e.id]] ? escolhas[e.id] : "posto";
+            if (funcaoDe(e) !== f) n++;
+            if (f === "posto") delete e.funcao; else e.funcao = f;
+            e.funcaoVista = true;
+        });
+        return n;
+    }
     const estacoesDe = (planta, funcao) => ((planta && planta.estacoes) || []).filter(e => funcaoDe(e) === funcao);
     const estacao = (planta, id) => ((planta && planta.estacoes) || []).find(e => e.id === id) || null;
     const nomeEstacao = (planta, id) => { const e = estacao(planta, id); return e ? (e.nome || e.id) : String(id || ""); };
@@ -412,7 +451,7 @@
 
     return {
         FUNCOES, MODOS, MODOS_FUTUROS, SENTIDOS, RE_MISSAO, LIMITE_FLUXOS, LIMITE_CARRINHOS, LIMITE_PNS,
-        funcaoDe, estacoesDe, estacao, nomeEstacao,
+        funcaoDe, estacoesDe, estacao, nomeEstacao, sugerirFuncao, sugestoesDeFuncao, plantaSemFuncoes, aplicarFuncoes,
         normalizarFluxo, normalizarPosto, normalizarTablet, novoIdFluxo, vivo,
         fluxoPorId, modoDe, modosPara, descrever, nomeFluxo,
         botoesDoFluxo, botoes, missao, missoes, ehGerada, depoisDeConcluir, preparo,

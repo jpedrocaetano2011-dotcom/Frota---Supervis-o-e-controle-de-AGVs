@@ -222,7 +222,7 @@
                         <button type="submit" hidden></button>
                     </form>
                     <div class="modal-acoes">
-                        <button type="button" class="btn" data-r="0">Voltar</button>
+                        <button type="button" class="btn" data-r="0">${escapar(o.cancelar || "Voltar")}</button>
                         <button type="button" class="btn btn-primario" data-r="1">${escapar(o.confirmar || "OK")}</button>
                     </div>
                 </div>`;
