@@ -181,8 +181,25 @@ const Almox = (function () {
         }
         try {
             if (naNuvem()) {
-                const { data, error } = await Nuvem.cliente().rpc("pedir_reposicao", { p_empresa: Nuvem.empresa().id, p_posto: idPosto, p_bandejas: bandejas, p_itens: itens, p_idem: idem, p_origem: origem,
-                    p_fluxo: opcoes.fluxo || "", p_urgente: urgente, p_pin: opcoes.pin ?? null });
+                // 0.41: sem internet, o tablet guarda (com a hora do pedido); o PIN fica só na memória
+                const D = typeof Despacho !== "undefined" ? Despacho : null;
+                const pin = opcoes.pin ?? null;
+                const podeGuardar = Boolean(opcoes.guardarSemInternet && D && D.guardar) && (pin == null || D.PIN_VALIDO.test(String(pin)));
+                const guardarAgora = () => {
+                    const g = D.guardar({ tipo: "reposicao", idem: idem || undefined, posto: idPosto, fluxo: opcoes.fluxo || "", bandejas, itens, urgente, pin, rotulo: opcoes.rotulo || "" });
+                    return { ok: false, guardado: true, chave: g.idem, erro: `Sem internet: o pedido${urgente ? " urgente" : ""} ficou guardado às ${new Date(g.em).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })} e vai ao almoxarifado quando a conexão voltar${pin != null ? " (a nuvem confere o PIN)" : ""}.${urgente ? " Se for urgente mesmo, chame o almoxarifado por rádio." : ""}` };
+                };
+                if (D && D.semInternet && D.semInternet()) {
+                    if (podeGuardar) return guardarAgora();
+                    return { ok: false, erro: "Sem internet agora. Tente de novo quando a conexão voltar." };
+                }
+                let resp;
+                try {
+                    resp = await Nuvem.cliente().rpc("pedir_reposicao", { p_empresa: Nuvem.empresa().id, p_posto: idPosto, p_bandejas: bandejas, p_itens: itens, p_idem: idem, p_origem: origem,
+                        p_fluxo: opcoes.fluxo || "", p_urgente: urgente, p_pin: pin });
+                } catch (e) { resp = { error: e }; }
+                const { data, error } = resp;
+                if (error && podeGuardar && D.erroDeRede(error)) { if (typeof Conexao !== "undefined") Conexao.checar(); return guardarAgora(); }
                 if (error) return { ok: false, erro: erroDe(error) };
                 if (data?.erro) return { ok: false, erro: data.erro };
                 await carregar(true);
@@ -235,19 +252,34 @@ const Almox = (function () {
         } catch (e) { return { ok: false, erro: erroDe(e) }; }
     }
 
-    // urgentes deste posto no turno atual (reposições + pedidos), para o limite por turno
+    // urgentes deste posto no turno atual (reposições + pedidos), para o limite por turno.
+    // A mesma conta do banco (urgentes_no_turno): linha parada e cancelados não contam.
     function urgentesNoTurno(idPosto) {
         const ini = typeof Calendario !== "undefined" && Calendario.inicioDoTurno ? Calendario.inicioDoTurno(agora()) : (() => { const t = new Date(); t.setHours(0, 0, 0, 0); return t.getTime(); })();
-        const rs = d.reposicoes.filter(r => r.posto === idPosto && r.urgente && r.criadoEm >= ini).length;
-        const ps = typeof Despacho !== "undefined" ? Despacho.lista().filter(p => p.posto === idPosto && p.urgente && (p.criadoEm || 0) >= ini).length : 0;
+        const rs = d.reposicoes.filter(r => r.posto === idPosto && r.urgente && !r.parada && r.estado !== "cancelado" && r.criadoEm >= ini).length;
+        const ps = typeof Despacho !== "undefined" ? Despacho.lista().filter(p => p.posto === idPosto && p.urgente && !p.parada && p.estado !== "cancelado" && (p.urgenteEm || p.criadoEm || 0) >= ini).length : 0;
         return rs + ps;
     }
 
     // Linha parada num fluxo de viagem: o pedido aberto do posto vai para o topo (ou nasce um, de 1 bandeja)
-    async function linhaParada(idPosto, idFluxo, pin = null) {
+    // opcoes (0.41): { guardarSemInternet, rotulo }
+    async function linhaParada(idPosto, idFluxo, pin = null, opcoes = {}) {
         try {
             if (naNuvem()) {
-                const { data, error } = await Nuvem.cliente().rpc("reposicao_linha_parada", { p_empresa: Nuvem.empresa().id, p_posto: idPosto, p_fluxo: idFluxo || "", p_pin: pin });
+                const D = typeof Despacho !== "undefined" ? Despacho : null;
+                const podeGuardar = Boolean(opcoes.guardarSemInternet && D && D.guardar) && (pin == null || D.PIN_VALIDO.test(String(pin)));
+                const guardarAgora = () => {
+                    const g = D.guardar({ tipo: "linha_parada_rep", posto: idPosto, fluxo: idFluxo || "", pin, rotulo: opcoes.rotulo || "" });
+                    return { ok: false, guardado: true, chave: g.idem, erro: `Sem internet: a linha parada ficou guardada às ${new Date(g.em).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })} e o tempo já está contando. Ela entra sozinha quando a conexão voltar (a nuvem confere o PIN). Enquanto isso, chame o almoxarifado por rádio.` };
+                };
+                if (D && D.semInternet && D.semInternet()) {
+                    if (podeGuardar) return guardarAgora();
+                    return { ok: false, erro: "Sem internet agora. Chame o almoxarifado por rádio." };
+                }
+                let resp;
+                try { resp = await Nuvem.cliente().rpc("reposicao_linha_parada", { p_empresa: Nuvem.empresa().id, p_posto: idPosto, p_fluxo: idFluxo || "", p_pin: pin }); } catch (e) { resp = { error: e }; }
+                const { data, error } = resp;
+                if (error && podeGuardar && D.erroDeRede(error)) { if (typeof Conexao !== "undefined") Conexao.checar(); return guardarAgora(); }
                 if (error) return { ok: false, erro: erroDe(error) };
                 if (data?.erro) return { ok: false, erro: data.erro };
                 await carregar(true);
@@ -630,7 +662,8 @@ const Almox = (function () {
             this.svg = el.querySelector("svg"); this.g = el.querySelector(".alm-bdjs"); this.nos = new Map();
         }
         // fila: [{ id, posto }] na ordem de entrega; nivel 1 recebe as primeiras (porNivel), o 2 as seguintes
-        set(fila, entregues, vazias, porNivel, entrada = "tras") {
+        // guia (0.41): quantas o separador já carregou; as outras ficam apagadas e a próxima pisca
+        set(fila, entregues, vazias, porNivel, entrada = "tras", guia = null) {
             const alvo = new Map();
             const niv = i => (i < porNivel ? "n1" : "n2");
             const resto = fila.map((b, i) => ({ ...b, n: i + 1, nivel: niv(i) })).filter((b, i) => i >= entregues);
@@ -646,6 +679,11 @@ const Almox = (function () {
                     g.style.transition = "";
                 }
                 poe(g, a.x, a.pista, 1);
+                if (a.b) {
+                    const i = a.b.n - 1;
+                    g.classList.toggle("falta", Boolean(guia) && i > guia.carregadas);
+                    g.classList.toggle("proxima", Boolean(guia) && i === guia.carregadas);
+                }
             }
             for (const [id, g] of this.nos) if (!alvo.has(id)) {
                 const i = fila.findIndex(b => b.id === id);
@@ -667,6 +705,32 @@ const Almox = (function () {
     const hhmm = t => new Date(t).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
     const minutosAte = t => Math.round((t - agora()) / 60000);
     const viagemDaVaga = v => (v.viagem ? viagemPorId(v.viagem) : null);
+
+    // 0.41: a guia de carga: quantas bandejas o separador já pôs no carrinho (esta tela, este navegador)
+    const assinaturaFila = fila => fila.map(b => `${b.posto}:${b.reposicao || ""}`).join("|");
+    function lerGuia() { try { return JSON.parse(localStorage.getItem("almGuiaCarga") || "{}"); } catch (e) { return {}; } }
+    function carregadasDe(vagaId, fila) {
+        const g = lerGuia()[vagaId];
+        if (!g || g.ass !== assinaturaFila(fila)) {
+            // a fila mudou: mantém as que continuam iguais no começo
+            const antes = g && g.ass ? g.ass.split("|") : [];
+            const agora_ = assinaturaFila(fila).split("|");
+            let k = 0; while (k < Math.min(g ? g.n : 0, antes.length, agora_.length) && antes[k] === agora_[k]) k++;
+            return Math.min(k, fila.length);
+        }
+        return Math.max(0, Math.min(g.n, fila.length));
+    }
+    function gravarCarregadas(vagaId, fila, n) {
+        const t = lerGuia();
+        t[vagaId] = { ass: assinaturaFila(fila), n: Math.max(0, Math.min(n, fila.length)) };
+        try { localStorage.setItem("almGuiaCarga", JSON.stringify(t)); } catch (e) { /* sem espaço */ }
+    }
+    // onde fica a bandeja i (0 = a primeira empurrada, a primeira a sair)
+    function lugarNoCarrinho(i, car) {
+        const pn = car?.porNivel || 2;
+        if ((car?.niveis || 2) === 1) return i === 0 ? "frente" : i === 1 ? "trás" : `${i + 1}ª posição`;
+        return `nível ${i < pn ? 1 : 2}, ${(i % pn) === 0 ? "frente" : "trás"}`;
+    }
 
     function filaDaVaga(v) {
         if (edicao[v.id]) return edicao[v.id].fila;
@@ -1036,9 +1100,12 @@ const Almox = (function () {
         const [rot] = ESTADOS_VAGA[v.estado] || ESTADOS_VAGA.livre;
         document.getElementById("almModalTitulo").textContent = `${v.nome} · ${rot}`;
         document.getElementById("almModalSub").textContent = car ? `Carrinho ${car.id}${car.tag ? ` · tag ${car.tag}` : ""} · ${cap} bandejas (${car.niveis} nível${car.niveis > 1 ? "eis" : ""} de ${car.porNivel})` : "Sem carrinho";
-        carroEm(document.getElementById("almCarroGrande"), `grande${v.id}${car?.id || ""}`, car?.niveis || 2, false)
-            .set(idsFila(fila), v.estado === "na_rua" && via ? via.entregues : 0, v.estado === "vazias" ? v.vazias : 0, car?.porNivel || 2, "tras");
         const pode = podeMontar();
+        // 0.41: montando: a próxima posição a carregar acende no desenho e na lista
+        const montando = !["na_rua", "vazias", "pronto"].includes(v.estado) && fila.length > 0;
+        const carregadas = montando ? carregadasDe(v.id, fila) : 0;
+        carroEm(document.getElementById("almCarroGrande"), `grande${v.id}${car?.id || ""}`, car?.niveis || 2, false)
+            .set(idsFila(fila), v.estado === "na_rua" && via ? via.entregues : 0, v.estado === "vazias" ? v.vazias : 0, car?.porNivel || 2, "tras", montando ? { carregadas } : null);
         let h = "";
         if (v.estado === "na_rua") {
             h = `<p>O carrinho ${esc(v.carrinho)} está na rua${via?.agv ? ` com o ${esc(via.agv)}` : ""}. Volta para esta vaga com as vazias.</p>`;
@@ -1054,11 +1121,12 @@ const Almox = (function () {
                     <label class="campo"><span>Circuito</span><select data-alm-campo="circuito"><option value="">Avulsa (sai quando ficar pronta)</option>${d.circuitos.filter(c => c.ativo).map(c => `<option value="${esc(c.id)}" ${c.id === e?.circuito ? "selected" : ""}>${esc(c.nome)}</option>`).join("")}</select></label>
                     ${e?.circuito ? `<label class="campo"><span>Saída</span><select data-alm-campo="saida">${saidas.map(t => `<option value="${t}" ${Math.abs(t - (e.saida || 0)) < 60000 ? "selected" : ""}>${hhmm(t)}</option>`).join("")}</select></label>` : ""}
                 </div>` : ""}
+                ${montando && pode ? htmlGuiaCarga(fila, carregadas, car) : ""}
                 <div class="alm-ordem" aria-label="Ordem de carga">${fila.length ? fila.map((b, i) => {
                     const r = b.reposicao ? d.reposicoes.find(x => x.id === b.reposicao) : null;
-                    const nivel = i < (car?.porNivel || 2) ? 1 : 2;
-                    const lugar = car?.niveis === 1 ? (i === 0 ? "frente" : "trás") : `nível ${nivel}, ${(i % (car?.porNivel || 2)) === 0 ? "frente" : "trás"}`;
-                    return `<div><span class="n">${i + 1}º</span><span class="alm-bolinha p" style="background:${corPosto(b.posto)}">${esc(String(b.posto).slice(0, 3))}</span><span>${esc(nomePosto(b.posto))}${r ? "" : ' <small class="suave">programado</small>'}</span><span class="onde">${lugar}</span>
+                    const lugar = lugarNoCarrinho(i, car);
+                    const cls = montando ? (i < carregadas ? "carregada" : i === carregadas ? "proxima" : "") : "";
+                    return `<div class="${cls}" ${cls === "proxima" ? 'aria-current="step"' : ""}><span class="n">${i < carregadas && montando ? "✓" : `${i + 1}º`}</span><span class="alm-bolinha p" style="background:${corPosto(b.posto)}">${esc(String(b.posto).slice(0, 3))}</span><span>${esc(nomePosto(b.posto))}${r ? "" : ' <small class="suave">programado</small>'}</span><span class="onde">${lugar}</span>
                         ${pode && !pronto ? `<button type="button" class="btn btn-mini" data-alm-tirar="${i}" aria-label="Tirar a bandeja ${i + 1}">×</button>` : ""}</div>`;
                 }).join("") : `<p class="suave">Nenhuma bandeja ainda. Use "Montar pelos pedidos" ou "Pôr na ${esc(v.nome)}" nos pedidos.</p>`}</div>
                 <p class="suave alm-dica"><b>Carregue nesta ordem</b>, por trás${car?.niveis === 2 ? ": o nível 1 primeiro, depois o nível 2" : ""}. A primeira que você empurra desce até a frente e é a primeira a sair. ${fila.length}/${cap} bandejas.</p>
@@ -1068,6 +1136,23 @@ const Almox = (function () {
                     ${!pronto && v.estado !== "livre" ? `<button type="button" class="btn" data-alm="liberar">Tirar o carrinho da vaga</button>` : ""}</div>` : ""}`;
         }
         ui.trocarHtml(document.getElementById("almModalLado"), h, forcar);
+    }
+
+    // 0.41: "Próxima: 3ª bandeja · Prensa 2 · nível 1, trás" e o botão Carreguei
+    function htmlGuiaCarga(fila, carregadas, car) {
+        if (carregadas >= fila.length) {
+            return `<div class="alm-guia feita" role="status"><b>Todas as ${fila.length} bandejas carregadas.</b><span>Confira e marque “Carrinho pronto”.</span>
+                <span class="alm-guia-acoes"><button type="button" class="btn btn-mini" data-alm="voltarUma">Voltar uma</button></span></div>`;
+        }
+        const b = fila[carregadas];
+        const r = b.reposicao ? d.reposicoes.find(x => x.id === b.reposicao) : null;
+        const itens = r && r.itens && r.itens.length ? r.itens.slice(0, 6).map(i => i.pn).join(", ") + (r.itens.length > 6 ? "…" : "") : "";
+        return `<div class="alm-guia" role="status" aria-live="polite">
+            <span class="alm-guia-n">${carregadas + 1}ª de ${fila.length}</span>
+            <span class="alm-bolinha p" style="background:${corPosto(b.posto)}">${esc(String(b.posto).slice(0, 3))}</span>
+            <span class="alm-guia-txt"><b>Bandeja de ${esc(nomePosto(b.posto))}</b><span>vai no <b>${lugarNoCarrinho(carregadas, car)}</b>${itens ? ` · ${esc(itens)}` : ""}</span></span>
+            <span class="alm-guia-acoes">${carregadas ? `<button type="button" class="btn btn-mini" data-alm="voltarUma">Voltar uma</button>` : ""}<button type="button" class="btn btn-primario" data-alm="carreguei">Carreguei</button></span>
+        </div>`;
     }
 
     async function salvarEdicao(pronto) {
@@ -1297,6 +1382,14 @@ const Almox = (function () {
             if (!alvoFila.length) ui.aviso("Nenhum pedido aberto para este circuito.", "aviso");
         }
         if (acao === "limpar" && e) { e.fila = []; desenharModal(true); desenhar(); }
+        // 0.41: a guia de carga
+        if ((acao === "carreguei" || acao === "voltarUma") && aberta) {
+            const v = d.vagas.find(o => o.id === aberta);
+            const fila = v ? filaDaVaga(v) : [];
+            const n = carregadasDe(aberta, fila);
+            gravarCarregadas(aberta, fila, acao === "carreguei" ? n + 1 : n - 1);
+            desenharModal(true);
+        }
         if (acao === "pronto") salvarEdicao(true);
         if (acao === "reabrir") {
             const v = d.vagas.find(o => o.id === aberta);

@@ -25,6 +25,9 @@
      conta da hora em que a linha precisa;
    - (0.24) os modos de entrega: chamada (de → para), troca (leva o cheio,
      traz o vazio) e milk run (rota com várias paradas, de tempo em tempo).
+   - (0.41) o carrinho de rota (reposição por bandejas e transferência): um
+     Atta leva a viagem inteira pelos postos do circuito e fica encostado em
+     cada um o tempo das bandejas (ou da transferência) antes de seguir.
    O que ela NÃO faz: rodar o firmware (isso é o Atta virtual, para
    conferir o cenário escolhido), bateria, falhas e gente no caminho.
 */
@@ -51,7 +54,8 @@
     const atendeR = (r, pr) => Boolean(r) && r.noPrazo[1] >= pr.prazoAlvo && r.ocupacao[1] <= pr.ocupacaoMax && r.naoAtendidos[1] <= Math.max(0.5, 0.005 * (r.pedidos?.[1] || 0));
     const MAX_FROTAS = 30;
     const DEMANDAS = { porHora: "pedidos por hora", consumo: "pelo consumo", horarios: "horários fixos", ciclo: "de tempo em tempo (milk run)" };
-    const ENTREGAS = { chamada: "quando a linha pede", troca: "troca (leva o cheio, traz o vazio)", milkrun: "milk run (rota com paradas, de tempo em tempo)" };
+    const ENTREGAS = { chamada: "quando a linha pede", troca: "troca (leva o cheio, traz o vazio)", milkrun: "milk run (rota com paradas, de tempo em tempo)",
+        rota: "carrinho de rota (bandejas: encosta em cada posto do circuito)" };
 
     // números aleatórios repetíveis (a mesma semente dá o mesmo estudo)
     function aleatorio(semente) {
@@ -99,13 +103,21 @@
             return [ir(f.de), { tipo: "CARREGAR" }].concat(...paradas.map(p => [ir(p), { tipo: "DESCARREGAR" }, { tipo: "CARREGAR" }]), [ir(f.de), { tipo: "DESCARREGAR" }]);
         }
         if (f.entrega === "troca") return [ir(f.de), { tipo: "CARREGAR" }, ir(f.para), { tipo: "DESCARREGAR" }, { tipo: "CARREGAR" }, ir(f.de), { tipo: "DESCARREGAR" }];
+        // 0.41: carrinho de rota: pega na vaga, encosta em cada posto (o tempo das bandejas) e devolve na vaga
+        if (f.entrega === "rota") {
+            const paradas = [f.para].concat(f.paradas || []).filter((x, i, a) => x && x !== f.de && a.indexOf(x) === i);
+            const n = Math.max(1, Math.min(4, Number(f.bandejasParada) || 1));
+            const encosto = Math.max(0, Number(f.encostoS ?? 6));
+            return [ir(f.de), { tipo: "CARREGAR" }].concat(...paradas.map(p => [ir(p), { tipo: "AGUARDAR", tempo: Math.round(n * encosto + 4 * n) }]), [ir(f.de), { tipo: "DESCARREGAR" }]);
+        }
         return [ir(f.de), { tipo: "CARREGAR" }, ir(f.para), { tipo: "DESCARREGAR" }];
     }
 
     // "Importar da planta": um fluxo por botão de posto (e a programação, se houver).
     // O estudo planeja a frota de produção: o Atta E-O protótipo vira o Atta E-O.
     const PROTOTIPOS = { "atta-e-o": "atta-e-o-serie" };
-    function fluxosDaPlanta(postos, programacoes, missoes) {
+    // 0.41: abastecimento: { circuitos (Almox), vagas, encostoS } para os fluxos de reposição e transferência
+    function fluxosDaPlanta(postos, programacoes, missoes, abastecimento = {}) {
         const lista = [];
         (postos || []).forEach(p => (p.botoes || []).forEach(b => {
             if (!b.missao) return;
@@ -121,7 +133,43 @@
                 pegarS: 30, entregarS: 30, prazoMin: 10, prioridade: Number(m?.prioridade) || 2, origem: "planta", pausaIntervalo: prog ? prog.pausar_intervalos !== false : true
             });
         }));
-        return lista;
+        return lista.concat(fluxosDeRota(postos, abastecimento));
+    }
+
+    // 0.41: reposição por bandejas e transferência viram viagens do carrinho de rota. Com os
+    // circuitos do Almoxarifado, uma viagem por circuito (os postos na ordem, de tempo em tempo);
+    // sem circuito, uma viagem por posto (1 por hora, para a pessoa ajustar).
+    function fluxosDeRota(postos, ab) {
+        const viagem = p => (p.fluxos || []).find(f => f.modo === "reposicao") || (p.fluxos || []).find(f => f.modo === "transferencia");
+        const comRota = (postos || []).filter(p => p.ativo !== false && viagem(p));
+        if (!comRota.length) return [];
+        const encostoPadrao = Number(ab.encostoS) > 0 ? Number(ab.encostoS) : 6;
+        const tempoNoPosto = f => f.modo === "transferencia" ? (f.espera === "tempo" ? Number(f.segundos) || 60 : 60) : (Number(f.encostoS) >= 0 && f.encostoS !== undefined ? Number(f.encostoS) : encostoPadrao);
+        const estDe = p => p.estacao || p.ponto;
+        const vagaDe = de => { const v = (ab.vagas || []).find(x => x.ponto && (!x.supermercado || x.supermercado === de)); return v ? v.ponto : de; };
+        const modelosDe = fs => [...new Set(fs.flatMap(f => (f.modelos || []).map(x => PROTOTIPOS[x] || x)))];
+        const r = [], usados = new Set();
+        (ab.circuitos || []).filter(c => c.ativo !== false).forEach(c => {
+            const ps = (c.postos || []).map(id => comRota.find(p => p.id === id)).filter(Boolean);
+            if (!ps.length) return;
+            ps.forEach(p => usados.add(p.id));
+            const fs = ps.map(viagem);
+            const de = vagaDe(fs[0].de);
+            const paradas = ps.map(estDe).filter(Boolean);
+            // o tempo encostado: a média dos postos do circuito (cada um pode ter o seu)
+            const encosto = Math.round(fs.reduce((t, f) => t + tempoNoPosto(f), 0) / fs.length);
+            r.push({ id: `rota:${c.id}`, nome: `Carrinho de rota · ${c.nome || c.id} (${ps.map(p => p.nome || p.id).join(", ")})`, entrega: "rota", de, para: paradas[0], paradas: paradas.slice(1),
+                encostoS: encosto, bandejasParada: 1, modelos: modelosDe(fs), demanda: { tipo: "ciclo", cicloMin: Math.max(5, Number(c.cadaMin) || 30) },
+                turnos: [], pegarS: 20, entregarS: 20, prazoMin: Math.max(15, Number(c.cadaMin) || 30), prioridade: 1, origem: "planta", pausaIntervalo: true });
+        });
+        comRota.filter(p => !usados.has(p.id)).forEach(p => {
+            const f = viagem(p);
+            if (!estDe(p) || !f.de) return;
+            r.push({ id: `rota:${p.id}`, nome: `${p.nome || p.id} · ${f.modo === "transferencia" ? "transferência" : "reposição por bandejas"} (carrinho de rota)`, entrega: "rota",
+                de: vagaDe(f.de), para: estDe(p), paradas: [], encostoS: tempoNoPosto(f), bandejasParada: 1, modelos: modelosDe([f]),
+                demanda: { tipo: "porHora", porHora: 1 }, turnos: [], pegarS: 20, entregarS: 20, prazoMin: 30, prioridade: 1, origem: "planta", pausaIntervalo: true });
+        });
+        return r;
     }
 
     // "Repetir a demanda do dia X": pedidos de um dia → pedidos por hora de cada botão
@@ -677,5 +725,5 @@
         return Object.keys(horas).map(Number).sort((a, b) => a - b).map(h => ({ h, pedidos: horas[h] }));
     }
 
-    return { PREMISSAS_PADRAO, DEMANDAS, ENTREGAS, MAX_FROTAS, atendeR, etapasDaEntrega, tempoTrechoProducao, rodar, rodada, contexto, rodarFrota, acharFrota, frotasDoCenario, nomeFrota, fluxosDaPlanta, fluxosDoDia, missaoDoFluxo, diaDeTrabalho, demandaPorHora, taxaBase, quantil, faixa, aleatorio, criarRotas };
+    return { PREMISSAS_PADRAO, DEMANDAS, ENTREGAS, MAX_FROTAS, atendeR, etapasDaEntrega, tempoTrechoProducao, rodar, rodada, contexto, rodarFrota, acharFrota, frotasDoCenario, nomeFrota, fluxosDaPlanta, fluxosDeRota, fluxosDoDia, missaoDoFluxo, diaDeTrabalho, demandaPorHora, taxaBase, quantil, faixa, aleatorio, criarRotas };
 });

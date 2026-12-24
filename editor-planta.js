@@ -1840,7 +1840,7 @@
                 case "estacaoNome": { const e = Planta.estacaoPorId(planta, no.estacao); if (e) e.nome = valor.trim(); break; }
                 case "estacaoFuncao": {
                     const e = Planta.estacaoPorId(planta, no.estacao);
-                    if (e) { if (["supermercado", "expedicao", "vaga"].includes(valor)) e.funcao = valor; else delete e.funcao; }
+                    if (e) { if (["supermercado", "expedicao", "vaga"].includes(valor)) e.funcao = valor; else delete e.funcao; e.funcaoVista = true; }   // 0.41: escolhida à mão: o assistente não pergunta
                     break;
                 }
                 case "estacaoMaquina": {
@@ -2673,8 +2673,15 @@
         }
         // 0.25: escala obrigatória e conferível
         if (typeof Escala !== "undefined" && !(await Escala.conferirAntesDePublicar(p()))) return;
+        // 0.41: estações que pelo nome não parecem posto de linha (DXF, estudo, cópia, planta antiga)
+        let jaConfirmou = false;
+        if (typeof AssistenteFuncoes !== "undefined") {
+            const r = await AssistenteFuncoes.revisar(p(), { publicar: true, antes: registrarDesfazer });
+            if (r.aplicou === false) return;
+            if (r.aplicou) { alterado(); jaConfirmou = true; if (r.mudou) ui.aviso(`${r.mudou} estaç${r.mudou === 1 ? "ão mudou" : "ões mudaram"} de função.`, "sucesso"); }
+        }
         const avisos = estado.validacao.avisos.length ? `\n\n${estado.validacao.avisos.length} aviso(s) na validação (não impedem).` : "";
-        if (!(await ui.confirmar({
+        if (!jaConfirmou && !(await ui.confirmar({
             titulo: `Publicar a revisão ${(estado.publicada.revisao || 0) + 1}?`,
             texto: "As próximas missões usam a planta nova. Missões já carregadas nos AGVs continuam com a revisão anterior." + avisos,
             confirmar: "Publicar"
@@ -3655,6 +3662,7 @@
             document.getElementById("editorAmbiente")?.addEventListener("click", () => Ambiente.alternar());
             document.getElementById("editorNovaAba")?.addEventListener("click", () => Ambiente.novaAba());
             document.getElementById("editorExportar")?.addEventListener("click", exportar);
+            document.getElementById("editorFuncoes")?.addEventListener("click", () => raiz.EditorPlanta.sugerirFuncoes());
             document.getElementById("editorImportar")?.addEventListener("click", () => document.getElementById("editorArquivoJson")?.click());
             document.getElementById("editorImagem")?.addEventListener("click", () => document.getElementById("editorArquivoImagem")?.click());
             document.getElementById("editorArquivoJson")?.addEventListener("change", e => {
@@ -4071,6 +4079,15 @@
         selecionar: (tipo, id) => { estado.selecao = tipo ? { tipo, id } : null; desenharMapa(); renderizarPropriedades(); },
         // 0.20: a corrida das tags muda o rascunho com desfazer
         alterarComDesfazer: fn => { registrarDesfazer(); fn(estado.rascunho); alterado(); },
+        // 0.41: a tela das funções das estações (todas)
+        sugerirFuncoes: async () => {
+            if (typeof AssistenteFuncoes === "undefined") return;
+            if (typeof Nuvem !== "undefined" && !Nuvem.exigir("administrar", "mudar a planta")) return;
+            const r = await AssistenteFuncoes.revisar(p(), { todas: true, antes: registrarDesfazer });
+            if (!r.aplicou) return;
+            alterado(); renderizarPropriedades(); desenharMapa();
+            ui.aviso(r.mudou ? `${r.mudou} estaç${r.mudou === 1 ? "ão mudou" : "ões mudaram"} de função. Publique a planta para valer.` : "Nenhuma função mudou.", r.mudou ? "sucesso" : "info");
+        },
         renderizarPropriedades: () => renderizarPropriedades(),
         redesenhar: () => { if (estado.mapa) desenharMapa(); },
         ambiente: Ambiente, trava: Trava,

@@ -62,7 +62,7 @@ const Despacho = (function () {
     function doBanco(x) {
         return {
             id: Number(x.id), missao: x.missao, posto: x.posto || null, agvFixo: x.agv_fixo || null,
-            prioridade: Number(x.prioridade ?? 1), urgente: Boolean(x.urgente), urgentePor: x.urgente_por || null,
+            prioridade: Number(x.prioridade ?? 1), urgente: Boolean(x.urgente), urgentePor: x.urgente_por || null, urgenteEm: ms(x.urgente_em),
             estado: x.estado, agv: x.agv || null, motivo: x.motivo || "", eta: x.eta_s ?? null,
             vinculo: x.vinculo != null ? Number(x.vinculo) : null, criadoPor: x.criado_por_nome || "",
             criadoEm: ms(x.criado_em), atribuidoEm: ms(x.atribuido_em), iniciadoEm: ms(x.iniciado_em),
@@ -74,7 +74,9 @@ const Despacho = (function () {
             // 0.40: preparo no almoxarifado (falta material, adiado) e linha parada
             prontoEm: ms(x.pronto_em), falta: x.falta || "", faltaEm: ms(x.falta_em), adiadoAte: ms(x.adiado_ate),
             parada: Boolean(x.parada), paradaEm: ms(x.parada_em), paradaFim: ms(x.parada_fim), paradaPor: x.parada_por_nome || "",
-            ordemFrota: Boolean(x.ordem_frota)
+            ordemFrota: Boolean(x.ordem_frota),
+            // 0.41: segurado na fila até adiadoAte (pedido pendente)
+            seguradoMotivo: x.segurado_motivo || "", seguradoPor: x.segurado_por_nome || ""
         };
     }
 
@@ -172,30 +174,89 @@ const Despacho = (function () {
     /* ---------------- 0.26: pedidos guardados sem internet (tablet do posto) ----------------
        Sem internet, o pedido do tablet fica guardado aqui com uma chave; quando a
        conexão volta, sai com a mesma chave (o banco devolve o mesmo pedido se ele
-       já tinha entrado). Pedido urgente com PIN não fica guardado (o PIN é
-       conferido na nuvem e não fica neste aparelho). Guardado há mais de 1 h é
-       descartado, com aviso: o material pode não fazer mais falta. */
+       já tinha entrado) e com a HORA DO APERTO (0.41: o tempo de linha parada e a
+       espera contam de quando a pessoa apertou, não de quando a rede voltou).
+       0.41: também a linha parada, o pedido urgente e a reposição (normal ou
+       urgente). O PIN digitado NÃO é gravado no aparelho: fica só na memória desta
+       aba até sair (a nuvem confere quando a conexão volta). Se o tablet for
+       reiniciado antes, o guardado pede o PIN de novo. Pedido normal guardado há
+       mais de 1 h é descartado, com aviso; linha parada e urgente, depois de 4 h. */
     const CHAVE_GUARDADOS = "pedidosSemInternet";
+    const CHAVE_RECUSADOS = "guardadosRecusados";
     const VALIDADE_GUARDADO = 60 * 60000;
+    const VALIDADE_PARADA = 4 * 60 * 60000;
+    const TIPOS_GUARDADO = { pedido: "pedido", linha_parada: "linha parada", reposicao: "reposição", linha_parada_rep: "linha parada" };
+    const pinsGuardados = new Map();     // idem -> PIN (só na memória)
     let reenviando = false;
     const novaChave = () => "t" + Date.now().toString(36) + Math.random().toString(36).slice(2, 10) + Math.random().toString(36).slice(2, 6);
     const semInternet = () => typeof Conexao !== "undefined" && !Conexao.online();
     const erroDeRede = e => /Failed to fetch|NetworkError|Load failed|Sem conexão|network|fetch/i.test(String(e?.message || e || ""));
+    const horaCurta = ms => new Date(ms).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
+    const PIN_VALIDO = /^[0-9]{4,8}$/;
     function guardados() {
-        try { const l = JSON.parse(localStorage.getItem(CHAVE_GUARDADOS) || "[]"); return Array.isArray(l) ? l : []; } catch (e) { return []; }
+        try { const l = JSON.parse(localStorage.getItem(CHAVE_GUARDADOS) || "[]"); return Array.isArray(l) ? l.map(g => Object.assign({ tipo: "pedido" }, g)) : []; } catch (e) { return []; }
     }
     function gravarGuardados(l) {
         try { localStorage.setItem(CHAVE_GUARDADOS, JSON.stringify(l)); } catch (e) { /* sem espaço */ }
         avisar();
     }
+    // dados: { tipo, idem, missao, posto, agvFixo, repetir, vinculoIdem, criadoPor, referencia, carga, fluxo, bandejas, itens, urgente, pin, rotulo }
     function guardar(dados) {
         const l = guardados();
-        const g = { idem: dados.idem, em: agora(), missao: dados.missao, posto: dados.posto || null, agvFixo: dados.agvFixo || null,
+        const tipo = TIPOS_GUARDADO[dados.tipo] ? dados.tipo : "pedido";
+        const g = { tipo, idem: dados.idem || novaChave(), em: agora(), missao: dados.missao || "", posto: dados.posto || null, agvFixo: dados.agvFixo || null,
                     repetir: Boolean(dados.repetir), vinculoIdem: dados.vinculoIdem || null, criadoPor: dados.criadoPor || "",
-                    referencia: dados.referencia || "", carga: dados.carga || "" };
+                    referencia: dados.referencia || "", carga: dados.carga || "", fluxo: dados.fluxo || "",
+                    bandejas: Math.max(1, Math.min(4, Number(dados.bandejas) || 1)), itens: Array.isArray(dados.itens) ? dados.itens.slice(0, 40) : [],
+                    urgente: Boolean(dados.urgente || dados.pin != null || tipo === "linha_parada" || tipo === "linha_parada_rep"),
+                    comPin: dados.pin != null, rotulo: String(dados.rotulo || "").slice(0, 60) };
+        if (dados.pin != null) pinsGuardados.set(g.idem, String(dados.pin));
         l.push(g);
         gravarGuardados(l);
         return g;
+    }
+    // o guardado com PIN cujo PIN se perdeu (o tablet foi reiniciado): espera a pessoa digitar de novo
+    const esperaPin = g => Boolean(g.comPin && !pinsGuardados.has(g.idem));
+    function darPinGuardado(idem, pin) {
+        if (!PIN_VALIDO.test(String(pin || ""))) return { ok: false, erro: "O PIN tem de 4 a 8 números." };
+        pinsGuardados.set(idem, String(pin));
+        avisar();
+        reenviarGuardados();
+        return { ok: true };
+    }
+    function descartarGuardado(idem) {
+        pinsGuardados.delete(idem);
+        gravarGuardados(guardados().filter(x => x.idem !== idem));
+    }
+    // o que não entrou quando a conexão voltou (o tablet mostra até a pessoa ver)
+    function recusados() {
+        try { const l = JSON.parse(localStorage.getItem(CHAVE_RECUSADOS) || "[]"); return Array.isArray(l) ? l : []; } catch (e) { return []; }
+    }
+    function gravarRecusado(g, erro) {
+        const l = recusados().concat([{ idem: g.idem, tipo: g.tipo, posto: g.posto, rotulo: g.rotulo || nomeMissao(g.missao), em: g.em, erro: String(erro || "").slice(0, 200) }]).slice(-10);
+        try { localStorage.setItem(CHAVE_RECUSADOS, JSON.stringify(l)); } catch (e) { /* sem espaço */ }
+    }
+    function verRecusado(idem) {
+        try { localStorage.setItem(CHAVE_RECUSADOS, JSON.stringify(recusados().filter(x => x.idem !== idem))); } catch (e) { /* sem espaço */ }
+        avisar();
+    }
+    function nomeGuardado(g) {
+        const nome = g.rotulo || (g.missao ? nomeMissao(g.missao) : g.fluxo || "");
+        if (g.tipo === "linha_parada" || g.tipo === "linha_parada_rep") return `Linha parada${nome ? ` (${nome})` : ""}`;
+        if (g.tipo === "reposicao") return `${g.urgente ? "Reposição urgente" : "Reposição"}${nome ? ` (${nome})` : ""}`;
+        return `${nome || "Pedido"}${g.urgente ? " (urgente)" : ""}`;
+    }
+    async function enviarGuardado(g, feitos) {
+        const base = { p_empresa: Nuvem.empresa().id, p_idem: g.idem, p_em: new Date(g.em).toISOString() };
+        const pin = g.comPin ? pinsGuardados.get(g.idem) : null;
+        if (g.tipo === "linha_parada") return Nuvem.cliente().rpc("marcar_linha_parada", Object.assign(base, { p_posto: g.posto, p_missao: g.missao, p_pin: pin }));
+        if (g.tipo === "linha_parada_rep") return Nuvem.cliente().rpc("reposicao_linha_parada", Object.assign(base, { p_posto: g.posto, p_fluxo: g.fluxo || "", p_pin: pin }));
+        if (g.tipo === "reposicao") return Nuvem.cliente().rpc("pedir_reposicao", Object.assign(base, { p_posto: g.posto, p_bandejas: g.bandejas || 1, p_itens: g.itens || [],
+            p_origem: "tablet", p_fluxo: g.fluxo || "", p_urgente: Boolean(g.urgente), p_pin: pin }));
+        return Nuvem.cliente().rpc("criar_pedido", Object.assign(base, {
+            p_missao: g.missao, p_posto: g.posto, p_agv: g.agvFixo,
+            p_vinculo: g.vinculoIdem ? (feitos[g.vinculoIdem] ?? null) : null, p_repetir: g.repetir, p_pin: pin,
+            p_referencia: g.referencia || null, p_carga: g.carga || null }));
     }
     async function reenviarGuardados() {
         if (reenviando || !usarNuvem() || semInternet()) return;
@@ -203,41 +264,49 @@ const Despacho = (function () {
         if (!l.length) return;
         reenviando = true;
         const feitos = {};          // idem -> id do pedido (para o "na mesma viagem")
-        let enviados = 0;
+        let enviados = 0, reposicoes = 0;
         try {
             // velhos demais: descarta
-            const velhos = l.filter(g => agora() - g.em > VALIDADE_GUARDADO);
+            const velhos = l.filter(g => agora() - g.em > (g.urgente ? VALIDADE_PARADA : VALIDADE_GUARDADO));
             if (velhos.length) {
+                velhos.forEach(g => pinsGuardados.delete(g.idem));
                 l = l.filter(g => !velhos.includes(g));
                 gravarGuardados(l);
-                if (typeof ui !== "undefined") ui.aviso(`${velhos.length} pedido${velhos.length > 1 ? "s" : ""} guardado${velhos.length > 1 ? "s" : ""} há mais de 1 hora sem internet ${velhos.length > 1 ? "foram descartados" : "foi descartado"}. Peça de novo se ainda precisar.`, "aviso");
+                if (typeof ui !== "undefined") ui.aviso(`${velhos.length} pedido${velhos.length > 1 ? "s" : ""} guardado${velhos.length > 1 ? "s" : ""} sem internet ${velhos.length > 1 ? "ficaram" : "ficou"} velho${velhos.length > 1 ? "s" : ""} demais e ${velhos.length > 1 ? "foram descartados" : "foi descartado"} (${velhos.map(nomeGuardado).join(", ")}). Peça de novo se ainda precisar.`, "aviso");
             }
             for (const g of guardados()) {
+                if (esperaPin(g)) continue;              // o tablet mostra "Digitar o PIN de novo"
                 let resposta;
-                try {
-                    // (o rpc do supabase-js é "thenable", sem .catch)
-                    resposta = await Nuvem.cliente().rpc("criar_pedido", {
-                        p_empresa: Nuvem.empresa().id, p_missao: g.missao, p_posto: g.posto, p_agv: g.agvFixo,
-                        p_vinculo: g.vinculoIdem ? (feitos[g.vinculoIdem] ?? null) : null, p_repetir: g.repetir, p_pin: null,
-                        p_referencia: g.referencia || null, p_carga: g.carga || null, p_idem: g.idem
-                    });
-                } catch (e) { resposta = { error: e }; }
+                // (o rpc do supabase-js é "thenable", sem .catch)
+                try { resposta = await enviarGuardado(g, feitos); } catch (e) { resposta = { error: e }; }
                 const { data, error } = resposta;
                 if (error && erroDeRede(error)) break;            // caiu de novo: tenta depois
+                pinsGuardados.delete(g.idem);
                 gravarGuardados(guardados().filter(x => x.idem !== g.idem));
+                const nome = nomeGuardado(g);
                 if (error) {
                     const repetido = error.hint === "repetido" || /igual aguardando/.test(error.message || "");
-                    if (typeof ui !== "undefined") ui.aviso(repetido ? `${nomeMissao(g.missao)}: já tinha um pedido igual na fila; o guardado não foi repetido.` : `Pedido guardado (${nomeMissao(g.missao)}) não entrou: ${erroDe(error)}`, repetido ? "aviso" : "erro");
+                    if (!repetido) gravarRecusado(g, erroDe(error));
+                    if (typeof ui !== "undefined") ui.aviso(repetido ? `${nome}: já tinha um pedido igual na fila; o guardado não foi repetido.` : `${nome}, guardado às ${horaCurta(g.em)}, não entrou: ${erroDe(error)}`, repetido ? "aviso" : "erro");
                     continue;
                 }
-                const novo = doBanco(data);
-                feitos[g.idem] = novo.id;
-                if (!lista.some(p => p.id === novo.id)) lista.push(novo);
+                if (data?.erro) {
+                    // já marcada por outro tablet ou pelo líder, ou o material chegou antes: não é falha
+                    const informativo = data.ja_marcada || data.chegou_depois;
+                    if (!informativo) gravarRecusado(g, data.erro);
+                    if (typeof ui !== "undefined") ui.aviso(`${nome}, guardado às ${horaCurta(g.em)}: ${data.erro}`, informativo ? "aviso" : "erro");
+                    continue;
+                }
+                if (g.tipo === "reposicao" || g.tipo === "linha_parada_rep") { reposicoes++; enviados++; continue; }
+                const novo = data && data.id ? doBanco(data) : null;
+                if (novo) { feitos[g.idem] = novo.id; if (!lista.some(p => p.id === novo.id)) lista.push(novo); }
+                if (g.tipo === "linha_parada" && typeof ui !== "undefined") ui.aviso(`Linha parada guardada às ${horaCurta(g.em)} entrou: o tempo conta desde ${horaCurta(g.em)}.`, "sucesso");
                 enviados++;
             }
         } finally {
             reenviando = false;
-            if (enviados) { avisar(); acordar(); if (typeof ui !== "undefined") ui.aviso(`${enviados} pedido${enviados > 1 ? "s" : ""} guardado${enviados > 1 ? "s" : ""} ${enviados > 1 ? "entraram" : "entrou"} na fila.`, "sucesso"); }
+            if (reposicoes && typeof Almox !== "undefined" && Almox.carregar) Almox.carregar(true);
+            if (enviados) { avisar(); acordar(); if (typeof ui !== "undefined") ui.aviso(`${enviados} pedido${enviados > 1 ? "s" : ""} guardado${enviados > 1 ? "s" : ""} ${enviados > 1 ? "entraram" : "entrou"}.`, "sucesso"); }
         }
     }
 
@@ -250,15 +319,19 @@ const Despacho = (function () {
         const carga = String(dados.carga || "").trim().slice(0, 120);
         const referencia = String(dados.referencia || "").trim().slice(0, 60);
         if (!podeNivel("pedir")) return { ok: false, erro: "Seu perfil não permite pedir missões." };
-        // 0.40: limite de urgentes por posto no turno (conferido aqui, na nuvem e sem nuvem)
+        // 0.40: limite de urgentes por posto no turno (conferido aqui e, na nuvem, de novo no banco)
         if (dados.pin != null && posto) { const lim = passouLimiteUrgente(postosAtuais().find(x => x.id === posto)); if (lim) return { ok: false, erro: lim }; }
         try {
             if (usarNuvem()) {
                 const idem = dados.idem || novaChave();
-                const podeGuardar = dados.guardarSemInternet && dados.pin == null;
+                // 0.41: o urgente com PIN também fica guardado (a nuvem confere o PIN quando a conexão voltar)
+                const podeGuardar = Boolean(dados.guardarSemInternet) && (dados.pin == null || PIN_VALIDO.test(String(dados.pin)));
+                const msgGuardado = dados.pin != null
+                    ? `Sem internet: o pedido urgente ficou guardado às ${horaCurta(agora())} e sai quando a conexão voltar (a nuvem confere o PIN). Se for urgente mesmo, chame o almoxarifado por rádio.`
+                    : "Sem internet: o pedido ficou guardado neste tablet e sai quando a conexão voltar.";
                 if (semInternet()) {
-                    if (podeGuardar) return { ok: false, guardado: true, chave: guardar(Object.assign({}, dados, { idem, carga, referencia })).idem, erro: "Sem internet: o pedido ficou guardado neste tablet e sai quando a conexão voltar." };
-                    return { ok: false, erro: dados.pin != null ? "Pedido urgente com PIN precisa de internet (o PIN é conferido na nuvem)." : "Sem internet agora. Tente de novo quando a conexão voltar." };
+                    if (podeGuardar) return { ok: false, guardado: true, chave: guardar(Object.assign({}, dados, { tipo: "pedido", idem, carga, referencia })).idem, erro: msgGuardado };
+                    return { ok: false, erro: dados.pin != null && !PIN_VALIDO.test(String(dados.pin)) ? "O PIN tem de 4 a 8 números." : "Sem internet agora. Tente de novo quando a conexão voltar." };
                 }
                 let r;
                 try {
@@ -271,7 +344,7 @@ const Despacho = (function () {
                 const { data, error } = r;
                 if (error && erroDeRede(error)) {
                     if (typeof Conexao !== "undefined") Conexao.checar();
-                    if (podeGuardar) return { ok: false, guardado: true, chave: guardar(Object.assign({}, dados, { idem, carga, referencia })).idem, erro: "Sem internet: o pedido ficou guardado neste tablet e sai quando a conexão voltar." };
+                    if (podeGuardar) return { ok: false, guardado: true, chave: guardar(Object.assign({}, dados, { tipo: "pedido", idem, carga, referencia })).idem, erro: msgGuardado };
                 }
                 if (error) return { ok: false, erro: erroDe(error), repetido: error.hint === "repetido" || /igual aguardando/.test(error.message || "") };
                 if (data?.erro) return { ok: false, erro: data.erro };
@@ -298,7 +371,7 @@ const Despacho = (function () {
             if (urgente) { const lim = passouLimiteUrgente(p); if (lim) return { ok: false, erro: lim }; }
             const novo = {
                 id: ++d.seq, missao, posto, agvFixo, prioridade: urgente ? 3 : Math.max(0, Math.min(3, Number(m.prioridade ?? 1))),
-                urgente, urgentePor: urgente ? "líder (PIN)" : null, estado: "pendente", agv: null, motivo: "", eta: null,
+                urgente, urgentePor: urgente ? "líder (PIN)" : null, urgenteEm: urgente ? agora() : null, estado: "pendente", agv: null, motivo: "", eta: null,
                 vinculo: dados.vinculo ?? null, criadoPor: dados.criadoPor || (posto ? `Posto ${posto}` : "Despacho"),
                 criadoEm: agora(), atribuidoEm: null, iniciadoEm: null, concluidoEm: null, origem: "manual", devidoEm: null, acabaEm: null, adiantado: false,
                 carga, referencia, externoId: null
@@ -378,7 +451,7 @@ const Despacho = (function () {
         if (!posto || typeof Configuracao === "undefined") return null;
         const limite = Configuracao.valor("urgentesPorTurno", posto);
         if (!limite) return null;
-        const n = typeof Almox !== "undefined" && Almox.urgentesNoTurno ? Almox.urgentesNoTurno(posto.id) : lista.filter(p => p.posto === posto.id && p.urgente).length;
+        const n = typeof Almox !== "undefined" && Almox.urgentesNoTurno ? Almox.urgentesNoTurno(posto.id) : lista.filter(p => p.posto === posto.id && p.urgente && !p.parada && p.estado !== "cancelado").length;
         return n >= limite ? `Limite de ${limite} pedido${limite > 1 ? "s" : ""} urgente${limite > 1 ? "s" : ""} por turno neste posto. Fale com o líder (linha parada não conta).` : null;
     }
     function tornarUrgente(id, pin) {
@@ -394,14 +467,21 @@ const Despacho = (function () {
             if (!["pendente", "preparando"].includes(p.estado)) return { ok: false, erro: `O pedido já saiu para o AGV ${p.agv || ""}.` };
             const lim = passouLimiteUrgente(posto);
             if (lim) return { ok: false, erro: lim };
-            Object.assign(p, { prioridade: 3, urgente: true, urgentePor: pin != null ? "líder (PIN)" : "Despacho" });
+            Object.assign(p, { prioridade: 3, urgente: true, urgentePor: pin != null ? "líder (PIN)" : "Despacho", urgenteEm: agora() });
         }));
     }
 
     function alterarPrioridade(id, prioridade) {
+        // 0.41: o limite de urgentes vale também aqui (o banco confere de novo)
+        const p0 = lista.find(x => x.id === id);
+        if (prioridade === 3 && p0 && p0.posto && !p0.urgente) {
+            const lim0 = passouLimiteUrgente(postosAtuais().find(x => x.id === p0.posto));
+            if (lim0) return Promise.resolve({ ok: false, erro: lim0 });
+        }
         return chamar("alterar_prioridade", { p_pedido: id, p_prioridade: prioridade }, () => mudarLocal(id, p => {
             if (p.estado !== "pendente") return { ok: false, erro: `O pedido já saiu para o AGV ${p.agv || ""}.` };
-            Object.assign(p, { prioridade, urgente: prioridade === 3 });
+            if (p.parada && !p.paradaFim) return { ok: false, erro: "Este pedido é de linha parada: a prioridade só volta quando o material chegar." };
+            Object.assign(p, { prioridade, urgente: prioridade === 3, urgenteEm: prioridade === 3 ? (p.urgenteEm || agora()) : null });
         }));
     }
 
@@ -411,6 +491,38 @@ const Despacho = (function () {
             p.motivo = `liberado para automático (era do AGV ${p.agvFixo})`;
             p.agvFixo = null;
         }));
+    }
+
+    // 0.41: segurar na fila até uma hora (0 = soltar)
+    function segurar(id, minutos, motivo = "") {
+        const m = Math.max(0, Math.min(720, Math.round(Number(minutos) || 0)));
+        return chamar("segurar_pedido", { p_pedido: id, p_minutos: m, p_motivo: String(motivo || "").slice(0, 120) }, () => mudarLocal(id, p => {
+            if (p.estado !== "pendente") return { ok: false, erro: "Só um pedido que ainda está na fila." };
+            if (m && p.parada && !p.paradaFim) return { ok: false, erro: "Pedido de linha parada não se segura." };
+            Object.assign(p, { adiadoAte: m ? agora() + m * 60000 : null, seguradoMotivo: m ? String(motivo || "").slice(0, 120) : "", seguradoPor: m ? nomeDestaAba() : "" });
+        }));
+    }
+    // 0.41: passar o pedido para outro Atta (agvId vazio = automático), com o motivo.
+    // Prometido a um Atta e ainda na fila dele: tira de lá primeiro (como no cancelar).
+    async function trocarAtta(id, agvId, motivo = "") {
+        const p = lista.find(x => x.id === Number(id));
+        if (!p) return { ok: false, erro: "Pedido não encontrado." };
+        if (!["pendente", "atribuido"].includes(p.estado)) return { ok: false, erro: "O pedido já começou: não dá mais para trocar o Atta." };
+        if (p.ordemFrota) return { ok: false, erro: "Ordem de frota é de um Atta só: cancele e dê outra." };
+        if (agvId && agvId === p.agv) return { ok: false, erro: `O pedido já está com o ${agvId}.` };
+        if (p.estado === "atribuido") {
+            const agv = agvs[p.agv];
+            const indice = indiceNaFila(p);
+            if (agv && indice < 0 && agvTemMissao(agv, p.missao)) return { ok: false, erro: `O AGV ${p.agv} já carregou a missão: não dá mais para trocar.` };
+            if (agv && indice >= 0 && typeof removerDaFilaDoAGV === "function") removerDaFilaDoAGV(agv, indice, { avisarDespacho: false });
+        }
+        const r = await chamar("trocar_atta_pedido", { p_pedido: p.id, p_agv: agvId || null, p_motivo: String(motivo || "").slice(0, 120) }, () => mudarLocal(p.id, x => {
+            const texto = `${agvId ? `passado para o ${agvId}` : "liberado para automático"}${x.agv ? ` (era do ${x.agv})` : x.agvFixo ? ` (era só do ${x.agvFixo})` : ""}${motivo ? `: ${motivo}` : ""}`;
+            Object.assign(x, { agvFixo: agvId || null, estado: "pendente", agv: null, atribuidoEm: null, eta: null, motivo: texto.slice(0, 200) });
+        }));
+        // na nuvem o banco já registra (acoes); sem nuvem, o registro do site
+        if (r.ok && !usarNuvem() && typeof registrarAcaoSite === "function") registrarAcaoSite(agvId || p.agv || "", "missao", "PEDIDO_TROCOU_ATTA", `Pedido #${p.id}: ${agvId ? `para o ${agvId}` : "automático"}${motivo ? ` (${motivo})` : ""}`);
+        return r;
     }
 
     // Cancela. Se já está na fila do AGV, tira de lá (só se ainda não carregou).
@@ -623,12 +735,24 @@ const Despacho = (function () {
        Acima de urgente. Com o PIN do líder (ou quem tem permissão de urgente).
        Promove o pedido aberto do mesmo botão; sem pedido aberto, cria um. O tempo
        conta até o material chegar (na troca, até o "trazer cheio"). */
+    // dados: { posto, missao, pin, guardarSemInternet, rotulo }
     async function linhaParada(dados) {
         const posto = String(dados.posto || ""), missao = String(dados.missao || "");
         const pin = dados.pin ?? null;
         if (usarNuvem()) {
+            // 0.41: sem internet, fica guardada com a hora do aperto
+            const podeGuardar = Boolean(dados.guardarSemInternet) && (pin == null || PIN_VALIDO.test(String(pin)));
+            const guardarAgora = () => { const g = guardar({ tipo: "linha_parada", posto, missao, pin, rotulo: dados.rotulo || "" });
+                return { ok: false, guardado: true, chave: g.idem, erro: `Sem internet: a linha parada ficou guardada às ${horaCurta(g.em)} e o tempo já está contando. Ela entra sozinha quando a conexão voltar (a nuvem confere o PIN). Enquanto isso, chame o almoxarifado por rádio.` }; };
+            if (semInternet()) {
+                if (podeGuardar) return guardarAgora();
+                return { ok: false, erro: pin != null && !PIN_VALIDO.test(String(pin)) ? "O PIN tem de 4 a 8 números." : "Sem internet agora. Chame o almoxarifado por rádio." };
+            }
             try {
-                const { data, error } = await Nuvem.cliente().rpc("marcar_linha_parada", { p_empresa: Nuvem.empresa().id, p_posto: posto, p_missao: missao, p_pin: pin });
+                let r;
+                try { r = await Nuvem.cliente().rpc("marcar_linha_parada", { p_empresa: Nuvem.empresa().id, p_posto: posto, p_missao: missao, p_pin: pin }); } catch (e) { r = { error: e }; }
+                const { data, error } = r;
+                if (error && erroDeRede(error) && podeGuardar) { if (typeof Conexao !== "undefined") Conexao.checar(); return guardarAgora(); }
                 if (error) return { ok: false, erro: erroDe(error) };
                 if (data?.erro) return { ok: false, erro: data.erro };
                 await recarregar(); acordar();
@@ -727,6 +851,13 @@ const Despacho = (function () {
         return -1;
     }
 
+    // 0.41: segurado na fila (Despacho › Segurar): não sai antes da hora
+    const seguradoAte = p => p.estado === "pendente" && p.adiadoAte && p.adiadoAte > agora() ? p.adiadoAte : null;
+    function segurado(p) {
+        const ate = seguradoAte(p);
+        return ate ? `segurado até ${new Date(ate).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}${p.seguradoMotivo ? ` (${p.seguradoMotivo})` : ""}` : null;
+    }
+
     // 0.20: intervalo do calendário com "só pedidos urgentes" para o posto do pedido
     function bloqueioCalendario(p) {
         if (p.estado !== "pendente" || p.urgente || typeof Calendario === "undefined" || !Calendario.carregado || !Calendario.carregado()) return null;
@@ -821,7 +952,7 @@ const Despacho = (function () {
         if (!pendentes.length) { espera = Object.fromEntries(Object.entries(espera).filter(([id]) => lista.some(p => p.id === Number(id) && daViagem(p) && p.estado === "pendente"))); return; }
         const planta = plantaPublicada();
         const bloqueados = {};
-        pendentes.forEach(p => { const b = bloqueioCalendario(p); if (b) bloqueados[p.id] = b; });
+        pendentes.forEach(p => { const b = bloqueioCalendario(p) || segurado(p); if (b) bloqueados[p.id] = b; });
         const r = Despachante.decidir({
             pedidos: lista.filter(p => ESTADOS_ATIVOS.includes(p.estado) && p.estado !== "preparando" && !bloqueados[p.id] && !daViagem(p)).map(p => Object.assign({}, p)),
             agvs: Object.values(agvs).map(agvParaDespacho).filter(a => !comViagem.has(a.id)),
@@ -1161,24 +1292,39 @@ const Despacho = (function () {
         return r;
     }
 
+    const hhmm = ms => new Date(ms).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
+    // 0.41: o Atta parado no posto esperando a confirmação do operador (desde quando)
+    const confirmaDesde = new Map();
+    function esperaConfirmacao(p) {
+        const agv = p.estado === "em_execucao" && p.agv ? agvs[p.agv] : null;
+        const chave = agv ? `${agv.id}|${p.id}` : null;
+        if (!agv || agv.estadoMissao !== "AGUARDANDO_CONFIRMACAO" || agv.missaoAtual !== p.missao) { if (chave) confirmaDesde.delete(chave); return null; }
+        if (!confirmaDesde.has(chave)) confirmaDesde.set(chave, agora());
+        return confirmaDesde.get(chave);
+    }
     function htmlPedido(p, posicao) {
         const f = faltam(p);
-        const tempo = p.estado === "preparando" ? (p.falta ? `falta material: ${p.falta}` : `no almoxarifado há ${textoTempo(Math.round((agora() - p.criadoEm) / 1000))}${p.adiadoAte && p.adiadoAte > agora() ? ` · adiado até ${new Date(p.adiadoAte).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}` : ""}`)
+        const ate = seguradoAte(p);
+        const tempo = p.estado === "preparando" ? (p.falta ? `falta material: ${p.falta}` : `no almoxarifado há ${textoTempo(Math.round((agora() - p.criadoEm) / 1000))}${p.adiadoAte && p.adiadoAte > agora() ? ` · adiado até ${hhmm(p.adiadoAte)}` : ""}`)
             : p.estado === "pendente" ? `esperando há ${textoTempo(Math.round((agora() - p.criadoEm) / 1000))}`
-            : f != null ? (p.estado === "atribuido" ? `termina em ~${textoTempo(f)}` : `termina em ~${textoTempo(f)}`)
+            : f != null ? `termina em ~${textoTempo(f)} (${hhmm(agora() + f * 1000)})`
             : p.concluidoEm ? (typeof tempoRelativo === "function" ? tempoRelativo(p.concluidoEm) : "") : "";
         const operar = podeNivel("operar");
+        const parada = p.parada && !p.paradaFim;
+        const conf = esperaConfirmacao(p);
         const acoes = [];
         if (["pendente", "preparando"].includes(p.estado) && !p.urgente && podeNivel("urgente")) acoes.push(`<button type="button" class="btn btn-mini" data-desp="urgente" data-id="${p.id}">Urgente</button>`);
         if (p.estado === "pendente" && operar) {
-            acoes.push(`<select class="desp-prio" data-desp="prioridade" data-id="${p.id}" aria-label="Prioridade do pedido ${p.id}">${Despachante.NOMES_PRIORIDADE.slice(0, 4).map((n, i) => `<option value="${i}" ${i === p.prioridade ? "selected" : ""}>${n}</option>`).join("")}</select>`);
+            if (!parada) acoes.push(`<select class="desp-prio" data-desp="prioridade" data-id="${p.id}" aria-label="Prioridade do pedido ${p.id}">${Despachante.NOMES_PRIORIDADE.slice(0, 4).map((n, i) => `<option value="${i}" ${i === p.prioridade ? "selected" : ""}>${n}</option>`).join("")}</select>`);
             if (p.agvFixo) acoes.push(`<button type="button" class="btn btn-mini" data-desp="liberar" data-id="${p.id}">Liberar para automático</button>`);
+            if (ate) acoes.push(`<button type="button" class="btn btn-mini" data-desp="soltar" data-id="${p.id}">Soltar agora</button>`);
+            else if (!parada && !p.ordemFrota) acoes.push(`<button type="button" class="btn btn-mini" data-desp="segurar" data-id="${p.id}">Segurar</button>`);
         }
+        if (["pendente", "atribuido"].includes(p.estado) && operar && !p.ordemFrota) acoes.push(`<button type="button" class="btn btn-mini" data-desp="trocarAtta" data-id="${p.id}">${p.agv || p.agvFixo ? "Trocar o Atta" : "Escolher o Atta"}</button>`);
         if (p.estado === "preparando" && operar) acoes.push(`<button type="button" class="btn btn-mini" data-desp="pronto" data-id="${p.id}">Marcar pronto</button>`);
         if (["preparando", "pendente", "atribuido"].includes(p.estado) && operar) acoes.push(`<button type="button" class="btn btn-mini btn-perigo-suave" data-desp="cancelar" data-id="${p.id}">Cancelar</button>`);
         const agvTxt = p.agv ? `AGV ${esc(p.agv)}` : p.agvFixo ? `só AGV ${esc(p.agvFixo)}` : "automático";
-        const parada = p.parada && !p.paradaFim;
-        const motivo = posicao ? Despachante.motivoDaPosicao(p, agora(), configuracao()) : "";
+        const motivo = posicao ? (ate ? `segurado até ${hhmm(ate)}` : Despachante.motivoDaPosicao(p, agora(), configuracao())) : "";
         return `<article class="desp-pedido ${p.id === selecionado ? "selecionado" : ""} ${p.urgente ? "urgente" : ""} ${parada ? "linha-parada" : ""}" data-pedido="${p.id}" tabindex="0">
             <div class="desp-linha1">
                 ${posicao ? `<span class="desp-pos" title="Posição na fila">${posicao}º</span>` : ""}
@@ -1187,8 +1333,10 @@ const Despacho = (function () {
                 <span class="pilula ${p.urgente || parada ? "vermelho" : p.prioridade >= 2 ? "ambar" : ""}">${nomePrioridade(p)}</span>
                 ${p.ordemFrota ? `<span class="pilula azul" title="Ordem de frota: sai depois que o Atta terminar a missão atual">ordem de frota</span>` : ""}
                 ${p.origem === "programado" ? `<span class="pilula azul" title="Criado pela programação do posto">programado</span>` : p.origem === "integracao" ? `<span class="pilula azul" title="${esc(p.criadoPor || "MES/ERP")}${p.externoId ? ` · nº ${esc(p.externoId)}` : ""}">MES</span>` : p.adiantado ? `<span class="pilula" title="Pedido à mão antes do automático">adiantado</span>` : ""}
+                ${ate ? `<span class="pilula ambar" title="${esc(`${p.seguradoPor ? p.seguradoPor + ": " : ""}${p.seguradoMotivo || "segurado na fila"}`)}">segurado até ${hhmm(ate)}</span>` : ""}
                 <span class="pilula ${corEstado(p)}">${textoEstado(p)}</span>
             </div>
+            ${conf ? `<div class="desp-confirma" role="status">${ui.icone("alerta", "icone-p")}<span>O ${esc(p.agv)} espera a confirmação no posto há <b>${textoTempo(Math.round((agora() - conf) / 1000))}</b></span></div>` : ""}
             <div class="desp-linha2">
                 <span>${p.posto ? `Posto <b>${esc(p.posto)}</b>` : esc(p.criadoPor || "Despacho")}</span>
                 <span>${agvTxt}</span>
@@ -1199,6 +1347,25 @@ const Despacho = (function () {
             ${porQue(p) ? `<div class="desp-motivo">${esc(porQue(p))}</div>` : ""}
             ${acoes.length ? `<div class="desp-acoes">${acoes.join("")}</div>` : ""}
         </article>`;
+    }
+
+    // 0.41: o retrato da torre (Despacho, Modo TV do Despacho, Mira)
+    function resumoTorre() {
+        const ativos = lista.filter(p => ESTADOS_ATIVOS.includes(p.estado));
+        const fila = Despachante.ordenar(ativos.filter(p => p.estado === "pendente" && !p.ordemFrota), agora(), configuracao());
+        const nomePosto = id => postosAtuais().find(x => x.id === id)?.nome || id || "";
+        const item = (p, i) => ({ id: p.id, posicao: i != null ? i + 1 : null, missao: p.missao, nome: nomeMissao(p.missao), posto: p.posto, nomePosto: nomePosto(p.posto),
+            prioridade: nomePrioridade(p), parada: Boolean(p.parada && !p.paradaFim), urgente: p.urgente, estado: p.estado, agv: p.agv, agvFixo: p.agvFixo,
+            esperaS: Math.round((agora() - (p.criadoEm || agora())) / 1000), faltamS: faltam(p), seguradoAte: seguradoAte(p),
+            motivoPosicao: i != null ? (seguradoAte(p) ? `segurado até ${hhmm(seguradoAte(p))}` : Despachante.motivoDaPosicao(p, agora(), configuracao())) : "",
+            porQue: porQue(p), confirmacaoDesde: esperaConfirmacao(p), falta: p.falta || "", ordemFrota: p.ordemFrota });
+        return {
+            fila: fila.map((p, i) => item(p, i)),
+            preparando: ativos.filter(p => p.estado === "preparando").map(p => item(p)),
+            andamento: ativos.filter(p => ["atribuido", "em_execucao"].includes(p.estado)).sort((a, b) => (a.atribuidoEm || 0) - (b.atribuidoEm || 0)).map(p => item(p)),
+            ordens: ativos.filter(p => p.ordemFrota && ["pendente", "atribuido"].includes(p.estado)).map(p => item(p)),
+            atencao: excecoes().map(([cor, texto, id]) => ({ cor, texto, pedido: id }))
+        };
     }
 
     function desenhar(forcar) {
@@ -1241,6 +1408,13 @@ const Despacho = (function () {
             if (resumo.textContent !== t) resumo.textContent = t;
         }
         if (visivel()) renderizarMapa();
+        if (typeof DespachoTorre !== "undefined") DespachoTorre.desenhar();
+    }
+    // 0.41: a torre seleciona o pedido de um Atta (o mapa mostra o caminho)
+    function selecionar(id) {
+        selecionado = id == null ? null : Number(id);
+        desenhar(); renderizarMapa();
+        if (selecionado != null) document.querySelector(`#despachoLista [data-pedido="${selecionado}"]`)?.scrollIntoView({ block: "center", behavior: "smooth" });
     }
 
     document.addEventListener("click", async e => {
@@ -1253,6 +1427,32 @@ const Despacho = (function () {
                 r = await tornarUrgente(id);
             }
             if (b.dataset.desp === "liberar") r = await liberar(id);
+            if (b.dataset.desp === "segurar") {
+                const v = await ui.formulario({ titulo: `Segurar o pedido #${id}`, confirmar: "Segurar", texto: "Ele fica na fila, mas nenhum Atta sai para ele antes da hora. Solte quando quiser.",
+                    campos: [{ nome: "min", rotulo: "Por quanto tempo", tipo: "radio", valor: "30", opcoes: [["15", "15 min"], ["30", "30 min"], ["60", "1 h"], ["120", "2 h"], ["240", "4 h"]] },
+                             { nome: "motivo", rotulo: "Motivo (aparece no pedido)", max: 120, placeholder: "Ex.: posto em setup até as 14h" }] });
+                if (!v) return;
+                r = await segurar(id, Number(v.min), v.motivo || "");
+                if (r.ok) ui.aviso(`Pedido #${id} segurado até ${hhmm(agora() + Number(v.min) * 60000)}.`, "sucesso");
+            }
+            if (b.dataset.desp === "soltar") { r = await segurar(id, 0); if (r.ok) ui.aviso(`Pedido #${id} solto: volta para a fila agora.`, "sucesso"); }
+            if (b.dataset.desp === "trocarAtta") {
+                const p = lista.find(x => x.id === id);
+                if (!p) return;
+                const ids = Object.keys(agvs).sort((a, c) => a.localeCompare(c, "pt-BR", { numeric: true })).filter(x => x !== p.agv);
+                const opcoes = [["", "Automático (o despachante escolhe)"]].concat(ids.map(x => {
+                    const a = agvs[x], cat = typeof categoriaEstadoAGV === "function" ? categoriaEstadoAGV(a) : { texto: "" };
+                    return [x, `AGV ${x}${a.nome ? " · " + a.nome : ""}`, String(cat.texto || "").toLowerCase()];
+                }));
+                const v = await ui.formulario({ titulo: `Trocar o Atta do pedido #${id}`, confirmar: "Trocar",
+                    texto: p.agv ? `Hoje está prometido ao ${p.agv}, que ainda não começou. Ele sai da fila do ${p.agv} e vai para o escolhido. Missão começada nunca é interrompida.` : "O pedido fica só com o Atta escolhido (ou volta para o automático).",
+                    campos: [{ nome: "agv", rotulo: "Atta", tipo: "radio", opcoes,
+                        valor: p.agvFixo && p.agvFixo !== p.agv ? p.agvFixo : (ids.find(x => typeof DespachoTorre !== "undefined" && DespachoTorre.grupoDe(agvs[x]) === "livre") || "") },
+                             { nome: "motivo", rotulo: "Motivo (fica no histórico)", max: 120, placeholder: "Ex.: o V2 está mais perto" }] });
+                if (!v) return;
+                r = await trocarAtta(id, v.agv || null, v.motivo || "");
+                if (r.ok) ui.aviso(v.agv ? `Pedido #${id} passou para o ${v.agv}.` : `Pedido #${id} voltou para o automático.`, "sucesso");
+            }
             if (b.dataset.desp === "pronto") {
                 if (!await ui.confirmar({ titulo: "Marcar pronto", texto: `O almoxarifado terminou o pedido #${id}? Ele entra na fila e um Atta vai buscar.`, confirmar: "Marcar pronto" })) return;
                 r = await marcarPronto(id);
@@ -1381,13 +1581,14 @@ const Despacho = (function () {
     return {
         iniciar, abrir, desenhar, acordar,
         lista: () => lista.slice(), lider: () => Object.assign({}, lider), sessao: SESSAO,
-        criar, criarProgramado, tornarUrgente, alterarPrioridade, cancelar, liberar,
+        criar, criarProgramado, tornarUrgente, alterarPrioridade, cancelar, liberar, segurar, trocarAtta, seguradoAte, resumoTorre, selecionar, esperaConfirmacao,
         // 0.40
         criarPreparo, marcarPronto, marcarFalta, adiar, linhaParada, urgentesAbertos, htmlFaixaUrgentes, desenharFaixas, criarOrdemFrota,
         aoStatusMissao, aoEventoMissao, aoRemoverDaFila, ouvir: f => ouvintes.add(f),
         nomeMissao, textoEstado, corEstado, faltam, textoTempo, porQue, nomePrioridade, postos: postosAtuais,
         ESTADOS_ATIVOS, pinLocal,
-        // 0.26
-        guardados, reenviarGuardados, linhaCarga, ondeEsta, buscarOndeEsta, cargaDe
+        // 0.26 (0.41: linha parada, urgente e reposição também; PIN só na memória)
+        guardados, reenviarGuardados, linhaCarga, ondeEsta, buscarOndeEsta, cargaDe,
+        guardar, esperaPin, darPinGuardado, descartarGuardado, recusados, verRecusado, nomeGuardado, erroDeRede, semInternet, PIN_VALIDO
     };
 })();

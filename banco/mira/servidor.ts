@@ -40,16 +40,20 @@ Deno.serve(async (req: Request) => {
         },
         async historico(empresa: string) {
             const desde = new Date(Date.now() - 24 * 3600e3).toISOString();
-            const [ev, pr, pe, al, ac] = await Promise.all([
+            const [ev, pr, pe, al, ac, rp, fm] = await Promise.all([
                 usuario.from("eventos_frota").select("agv,em,categoria,evento,mensagem,ponto").eq("empresa_id", empresa).gte("em", desde).order("em", { ascending: false }).limit(250),
                 usuario.from("programacao_eventos").select("posto,missao,em,tipo,motivo,por_nome,pessoa").eq("empresa_id", empresa).gte("em", desde).order("em", { ascending: false }).limit(120),
-                usuario.from("pedidos").select("id,missao,posto,estado,agv,prioridade,urgente,motivo,criado_em,atribuido_em,iniciado_em,concluido_em,carga,referencia,externo_id,criado_por_nome").eq("empresa_id", empresa).gte("criado_em", desde).order("criado_em", { ascending: false }).limit(200),
+                // 0.41: linha parada, urgente (quando), falta de material e origem (tablet, MES, programação)
+                usuario.from("pedidos").select("id,missao,posto,estado,agv,prioridade,urgente,urgente_em,parada,parada_em,parada_fim,parada_por_nome,falta,motivo,origem,criado_em,atribuido_em,iniciado_em,concluido_em,carga,referencia,externo_id,criado_por_nome").eq("empresa_id", empresa).gte("criado_em", desde).order("criado_em", { ascending: false }).limit(200),
                 // 0.26: a central de alarmes (quem reconheceu, quanto durou) e quem fez o quê
                 usuario.from("alarmes").select("tipo,severidade,agv,titulo,texto,inicio,fim,reconhecido_nome,reconhecido_em,nota").eq("empresa_id", empresa).gte("inicio", desde).order("inicio", { ascending: false }).limit(120),
-                usuario.from("acoes").select("em,nome,automatico,agv,categoria,acao,mensagem").eq("empresa_id", empresa).gte("em", desde).order("em", { ascending: false }).limit(150)
+                usuario.from("acoes").select("em,nome,automatico,agv,categoria,acao,mensagem").eq("empresa_id", empresa).gte("em", desde).order("em", { ascending: false }).limit(150),
+                // 0.41: reposições/transferências (almoxarifado) e os avisos de falta de material
+                usuario.from("reposicoes").select("id,posto,modo,fluxo,estado,bandejas,urgente,parada,parada_em,parada_fim,falta,origem,criado_em,entregue_em").eq("empresa_id", empresa).gte("criado_em", desde).order("criado_em", { ascending: false }).limit(120),
+                usuario.from("faltas_material").select("posto,texto,em,por_nome").eq("empresa_id", empresa).gte("em", desde).order("em", { ascending: false }).limit(60)
             ]);
             // o que mais importa primeiro (se o texto passar do limite, cortam-se os eventos)
-            return { alarmes: al.data || [], acoes: ac.data || [], pedidos: pe.data || [], programacao: pr.data || [], eventos: ev.data || [] };
+            return { alarmes: al.data || [], acoes: ac.data || [], pedidos: pe.data || [], reposicoes: rp.data || [], faltasMaterial: fm.data || [], programacao: pr.data || [], eventos: ev.data || [] };
         },
         async claude(pedido: unknown) {
             if (central) return await claudePelaCentral(central, pedido);
