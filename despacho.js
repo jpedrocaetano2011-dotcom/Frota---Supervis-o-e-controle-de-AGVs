@@ -1514,14 +1514,7 @@ const Despacho = (function () {
         }
         const p = lista.find(x => x.id === selecionado) || null;
         const agvDoPedido = p && p.agv ? agvs[p.agv] : null;
-        mapa.agvs = Object.values(agvs).map(agv => {
-            if (typeof Manutencao !== "undefined" && Manutencao.foraDaLinha(agv)) return null;
-            const pose = typeof poseEstimadaAGV === "function" ? poseSuavizada(agv, poseEstimadaAGV(agv), 100) : null;
-            if (!pose) return null;
-            const cat = categoriaEstadoAGV(agv);
-            return Object.assign({}, pose, { id: agv.id, rotulo: `AGV ${agv.id}${cat.chave === "manutencao" ? " · MANUTENÇÃO" : ""}`, destaque: agv === agvDoPedido, estado: cat.chave,
-                carga: typeof garraCarregada === "function" && garraCarregada(agv), modulo: typeof Modelos !== "undefined" ? Modelos.modulo(agv) : null, manutencao: cat.chave === "manutencao" });
-        }).filter(Boolean);
+        mapa.agvs = marcadoresAgvs(agvDoPedido, 100);
         avisarForaDoMapa(planta);
         const rota = agvDoPedido && (agvDoPedido.missaoAtual === p.missao || agvDoPedido.missaoCarregada === p.missao) ? rotaDoAGV(agvDoPedido) : null;
         mapa.rota = rota;
@@ -1535,12 +1528,37 @@ const Despacho = (function () {
         }
         mapa.destinos = destinos;
         mapa.desenhar();
+        ultimoCompleto = performance.now();
+        // 0.42.1: os Atta andam a cada quadro (~25 por segundo, só a camada deles);
+        // a planta, a rota e os postos, uma vez por segundo
         if (!animacao && visivel()) {
-            animacao = setInterval(() => {
-                if (!visivel()) { clearInterval(animacao); animacao = null; return; }
-                renderizarMapa();
-            }, 150);
+            let ultimo = 0;
+            const quadro = agora => {
+                if (!visivel() || !mapa) { animacao = null; return; }
+                // com a rota de um pedido na tela, ela acompanha o Atta mais de perto
+                if (agora - ultimoCompleto >= (mapa.rota ? 300 : 1000)) renderizarMapa();
+                else if (agora - ultimo >= 40) {
+                    const dt = ultimo ? Math.min(200, agora - ultimo) : 40;
+                    const p2 = lista.find(x => x.id === selecionado) || null;
+                    mapa.agvs = marcadoresAgvs(p2 && p2.agv ? agvs[p2.agv] : null, dt);
+                    mapa.desenharAgvs();
+                    ultimo = agora;
+                }
+                animacao = requestAnimationFrame(quadro);
+            };
+            animacao = requestAnimationFrame(quadro);
         }
+    }
+    let ultimoCompleto = 0;
+    function marcadoresAgvs(agvDoPedido, dt) {
+        return Object.values(agvs).map(agv => {
+            if (typeof Manutencao !== "undefined" && Manutencao.foraDaLinha(agv)) return null;
+            const pose = typeof poseEstimadaAGV === "function" ? poseSuavizada(agv, poseEstimadaAGV(agv), dt) : null;
+            if (!pose) return null;
+            const cat = categoriaEstadoAGV(agv);
+            return Object.assign({}, pose, { id: agv.id, rotulo: `AGV ${agv.id}${cat.chave === "manutencao" ? " · MANUTENÇÃO" : ""}`, destaque: agv === agvDoPedido, estado: cat.chave,
+                carga: typeof garraCarregada === "function" && garraCarregada(agv), modulo: typeof Modelos !== "undefined" ? Modelos.modulo(agv) : null, manutencao: cat.chave === "manutencao" });
+        }).filter(Boolean);
     }
 
     // AGVs que não aparecem no mapa, e por quê (sem isso parece que o mapa está quebrado)

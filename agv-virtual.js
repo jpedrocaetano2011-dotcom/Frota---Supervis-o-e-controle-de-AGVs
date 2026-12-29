@@ -1037,6 +1037,8 @@ const AgvVirtual = (function () {
         retidosTrafego: () => [...trafegoRetido],
         atualizarObstaculosTodos: () => Object.values(instancias).forEach(inst => { if (inst.exp) atualizarObstaculos(inst); }),
         velocidade: () => Math.max(1, ...Object.values(instancias).map(inst => Number(inst.mundo?.velocidade) || 1)),
+        // 0.42.1: quantas vezes mais rápido o relógio deste Atta virtual anda (1 para os de verdade)
+        escalaTempo: id => Number(instancias[id]?.mundo?.velocidade) || 1,
         // 0.29: onde está cada Atta virtual (o elevador virtual usa) e a troca de andar
         poseVirtual: id => { const i = instancias[id]; return i?.exp ? { x: i.exp.vi_x(), y: i.exp.vi_y(), th: i.exp.vi_th(), amb: i.amb || null } : null; },
         trocarAmbiente: (id, amb, x, y, orientacao) => {
