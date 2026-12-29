@@ -77,7 +77,7 @@ const ModoTv = (function () {
             + (t.fila.length > 10 ? `<li class="suave">e mais ${t.fila.length - 10}</li>` : "") : `<li class="suave">Fila vazia.</li>`;
         const and = document.getElementById("tvAndamento");
         if (and) and.innerHTML = t.andamento.length ? t.andamento.slice(0, 8).map(x => `<li class="${x.confirmacaoDesde ? "confirma" : x.parada ? "parada" : x.urgente ? "urgente" : ""}">
-                <b>${esc(x.agv || "")}</b><span>${esc(x.nomePosto ? x.nomePosto + " · " : "")}${esc(x.nome)}</span>
+                <b>${esc(x.agv || "")}</b><span>${esc(x.nomePosto && !String(x.nome || "").startsWith(x.nomePosto) ? x.nomePosto + " · " : "")}${esc(x.nome)}</span>
                 <span class="suave">${x.confirmacaoDesde ? `esperando a confirmação no posto há ${tempo(Math.round((Date.now() - x.confirmacaoDesde) / 1000))}` : x.faltamS != null ? `termina ~${hhmm(Date.now() + x.faltamS * 1000)}` : x.estado === "atribuido" ? "a caminho" : "em execução"}</span></li>`).join("")
             + (t.andamento.length > 8 ? `<li class="suave">e mais ${t.andamento.length - 8}</li>` : "") : `<li class="suave">Nenhum Atta em pedido.</li>`;
         const at = document.getElementById("tvAtencao");

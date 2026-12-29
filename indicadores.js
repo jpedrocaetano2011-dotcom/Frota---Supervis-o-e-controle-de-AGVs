@@ -735,7 +735,7 @@ const Indicadores = (function () {
             </div>
             <div class="ind-duas">
                 <section class="card ind-card"><h3>Bandejas entregues por hora do dia</h3>${barras(horas, { passo: 2 })}</section>
-                <section class="card ind-card"><h3>Pedidos</h3>${tabela(["", ""], [["Pedidos dos postos", ui.milhar(k.pedidos)], ["Pedidos do almoxarifado (urgentes ou por telefone)", ui.milhar(k.urgentes)], ["Cancelados", ui.milhar(k.cancelados)], ["Esperando agora", ui.milhar(k.esperando)]])}</section>
+                <section class="card ind-card"><h3>Pedidos</h3>${tabela(["", ""], [["Pedidos dos postos", ui.milhar(k.pedidos)], ["Pedidos do almoxarifado (urgentes ou por telefone)", ui.milhar(k.urgentes)], ["Cancelados", ui.milhar(k.cancelados)], ["Montados pelas vazias (retirada periódica)", ui.milhar(k.vazias || 0)], ["Esperando agora", ui.milhar(k.esperando)]])}</section>
             </div>
             <section class="card ind-card"><h3>Por posto</h3>${tabela(["Posto", "Pedidos", "Bandejas", "Entregues", "Do pedido à entrega", "O que mais acaba"],
                 k.porPosto.map(p => [`<b>${esc(nome(p.posto))}</b> <span class="suave mono">${esc(p.posto)}</span>`, ui.milhar(p.pedidos), ui.milhar(p.bandejas), ui.milhar(p.entregues), min(p.tempoMedio),

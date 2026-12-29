@@ -41,6 +41,11 @@
           ajuda: "Do momento em que o vazio chegou até o “pronto”. Aparece em “Atenção” no Despacho." },
         { chave: "esperaEncostoS", grupo: "modo:reposicao", nome: "Tempo encostado em cada bandeja", unidade: "s", padrao: 6, min: 0, max: 60, passo: 1, porPosto: true,
           ajuda: "A bandeja rola pelo rolete-freio e as vazias entram. Cada fluxo pode ter o seu (Postos › fluxo › Tempo encostado)." },
+        // 0.42: a retirada periódica das vazias e o prazo do pedido do tablet (a ordem da lista do almoxarifado)
+        { chave: "retiradaVaziasMin", grupo: "modo:reposicao", nome: "Retirar as vazias de cada posto a cada", unidade: "min", padrao: 30, min: 0, max: 240, passo: 5,
+          ajuda: "O Atta passa no posto para levar as caixas vazias, mesmo sem pedido; o almoxarifado monta o que as caixas pedem. 0 = desligada. Cada fluxo de reposição pode ter o seu (Postos › fluxo › Retirar as vazias). Todo encosto no posto zera o relógio." },
+        { chave: "prazoPedidoMin", grupo: "modo:reposicao", nome: "Pedido do tablet: tempo prometido ao posto", unidade: "min", padrao: 30, min: 5, max: 240, passo: 5,
+          ajuda: "Dá o prazo de cada pedido na lista “Entregas, em ordem” do almoxarifado (a hora do pedido mais este tempo). As vazias usam a hora da retirada mais o intervalo do posto." },
         { chave: "esperaTransfS", grupo: "modo:transferencia", nome: "Tempo fixo padrão de um fluxo novo", unidade: "s", padrao: 60, min: 10, max: 900, passo: 5,
           ajuda: "Só para os fluxos que esperam por tempo (não pela confirmação do operador). Cada fluxo guarda o seu." },
         { chave: "encostoMm", grupo: "viagem", nome: "Distância do encosto, depois da tag da estação", unidade: "mm", padrao: 200, min: 50, max: 600, passo: 5,

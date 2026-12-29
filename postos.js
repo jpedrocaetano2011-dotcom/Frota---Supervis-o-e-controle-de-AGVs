@@ -306,6 +306,17 @@ const Postos = (function () {
             const circuitos = typeof Almox !== "undefined" ? Almox.circuitos().map(c => [c.id, c.nome]) : [];
             campos.push(`<label class="mt-campo"><span>Circuito (opcional)</span><select data-campo="fCircuito" ${pode}>${options(circuitos, f.circuito, "— pedido avulso —")}</select></label>`);
             if (f.modo === "reposicao") campos.push(`<label class="mt-campo"><span>Tempo encostado por bandeja (s)</span><input type="number" data-campo="fEncostoS" value="${esc(f.encostoS ?? "")}" min="0" max="60" step="1" placeholder="${typeof Configuracao !== "undefined" ? `${Configuracao.valor("esperaEncostoS")} (das Regras)` : "padrão"}" ${pode}></label>`);
+            // 0.42: a retirada periódica das vazias (o relógio deste posto)
+            if (f.modo === "reposicao") {
+                const padrao = typeof Configuracao !== "undefined" ? Configuracao.valor("retiradaVaziasMin") : 30;
+                const atual = f.retiradaMin == null || f.retiradaMin === "" ? "" : String(f.retiradaMin);
+                const ops = [["", padrao ? `Padrão da fábrica (a cada ${padrao} min)` : "Padrão da fábrica (desligada)"]]
+                    .concat([10, 15, 20, 30, 45, 60, 90, 120].map(m => [String(m), `A cada ${m} min`]))
+                    .concat(atual && ![0, 10, 15, 20, 30, 45, 60, 90, 120].includes(Number(atual)) ? [[atual, `A cada ${atual} min`]] : [])
+                    .concat([["0", "Desligada"]]);
+                campos.push(`<label class="mt-campo"><span>Retirar as vazias</span><select data-campo="fRetirada" ${pode}>${options(ops, atual)}</select>
+                    <small class="suave">${Fluxos.retiradaDoFluxo(f) ? "O Atta passa para levar as caixas vazias, mesmo sem pedido. Todo encosto aqui zera o relógio." : "Desligada: as vazias só saem quando o posto recebe alguma entrega."}</small></label>`);
+            }
             blocos += htmlPnsCadastro(f, pode);
         }
         return `<div class="pc-fluxo-corpo">
@@ -495,6 +506,7 @@ const Postos = (function () {
             if (q("fSegundos")) f.segundos = Math.max(10, Math.min(900, Math.round(Number(q("fSegundos").value) || 60)));
             if (q("fCircuito")) f.circuito = q("fCircuito").value;
             if (q("fEncostoS")) { const s = q("fEncostoS").value.trim(); if (s === "") delete f.encostoS; else f.encostoS = Math.max(0, Math.min(60, Math.round(Number(s) || 0))); }
+            if (q("fRetirada")) { const s = q("fRetirada").value; if (s === "") delete f.retiradaMin; else f.retiradaMin = Math.max(0, Math.min(240, Math.round(Number(s) || 0))); }
             const cs = [...corpo.querySelectorAll("[data-carrinho]")];
             if (cs.length) f.carrinhos = cs.map((l, i) => {
                 const g = c => l.querySelector(`[data-campo="${c}"]`)?.value || "";
@@ -1294,14 +1306,18 @@ const TelaPosto = (function () {
         const rs = Almox.reposicoes().filter(r => r.posto === posto.id && (!modo || (r.modo || "reposicao") === modo));
         const ativos = rs.filter(r => ["aberto", "no_carrinho", "na_rua"].includes(r.estado));
         const recente = rs.filter(r => r.estado === "entregue" && Date.now() - (r.entregueEm || 0) < 10 * 60000).sort((a, b) => b.entregueEm - a.entregueEm)[0];
-        const canc = rs.filter(r => r.estado === "cancelado" && Date.now() - (r.criadoEm || 0) < 30 * 60000 && r.origem === "tablet").slice(-1)[0];
-        return ativos.concat(recente ? [recente] : []).concat(canc && !ativos.length ? [canc] : []);
+        const canc = rs.filter(r => r.estado === "cancelado" && Date.now() - (r.criadoEm || 0) < 30 * 60000 && r.origem === "tablet" && !/^juntou/.test(r.motivo || "")).slice(-1)[0];
+        // 0.42: as vazias que voltaram (o posto não pediu) vêm depois do que ele pediu e do que acabou de chegar
+        const soVazias = r => r.origem === "vazias" && r.estado === "aberto";
+        const pedidos = ativos.filter(r => !soVazias(r)), vazias = ativos.filter(soVazias);
+        return pedidos.concat(recente ? [recente] : []).concat(vazias).concat(canc && !ativos.length ? [canc] : []);
     }
     function linhaStatusRep(r) {
         const via = r.viagem ? Almox.viagemPorId(r.viagem) : null;
         const hm = t => new Date(t).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
         let titulo, detalhe = "", cor = "ambar", passo = 0;
-        if (r.estado === "aberto") { titulo = "Pedido no almoxarifado"; detalhe = `há ${Math.max(0, Math.round((Date.now() - r.criadoEm) / 60000))} min · esperando montar o carrinho`; }
+        if (r.estado === "aberto" && r.origem === "vazias") { titulo = "As suas vazias chegaram ao almoxarifado"; detalhe = `retiradas às ${hm(r.vaziasEm || r.criadoEm)} · o almoxarifado monta o que as caixas pedem`; }
+        else if (r.estado === "aberto") { titulo = "Pedido no almoxarifado"; detalhe = `há ${Math.max(0, Math.round((Date.now() - r.criadoEm) / 60000))} min · esperando montar o carrinho`; }
         else if (r.estado === "no_carrinho") { titulo = "Separado no carrinho"; detalhe = via ? `carrinho ${via.carrinho}${via.saidaPrevista ? ` · sai ${hm(via.saidaPrevista)}` : " · sai quando o Atta pegar"}` : ""; cor = "azul"; passo = 1; }
         else if (r.estado === "na_rua") {
             const ps = via ? Almox.paradas(via) : [];
@@ -1321,7 +1337,7 @@ const TelaPosto = (function () {
             <div class="tp-rep-st-cab"><b>${esc(titulo)}</b><span>${esc(detalhe)}</span></div>
             ${passo >= 0 ? `<ol class="tp-rep-passos">${etapas.map((e, i) => `<li class="${i < passo ? "feito" : i === passo ? "agora" : ""}">${e}</li>`).join("")}</ol>` : ""}
             ${r.itens.length ? `<div class="tp-rep-itens">${r.itens.map(i => `<span class="tp-pn mini" style="--cor:${corCartao(i.cor)}">${esc(i.pn)}</span>`).join("")}</div>` : ""}
-            ${["aberto", "no_carrinho"].includes(r.estado) ? `<button type="button" class="btn btn-mini" data-posto="cancelarRep" data-id="${r.id}">Cancelar o pedido</button>` : ""}
+            ${["aberto", "no_carrinho"].includes(r.estado) && r.origem !== "vazias" ? `<button type="button" class="btn btn-mini" data-posto="cancelarRep" data-id="${r.id}">Cancelar o pedido</button>` : ""}
         </div>`;
     }
     function htmlPns(posto, vis, marc) {
@@ -1348,9 +1364,36 @@ const TelaPosto = (function () {
                     <small class="suave">uma bandeja por encosto</small></div>
                 <button type="button" class="tp-rep-pedir" data-posto="pedirRep" data-posto-id="${esc(posto.id)}" data-fluxo="${esc(f ? f.id : "")}" ${enviandoRep ? "disabled" : ""}>${aberto ? "Juntar ao pedido aberto" : "Pedir reposição"}</button>
                 ${posto.permiteUrgente && !aberto ? `<button type="button" class="btn tp-rep-urgente" data-posto="pedirRepUrgente" data-posto-id="${esc(posto.id)}" data-fluxo="${esc(f ? f.id : "")}" ${enviandoRep ? "disabled" : ""}>Pedir como urgente</button>` : ""}
+                ${htmlRetiradaPosto(posto)}
                 ${status.map(linhaStatusRep).join("")}
             </div>
         </div>`;
+    }
+    // 0.42: os part numbers que já estão no carrinho ou na rua para este posto, e quando chegam
+    function aCaminho(posto) {
+        const pns = new Set();
+        let quando = null;
+        if (typeof Almox === "undefined") return { pns, quando };
+        Almox.reposicoes().filter(r => r.posto === posto.id && ["no_carrinho", "na_rua"].includes(r.estado)).forEach(r => {
+            (r.itens || []).forEach(i => pns.add(i.pn));
+            if (r.estado === "na_rua") {
+                const v = quemVem(posto);
+                if (v && v.agv) quando = v.aqui ? { agora: true } : { hhmm: new Date(Date.now() + Math.max(60, v.s) * 1000).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" }) };
+            }
+        });
+        return { pns, quando };
+    }
+    function htmlRetiradaPosto(posto) {
+        if (typeof Almox === "undefined" || !Almox.retiradaMin) return "";
+        const a = aCaminho(posto);
+        const min = Almox.retiradaMin(posto.id);
+        const vence = min ? Almox.vencimentoRetirada(posto.id) : null;
+        const emViagem = min && Almox.postoEmViagem(posto.id);
+        const hm = t => new Date(t).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
+        const chegando = a.pns.size ? `<div class="tp-rep-chegando"><span>Chegando para você:</span>${[...a.pns].slice(0, 8).map(pn => `<span class="tp-pn mini" style="--cor:${corCartao((posto.partNumbers || []).find(i => i.pn === pn)?.cor)}">${esc(pn)}</span>`).join("")}${a.pns.size > 8 ? `<span class="suave">e mais ${a.pns.size - 8}</span>` : ""}</div>` : "";
+        if (!min) return chegando;
+        return `${chegando}<div class="tp-rep-retirada"><b>Retirada das vazias ${emViagem ? "a caminho" : vence ? `por volta das ${hm(Math.max(Date.now(), vence))}` : "fora do turno"}</b>
+            <span class="suave">O Atta passa a cada ${min} min para levar as caixas vazias. O almoxarifado repõe o que vier vazio, mesmo sem pedido.</span></div>`;
     }
     // o cartão pequeno da reposição: o estado e o botão que abre a tela cheia
     function htmlReposicaoResumo(posto, f) {
@@ -1855,6 +1898,12 @@ const TelaPosto = (function () {
         if (acao === "pedirRepUrgente") {
             const posto = Despacho.postos().find(p => p.id === b.dataset.postoId);
             if (!posto) return;
+            // 0.42: o que já está a caminho: avisa antes (não gasta o limite de urgentes à toa)
+            const a = aCaminho(posto);
+            const marc = marcadosRep.get(posto.id) || new Set();
+            const jaVem = [...marc].filter(pn => a.pns.has(pn));
+            if (jaVem.length && !(await ui.confirmar({ titulo: `${jaVem.join(", ")} já ${jaVem.length > 1 ? "estão" : "está"} a caminho`,
+                texto: `${a.quando ? `Chega${a.quando.agora ? " agora" : ` por volta das ${a.quando.hhmm}`}. ` : "Já saiu do almoxarifado ou está no carrinho. "}Pedir como urgente mesmo assim?`, confirmar: "Pedir urgente mesmo assim" }))) return;
             comPinOuConfirmacao("Reposição urgente", pin => pedirReposicao(posto, { fluxo: b.dataset.fluxo, urgente: true, pin }));
             return;
         }

@@ -387,5 +387,196 @@
         ];
     }
 
-    return { NOME, NOME_PEQUENA, planta, missoes, postos, programacoes, frotaVirtual, plantaPequena, missoesPequenas, postosPequenos, hotel, missoesHotel };
+
+    /* ========================================================
+       METALÚRGICA ORION (0.42): a demonstração do abastecimento
+       ========================================================
+       Fábrica fictícia de 120 × 80 m (a escala de um galpão real grande) com 24 postos em
+       4 linhas, para apresentar o Eciton inteiro: reposição por bandejas (com e sem a
+       retirada periódica das vazias), troca de carrinho, entre postos e retirada para a
+       expedição. Anel de mão única (anti-horário) com um corredor central (oeste → leste);
+       supermercado de kits e de carrinhos a oeste, expedição e berços a leste.
+         Linha 1 · Chicotes (A1–A6): reposição, retirada a cada 15 min (A1 a cada 10)
+         Linha 2 · Painéis  (B1–B6): reposição; B1–B3 com retirada, B4–B6 só pelo tablet
+         Linha 3 · Estamparia (C1–C6): troca de carrinho (C1–C4) e retirada (C5, C6)
+         Linha 4 · Solda, pintura e embalagem (D1–D6): entre postos, retirada e reposição
+       Frota: 6 Atta E-O (E1–E6). Tudo inventado: nomes, part numbers e números. */
+    const NOME_ORION = "Metalúrgica Orion (demonstração)";
+    const XS = [25, 35, 45, 55, 65, 75];
+    const CORES_PN = ["amarelo", "azul", "verde", "rosa", "laranja", "roxo", "vermelho", "branco", "cinza"];
+    const ITENS = {
+        chicote: ["Terminal fêmea 2,8 mm", "Terminal macho 6,3 mm", "Conector 4 vias", "Conector 8 vias", "Abraçadeira 150 mm", "Fita isolante preta", "Tubo corrugado 10 mm",
+                  "Capa de terminal", "Ilhós de borracha", "Fusível 10 A", "Porta-fusível", "Selo de vedação", "Etiqueta do chicote", "Trava secundária"],
+        painel:  ["Parafuso M6 × 16", "Porca M6", "Arruela lisa 6", "Trilho DIN 35", "Borne 2,5 mm²", "Borne terra", "Canaleta 40 × 40", "Disjuntor 16 A", "Contator 9 A",
+                  "Prensa-cabo PG9", "Etiqueta de borne", "Tampa de canaleta"],
+        embalagem: ["Caixa 30 × 20", "Caixa 40 × 30", "Fita adesiva", "Plástico bolha", "Etiqueta de expedição", "Calço de papelão", "Saco plástico", "Cantoneira"]
+    };
+    function pnsDe(tipo, base, n, deslocar = 0) {
+        return ITENS[tipo].slice(0, n).map((nome, i) => ({ pn: `${base}-${String(101 + i * 7 + deslocar * 3).padStart(4, "0")}`, nome, cor: CORES_PN[(i + deslocar) % CORES_PN.length] }));
+    }
+
+    function orion() {
+        const p = Planta.criarVazia(NOME_ORION);
+        p.dimensoes = { largura: 120, altura: 80 };
+        p.grade = 1;
+        let tag = 0x400;
+        const rfid = () => "0D" + (tag++).toString(16).toUpperCase().padStart(8, "0");
+        const no = (id, x, y, tipo = "REFERENCIA", extra = {}) => { const n = Object.assign({ id, tipo, nome: "", x, y, rfid: rfid(), orientacaoChegada: null, barreira: 0 }, extra); p.nos.push(n); return n.id; };
+        let ns = 0;
+        const seg = (a, b, sentido = "A_PARA_B", extra = {}) => { const s = Object.assign({ id: "S" + String(++ns).padStart(3, "0"), tipo: "LINHA", a, b, sentido, velocidadeMaxima: 0, barreira: 0, tags: [] }, extra); p.segmentos.push(s); return s; };
+        const cadeia = (ids, sentido = "A_PARA_B") => { for (let i = 1; i < ids.length; i++) seg(ids[i - 1], ids[i], sentido); };
+        const estacao = (id, nome, x, y, ori, ligarEm, funcao) => {
+            p.estacoes.push(Object.assign({ id, nome, carga: "CARRINHO" }, funcao ? { funcao } : {}));
+            no(id, x, y, "ESTACAO", { estacao: id, orientacaoChegada: ori });
+            seg(ligarEm, id, "DUPLO");
+        };
+        const parada = (id, nome, tipo, x, y, ori, ligarEm) => { no(id, x, y, tipo, { nome, orientacaoChegada: ori }); seg(ligarEm, id, "DUPLO"); };
+        // um ramal de mão dupla (só um Atta dentro por vez): a entrada no anel e um tronco com as estações
+        const ramal = (entrada, tronco) => { cadeia(tronco, "DUPLO"); };
+
+        // ---------- o anel (anti-horário), só com as entradas dos ramais ----------
+        no("CSO", 10, 12); no("S30", 30, 12, "REFERENCIA", { nome: "Linha 1 · entrada" }); no("S60", 60, 12, "REFERENCIA", { nome: "Linha 1 · entrada 2" }); no("S88", 88, 12); no("CSE", 110, 12);
+        no("E30", 110, 30); no("E40", 110, 40, "REFERENCIA", { nome: "Corredor leste" }); no("E54", 110, 54); no("CNE", 110, 68);
+        no("N100", 100, 68); no("N86", 86, 68); no("N78", 78, 68); no("N62", 62, 68); no("N48", 48, 68); no("N34", 34, 68); no("N20", 20, 68); no("CNO", 10, 68);
+        no("O60", 10, 60); no("O40", 10, 40, "REFERENCIA", { nome: "Corredor oeste" }); no("O30", 10, 30);
+        cadeia(["CSO", "S30", "S60", "S88", "CSE", "E30", "E40", "E54", "CNE", "N100", "N86", "N78", "N62", "N48", "N34", "N20", "CNO", "O60", "O40", "O30", "CSO"]);
+
+        // ---------- linha 1 (sul): dois ramais de 3 postos ----------
+        [[30, [25, 30, 35]], [60, [55, 60, 65]]].forEach(([xe, xs]) => {
+            const t = xs.map(x => no(`TA${x}`, x, 8));
+            seg(`S${xe}`, `TA${xe}`, "DUPLO");
+            cadeia(t, "DUPLO");
+        });
+        [25, 30, 35, 55, 60, 65].forEach((x, i) => estacao(`A${i + 1}`, `Chicote ${i + 1}`, x, 4.6, 270, `TA${x}`));
+
+        // ---------- linhas 2 e 4 (meio): um ramal do oeste e um do leste ----------
+        const oeste = [20, 30, 40], leste = [100, 90, 80];
+        cadeia(["O40"].concat(oeste.map(x => no(`M${x}`, x, 40, "REFERENCIA", { nome: `Corredor central ${x}` }))), "DUPLO");
+        cadeia(["E40"].concat(leste.map(x => no(`M${x}`, x, 40, "REFERENCIA", { nome: `Corredor central ${x}` }))), "DUPLO");
+        const xsBD = [20, 30, 40, 80, 90, 100];
+        xsBD.forEach((x, i) => estacao(`B${i + 1}`, `Painel ${i + 1}`, x, 43.4, 90, `M${x}`));
+        xsBD.forEach((x, i) => estacao(`D${i + 1}`, ["Solda 1", "Solda 2", "Solda 3", "Pintura", "Embalagem 1", "Embalagem 2"][i], x, 36.6, 270, `M${x}`));
+
+        // ---------- linha 3 (norte): cada prensa num ramal (a prensa e as vagas dos dois carrinhos) ----------
+        [20, 34, 48, 62].forEach((x, i) => {
+            const k = no(`K${x}`, x, 72), ka = no(`K${x}a`, x - 3, 72), kb = no(`K${x}b`, x + 3, 72);
+            seg(`N${x}`, k, "DUPLO"); seg(ka, k, "DUPLO"); seg(k, kb, "DUPLO");
+            estacao(`C${i + 1}`, `Prensa ${i + 1}`, x, 75.4, 90, k);
+            estacao(`C${i + 1}V1`, `Prensa ${i + 1} · vaga 1`, x - 3, 75.4, 90, ka, "vaga");
+            estacao(`C${i + 1}V2`, `Prensa ${i + 1} · vaga 2`, x + 3, 75.4, 90, kb, "vaga");
+        });
+        estacao("C5", "Prensa 5", 78, 71.4, 90, "N78");
+        estacao("C6", "Dobradeira", 86, 71.4, 90, "N86");
+
+        // ---------- supermercado de kits (oeste): o ramal com as 3 vagas do carrinho de rota ----------
+        seg("O60", no("TK60", 6, 60), "DUPLO");
+        cadeia([no("TK64", 6, 64), "TK60", no("TK56", 6, 56), no("TK52", 6, 52)], "DUPLO");
+        estacao("SUPK", "Supermercado de kits", 2.6, 64, 180, "TK64", "supermercado");
+        [60, 56, 52].forEach((y, i) => estacao(`VR${i + 1}`, `Vaga do carrinho de rota ${i + 1}`, 2.6, y, 180, `TK${y}`, "vaga"));
+        estacao("SUPC", "Supermercado de carrinhos", 6.6, 30, 180, "O30", "supermercado");
+
+        // ---------- expedição, esperas e garagem dos berços (leste) ----------
+        estacao("EXP", "Expedição", 113.4, 30, 0, "E30", "expedicao");
+        parada("W01", "Espera sul", "ESPERA", 88, 15.4, 90, "S88");
+        parada("W02", "Espera norte", "ESPERA", 100, 64.6, 270, "N100");
+        seg("E54", no("G54", 114, 54), "DUPLO");
+        cadeia([no("G46", 114, 46), no("G50", 114, 50), "G54", no("G58", 114, 58), no("G62", 114, 62), no("G66", 114, 66)], "DUPLO");
+        [46, 50, 54, 58, 62, 66].forEach((y, i) => parada(`B0${i + 1}`, `Berço ${i + 1}`, "BERCO", 116.6, y, 0, `G${y}`));
+
+        // sem curvas de concordância: o Atta é omnidirecional e vira no próprio canto
+        // (a curva ao lado do canto criaria um encontro de dois caminhos colados)
+        p.nos.forEach(n => { if (!n.rfid) n.rfid = rfid(); });
+
+        // ---------- o layout ----------
+        let nl = 0;
+        const obj = (tipo, x, y, largura, profundidade, nome = "", extra = {}) =>
+            p.layout.push(Object.assign({ id: "L" + String(++nl).padStart(3, "0"), tipo, nome, x, y, largura, profundidade, rotacao: 0 }, extra));
+        obj("CORREDOR", 60, 12, 101, 3); obj("CORREDOR", 60, 68, 101, 3);
+        obj("CORREDOR", 10, 40, 3, 57); obj("CORREDOR", 110, 40, 3, 57);
+        obj("CORREDOR", 25, 40, 30, 2.4); obj("CORREDOR", 95, 40, 30, 2.4);
+        // linha 1 (sul)
+        [25, 30, 35, 55, 60, 65].forEach((x, i) => { obj("FLOW_RACK", x - 1, 2.4, 1.8, 1, `Chicote ${i + 1}`); obj("PESSOA", x + 1.6, 2.2, 0.5, 0.4, ""); });
+        obj("BANCADA", 30, 0.7, 14, 0.9, "Linha 1 · Chicotes"); obj("BANCADA", 60, 0.7, 14, 0.9, "");
+        // linhas 2 e 4 (meio)
+        xsBD.forEach((x, i) => { obj("FLOW_RACK", x - 1, 45.6, 1.8, 1, `Painel ${i + 1}`); obj("PESSOA", x + 1.6, 45.8, 0.5, 0.4, ""); });
+        obj("BANCADA", 30, 47.6, 24, 0.9, "Linha 2 · Painéis"); obj("BANCADA", 90, 47.6, 24, 0.9, "");
+        [20, 30, 40].forEach((x, i) => obj("SOLDA", x, 33, 2.6, 2.6, `Solda ${i + 1}`));
+        obj("MAQUINA", 80, 33.2, 5, 3, "Cabine de pintura");
+        [90, 100].forEach((x, i) => { obj("BANCADA", x + 1.4, 34.2, 2.2, 1, `Embalagem ${i + 1}`); obj("PESSOA", x + 1.4, 33, 0.5, 0.4, ""); obj("FLOW_RACK", x - 1.4, 34.2, 1.4, 1, ""); });
+        obj("ESTEIRA", 60, 30, 16, 0.8, "Linha 4 · da solda para a pintura");
+        // linha 3 (norte)
+        [20, 34, 48, 62].forEach((x, i) => obj("PRENSA", x, 78.2, 3, 2.2, `Prensa ${i + 1}`));
+        obj("PRENSA", 78, 74.6, 3, 2.2, "Prensa 5"); obj("MAQUINA", 86, 74.6, 4, 2, "Dobradeira");
+        // supermercados (oeste)
+        [60, 56, 52].forEach(y => obj("PALETE", 0.8, y, 1, 1.2, ""));
+        obj("FLOW_RACK", 0.7, 64, 1.2, 3, "Supermercado de kits"); obj("BANCADA", 0.8, 47.5, 1.2, 4, "Bancada de montagem"); obj("PESSOA", 2.4, 47.5, 0.5, 0.4, "");
+        [22, 26, 34, 38].forEach(y => obj("PORTA_PALETE", 1.4, y, 2.4, 3, "", { rotacao: 90 }));
+        obj("PALETE", 3.6, 30, 1.2, 1, "Carrinhos de chapa");
+        // centro do anel: estoque intermediário e estrutura
+        obj("PORTA_PALETE", 60, 22, 30, 2.6, "Estoque intermediário"); obj("PORTA_PALETE", 60, 56, 30, 2.6, "Estoque intermediário");
+        obj("CELULA_ROBO", 60, 40, 5, 5, "Célula de robô");
+        // expedição e garagem (leste)
+        [20, 26, 34].forEach((y, i) => obj("DOCA", 119.7, y, 0.4, 4, `Doca ${i + 1}`, { rotacao: 90 }));
+        obj("PALETE", 116.5, 24, 1.2, 1); obj("PALETE", 116.5, 36, 1.2, 1); obj("EMPILHADEIRA", 117, 17, 2.3, 1.1, "Empilhadeira");
+        [46, 50, 54, 58, 62, 66].forEach(y => obj("CARREGADOR", 118.4, y, 0.6, 0.3));
+        [30, 90].forEach(x => [24, 56].forEach(y => obj("PILAR", x, y, 0.5, 0.5)));
+        obj("ESCRITORIO", 106, 75.5, 12, 8, "Escritório"); obj("ESCRITORIO", 100, 4.5, 14, 7, "Qualidade");
+        obj("PORTAO", 45, 0.15, 6, 0.25, "Recebimento");
+        obj("FAIXA_PEDESTRE", 45, 12, 1.2, 3.4, "Faixa da linha 1"); obj("FAIXA_PEDESTRE", 70, 68, 1.2, 3.4, "Faixa da estamparia");
+        obj("CRUZAMENTO_EMPILHADEIRA", 110, 21, 3.4, 3.4, "Cruzamento da expedição");
+        obj("ZONA_LENTA", 6, 58, 3, 14, "Supermercado", { velocidadeMaxima: 0.8 });
+        obj("AREA_LIVRE", 1.4, 16, 2.2, 2.4, "Saída de emergência"); obj("PORTA", 0.12, 16, 1.2, 0.15, "Saída de emergência", { rotacao: 90 });
+        p.escala = { confirmada: true, por: "planta de demonstração", em: "2026-12-29T00:00:00Z", metodo: "manual", nota: "medidas de projeto" };
+        const pronta = Planta.normalizar(p);
+        pronta.revisao = 1;
+        return pronta;
+    }
+
+    function orionPostos() {
+        let nf = 0;
+        const F = (modo, extra) => Object.assign({ id: "F" + (++nf), modo, prioridade: 1, modelos: ["atta-e-o-serie"] }, extra);
+        const posto = (id, nome, fluxos, extra = {}) => Object.assign({ id, nome, estacao: id, ponto: id, permiteUrgente: true, usuarios: [], ativo: true, fluxos, botoes: [] }, extra);
+        const r = [];
+        [1, 2, 3, 4, 5, 6].forEach(n => r.push(posto(`A${n}`, `Chicote ${n}`, [F("reposicao", { nome: "Estante de componentes", de: "SUPK", partNumbers: pnsDe("chicote", `47${n}`, 10 + (n % 3) * 2, n), retiradaMin: n === 1 ? 10 : undefined })])));
+        [1, 2, 3, 4, 5, 6].forEach(n => r.push(posto(`B${n}`, `Painel ${n}`, [F("reposicao", { nome: "Estante de fixadores", de: "SUPK", partNumbers: pnsDe("painel", `58${n}`, 9 + (n % 3), n), retiradaMin: n >= 4 ? 0 : undefined })])));
+        [1, 2, 3, 4].forEach(n => r.push(posto(`C${n}`, `Prensa ${n}`, [F("troca", { nome: "Chapa", de: "SUPC", carrinhos: [{ id: "C1", nome: "Carrinho 1", vaga: `C${n}V1`, tag: "" }, { id: "C2", nome: "Carrinho 2", vaga: `C${n}V2`, tag: "" }] })])));
+        r.push(posto("C5", "Prensa 5", [F("retirada", { nome: "Peças prontas", para: "EXP" })]));
+        r.push(posto("C6", "Dobradeira", [F("retirada", { nome: "Peças dobradas", para: "EXP" })]));
+        [1, 2, 3].forEach(n => r.push(posto(`D${n}`, `Solda ${n}`, [F("entre_postos", { nome: "Para a pintura", paraPosto: "D4" })])));
+        r.push(posto("D4", "Pintura", [F("retirada", { nome: "Para a expedição", para: "EXP" })]));
+        [5, 6].forEach(n => r.push(posto(`D${n}`, `Embalagem ${n - 4}`, [F("reposicao", { nome: "Material de embalagem", de: "SUPK", partNumbers: pnsDe("embalagem", `69${n}`, 8, n), retiradaMin: 0 })])));
+        r.forEach(p => p.fluxos.forEach(f => { if (f.retiradaMin === undefined) delete f.retiradaMin; }));
+        return r;
+    }
+    // a programação: a troca alternada das prensas pelo consumo, as retiradas e as soldas a cada X min
+    function orionProgramacoes(postos) {
+        const ps = postos || orionPostos();
+        const dia = { inicio: "00:00", fim: "23:59", dias: [0, 1, 2, 3, 4, 5, 6], primeiro: "janela", ativo: true };
+        const fl = id => ps.find(p => p.id === id).fluxos[0].id;
+        return [1, 2, 3, 4].map(n => Object.assign({ posto: `C${n}`, missao: "TROCA", modo: "consumo", dura_min: 14 + n * 2, folga_min: 2 }, dia))
+            .concat(["C5", "C6", "D4"].map((id, i) => Object.assign({ posto: id, missao: `${fl(id)}-R`, modo: "intervalo", intervalo_min: 18 + i * 4 }, dia)))
+            .concat(["D1", "D2", "D3"].map((id, i) => Object.assign({ posto: id, missao: `${fl(id)}-E`, modo: "intervalo", intervalo_min: 15 + i * 3 }, dia)));
+    }
+    // o almoxarifado: 3 carrinhos de rota, 3 vagas no supermercado de kits, sem circuito (cada carrinho sai quando fica pronto)
+    function orionAlmox() {
+        return {
+            circuitos: [],
+            carrinhos: [1, 2, 3].map(n => ({ id: `R${n}`, nome: `Rota ${n}`, tag: "", niveis: 2, porNivel: 2, ativo: true })),
+            vagas: [1, 2, 3].map(n => ({ id: `VG${n}`, nome: `Vaga ${n}`, ponto: `VR${n}`, ordem: n, supermercado: "SUPK", carrinho: `R${n}`, estado: "montando", viagem: null, vazias: 0 })),
+            reposicoes: [], viagens: [], retiradas: {}, seqR: 0, seqV: 0
+        };
+    }
+    function orionFrota() {
+        return [1, 2, 3, 4, 5, 6].map(n => ({ id: `E${n}`, nome: `Atta E${n}`, modelo: "atta-e-o-serie", ponto: `B0${n}` }));
+    }
+    function orionMissoes() {
+        return [
+            { id: "M901", nome: "Ir para a espera sul", prioridade: 0, etapas: [{ tipo: "IR_PARA", destino: "W01" }] },
+            { id: "M902", nome: "Ir para a espera norte", prioridade: 0, etapas: [{ tipo: "IR_PARA", destino: "W02" }] },
+            { id: "M903", nome: "Ir para o berço 1", prioridade: 0, etapas: [{ tipo: "IR_PARA", destino: "B01" }] }
+        ];
+    }
+
+    return { NOME, NOME_PEQUENA, planta, missoes, postos, programacoes, frotaVirtual, plantaPequena, missoesPequenas, postosPequenos, hotel, missoesHotel,
+             NOME_ORION, orion, orionPostos, orionProgramacoes, orionAlmox, orionFrota, orionMissoes };
 });

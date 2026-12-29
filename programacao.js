@@ -797,10 +797,13 @@
             viagensH += v;
             ocupS.push([v, ocupacaoEstimada(pedidosDoBotao(p.posto, p.missao), viagemPadrao(p.missao, p.posto))]);
         });
+        // 0.42: a retirada das vazias: no pior caso, uma viagem só de retirada para cada 4 postos vencidos
+        const retH = retiradasPorHora();
+        viagensH += retH;
         const frota = Object.values(typeof agvs === "object" ? agvs : {}).filter(a => !(typeof Manutencao !== "undefined" && Manutencao.ativa(a)));
         const ocupMedia = ocupS.length ? ocupS.reduce((s, [v, o]) => s + v * o, 0) / ocupS.reduce((s, [v]) => s + v, 0) : null;
         const capH = ocupMedia ? frota.length * 3600 * 0.75 / ocupMedia : null;
-        return { n, viagensH, frota: frota.length, ocupMedia, capH, uso: capH ? viagensH / capH : null };
+        return { n, viagensH, retH, frota: frota.length, ocupMedia, capH, uso: capH ? viagensH / capH : null };
     }
 
     // as linhas da tela: cada botão programado (e a troca alternada de cada posto de troca)
@@ -874,6 +877,7 @@
                 <div class="pg-numeros">
                     <span><b>${c.n}</b> pede${c.n === 1 ? "" : "m"} sozinho${c.n === 1 ? "" : "s"}</span>
                     <span><b>~${Math.round(c.viagensH)}</b> viagens/h</span>
+                    ${c.retH ? `<span class="suave">com ~${Math.round(c.retH * 10) / 10} só de retirada/h no pior caso</span>` : ""}
                     ${p != null ? `<span class="pilula ${cor}"><b>${p}%</b> da frota</span>` : `<span class="suave">${c.frota ? "" : "sem Atta na frota"}</span>`}
                 </div>
                 ${p != null && p > 75 ? `<p class="prog-cap-aviso">${p > 100 ? "A programação pede mais viagens do que a frota dá conta: os pedidos vão atrasar." : "Acima de 75%: sobra pouco para os pedidos à mão e para os atrasos."} Conta com ${c.frota} Atta fora de manutenção e ~${Math.round(c.ocupMedia / 60 * 10) / 10} min por viagem.</p>` : ""}
@@ -1040,6 +1044,42 @@
         </aside>`;
     }
 
+    // 0.42: a retirada periódica das vazias (o relógio de cada posto de reposição)
+    function postosComRetirada() {
+        if (typeof Almox === "undefined" || !Almox.retiradaMin) return [];
+        return Despacho.postos().filter(p => p.ativo !== false && (p.fluxos || []).some(f => f.modo === "reposicao"));
+    }
+    function retiradasPorHora() {
+        const ms = postosComRetirada().map(p => Almox.retiradaMin(p.id)).filter(Boolean);
+        return ms.reduce((t, m) => t + 60 / m, 0) / 4;
+    }
+    function htmlRetiradas() {
+        const ps = postosComRetirada();
+        if (!ps.length) return "";
+        const hm = t => new Date(t).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
+        const linhas = ps.map(p => {
+            const m = Almox.retiradaMin(p.id);
+            const vence = m ? Almox.vencimentoRetirada(p.id) : null;
+            const ult = Almox.retiradas()[p.id];
+            const emViagem = m && Almox.postoEmViagem(p.id);
+            const f = (p.fluxos || []).find(x => x.modo === "reposicao");
+            const prox = !m ? "—" : emViagem ? "numa viagem agora" : vence == null ? "fora do turno" : vence <= agora() ? `vencida desde ${hm(vence)}` : hm(vence);
+            return `<div class="pg-retirada ${m ? "" : "desligada"}">
+                <div><b>${esc(p.nome || p.id)}</b><small>${esc(f && f.nome ? f.nome : "Reposição")}${f && f.retiradaMin == null ? " · padrão da fábrica" : ""}</small></div>
+                <div><b>${m ? `a cada ${m} min` : "desligada"}</b><small>${m ? "todo encosto zera o relógio" : "só o que for pedido ou programado"}</small></div>
+                <div><small>próxima</small><span class="mono">${esc(prox)}</span>${ult ? `<small>último encosto ${hm(ult)}</small>` : ""}</div>
+                ${podeProgramar() ? `<button type="button" class="btn btn-mini" data-prog-retirada="${esc(p.id)}">Mudar</button>` : ""}
+            </div>`;
+        }).join("");
+        return `<section class="pg-retiradas"><h2 class="pg-secao-tit">Retirada das vazias <small class="suave">o Atta passa nos postos de reposição para levar as caixas vazias, mesmo sem pedido</small></h2>${linhas}</section>`;
+    }
+    document.addEventListener("click", e => {
+        const b = e.target.closest("[data-prog-retirada]");
+        if (!b) return;
+        if (typeof mudarTela === "function") mudarTela("postos");
+        if (typeof Postos !== "undefined" && Postos.abrir) setTimeout(() => Postos.abrir(b.dataset.progRetirada), 0);
+    });
+
     // 0.40: as saídas dos circuitos do carrinho de rota (reposição e transferência)
     function htmlCircuitos() {
         if (typeof Almox === "undefined") return "";
@@ -1083,7 +1123,7 @@
         const registroAberto = caixa.querySelector(".pg-registro")?.open;
         const html = `<h2 class="pg-secao-tit">Pedidos dos fluxos <small class="suave">troca, entre postos, retirada e botões extras</small></h2>` +
             (todas.length ? htmlResumo(ativas, faixa, agoraMin) + htmlDia(todas, faixa, agoraMin)
-            : `<p class="suave rotina-vazio">Nenhum posto com fluxo que peça sozinho. Configure os fluxos em Operação › Postos.</p>`) + htmlCircuitos() + htmlRegistro() + htmlPainelEditor();
+            : `<p class="suave rotina-vazio">Nenhum posto com fluxo que peça sozinho. Configure os fluxos em Operação › Postos.</p>`) + htmlCircuitos() + htmlRetiradas() + htmlRegistro() + htmlPainelEditor();
         ui.trocarHtml(caixa, html);
         if (aberto) caixa.querySelector(".pg-sem")?.setAttribute("open", "");
         if (registroAberto) caixa.querySelector(".pg-registro")?.setAttribute("open", "");

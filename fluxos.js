@@ -162,6 +162,8 @@
         if (modo === "retirada") n.para = txt(f.para, 16);
         // exceções do posto (0.40): só quando diferente do padrão do modo
         if (Number(f.encostoS) >= 0 && f.encostoS !== "" && f.encostoS != null) n.encostoS = Math.max(0, Math.min(60, Math.round(Number(f.encostoS))));
+        // 0.42: o intervalo da retirada das vazias deste posto (sem o campo = o padrão de Regras; 0 = desligada)
+        if (modo === "reposicao" && f.retiradaMin !== "" && f.retiradaMin != null && Number.isFinite(Number(f.retiradaMin))) n.retiradaMin = Math.max(0, Math.min(240, Math.round(Number(f.retiradaMin))));
         return n;
     }
 
@@ -402,6 +404,16 @@
         return r;
     }
 
+    // 0.42: o intervalo da retirada das vazias de um fluxo de reposição (min; 0 = desligada)
+    // ctx.retiradaPadrao: o valor de Regras (sem ele, 30)
+    function retiradaDoFluxo(f, ctx) {
+        if (!f || f.modo !== "reposicao") return 0;
+        if (f.retiradaMin != null && f.retiradaMin !== "" && Number.isFinite(Number(f.retiradaMin))) return Math.max(0, Math.min(240, Math.round(Number(f.retiradaMin))));
+        const padrao = ctx && ctx.retiradaPadrao != null ? ctx.retiradaPadrao
+            : (typeof Configuracao !== "undefined" && Configuracao.valor ? Configuracao.valor("retiradaVaziasMin") : 30);
+        return Math.max(0, Math.min(240, Math.round(Number(padrao) || 0)));
+    }
+
     // Pendências da operação. ctx: { planta, postos, vagas (Almox), modelos }
     // Cada uma: { nivel: "erro" | "aviso", texto, posto?, tela: "postos" | "almoxarifado" | "planta" }
     function pendencias(ctx) {
@@ -415,6 +427,9 @@
             if (!(p.fluxos || []).length && !(p.extras || []).length) r.push({ nivel: "aviso", texto: `${p.nome || p.id}: posto sem fluxo.`, posto: p.id, tela: "postos" });
             (p.fluxos || []).forEach(f => problemasDoFluxo(p, f, ctx).forEach(t =>
                 r.push({ nivel: "erro", texto: `${p.nome || p.id} · ${nomeFluxo(f)}: ${t}.`, posto: p.id, tela: "postos" })));
+            // 0.42: sem retirada periódica, as vazias só saem quando o posto recebe alguma entrega
+            (p.fluxos || []).filter(f => f.modo === "reposicao" && retiradaDoFluxo(f, ctx) === 0).forEach(f =>
+                r.push({ nivel: "aviso", texto: `${p.nome || p.id} · ${nomeFluxo(f)}: sem retirada periódica: só recebe o que for pedido no tablet ou programado.`, posto: p.id, tela: "postos" }));
         });
         // supermercado usado por reposição/transferência precisa de vaga no Almoxarifado
         const vagas = (ctx && ctx.vagas) || [];
@@ -455,6 +470,6 @@
         normalizarFluxo, normalizarPosto, normalizarTablet, novoIdFluxo, vivo,
         fluxoPorId, modoDe, modosPara, descrever, nomeFluxo,
         botoesDoFluxo, botoes, missao, missoes, ehGerada, depoisDeConcluir, preparo,
-        problemasDoFluxo, pendencias, aoPublicar
+        problemasDoFluxo, pendencias, aoPublicar, retiradaDoFluxo
     };
 });
