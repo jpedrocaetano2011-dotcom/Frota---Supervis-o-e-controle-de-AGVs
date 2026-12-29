@@ -118,7 +118,10 @@ button.alm-ed-slot:hover { background: var(--soft); }
 .demo-painel .demo-linha { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 13px; }
 .demo-painel .demo-log { font-family: var(--mono); font-size: 11.5px; color: var(--muted); max-height: 110px; overflow-y: auto; border-top: 1px solid var(--border); padding-top: 6px; }
 .demo-painel .demo-log div { padding: 1px 0; }
-.demo-aba { position: fixed; z-index: 60; right: 16px; bottom: 76px; }
+/* 0.42.1: a aba fica ao lado da Mira, na mesma altura, e pequena: não cobre o conteúdo da tela */
+.demo-aba { position: fixed; z-index: 60; right: 112px; bottom: 18px; min-height: 0; padding: 8px 14px; font-size: 13px; border-radius: 999px; }
+body.com-faixa:not(.papel-posto):not(.tela-posto) .demo-aba { bottom: calc(var(--faixa-h) + 12px); }
 .demo-aba[hidden] { display: none !important; }
 body.tela-posto .demo-painel, body.tela-posto .demo-aba { bottom: 16px; }
+body.tela-posto .demo-aba { right: 16px; }
 @media print { .demo-painel, .demo-aba { display: none !important; } }

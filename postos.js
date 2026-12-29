@@ -1025,6 +1025,8 @@ const TelaPosto = (function () {
 
     function abrir(ids) {
         if (ids) {
+            // 0.42.1: trocou de posto (o painel da demonstração): a faixa "chegou" era do outro
+            if (JSON.stringify(ids) !== JSON.stringify(abertos)) { const f = document.getElementById("postoChegada"); if (f) { f.hidden = true; clearTimeout(f._t); } }
             abertos = ids;
             try { sessionStorage.setItem("postosAbertos", JSON.stringify(ids)); } catch (e) { /* ignora */ }
         }

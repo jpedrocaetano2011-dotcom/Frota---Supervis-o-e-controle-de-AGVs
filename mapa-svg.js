@@ -73,12 +73,21 @@
 
         const defs = el("defs", {}, svg);
         const camadas = {};
-        ["fundo", "grade", "layout", "rota", "segmentos", "tags", "nos", "rastros", "agvs", "sobreposicao", "textos", "escala"].forEach(nome => {
+        ["fundo", "grade", "layout", "rota", "segmentos", "tags", "nos", "sobreposicao", "textos", "escala"].forEach(nome => {
             camadas[nome] = el("g", { class: "camada-" + nome }, svg);
+        });
+        // 0.42.1: os Atta (e os rastros) num SVG por cima, só deles: eles andam a cada
+        // quadro sem o navegador repintar a planta inteira
+        if (getComputedStyle(container).position === "static") container.style.position = "relative";
+        const svgAgvs = el("svg", { class: "mapa-svg-agvs", xmlns: NS, "aria-hidden": "true" });
+        svgAgvs.style.cssText = "position:absolute;left:0;top:0;width:100%;height:100%;pointer-events:none;overflow:hidden;will-change:transform";
+        container.appendChild(svgAgvs);
+        ["rastros", "agvs", "agvsTextos"].forEach(nome => {
+            camadas[nome] = el("g", { class: "camada-" + nome }, svgAgvs);
         });
 
         const mapa = {
-            id, svg, defs, camadas, container,
+            id, svg, svgAgvs, defs, camadas, container,
             planta: null,
             vista: { x: 0, y: 0, largura: 10, altura: 6 },
             opcoes: Object.assign({
@@ -123,6 +132,10 @@
             if (r.width > 0 && r.height > 0) mapa.vista.altura = mapa.vista.largura * r.height / r.width;
             const v = mapa.vista;
             svg.setAttribute("viewBox", `${v.x} ${v.y} ${v.largura} ${v.altura}`);
+            svgAgvs.setAttribute("viewBox", `${v.x} ${v.y} ${v.largura} ${v.altura}`);
+            // o SVG dos Atta fica exatamente em cima do da planta
+            const rc = container.getBoundingClientRect();
+            if (r.width > 0 && rc.width > 0) Object.assign(svgAgvs.style, { left: (r.left - rc.left - container.clientLeft) + "px", top: (r.top - rc.top - container.clientTop) + "px", width: r.width + "px", height: r.height + "px" });
             desenharEscala(mapa);
             desenharCanvasDXF(mapa);   // 0.25: DXF grande vai num canvas por baixo
             if (typeof mapa.aoMudarVista === "function") { try { mapa.aoMudarVista(mapa); } catch (e) { /* ignora */ } }
@@ -189,6 +202,14 @@
         mapa.desenhar = () => {
             desenhar(mapa);
             if (mapa.vista3d) mapa.vista3d.atualizar(mapa);
+        };
+        // 0.42.1: só os Atta (e os rastros) andam; o resto do mapa fica como está.
+        // Leve o bastante para rodar a cada quadro; a planta, a rota e os postos
+        // continuam no desenhar() completo, mais espaçado.
+        mapa.desenharAgvs = () => {
+            const k = mapa._ctxAgvs;
+            if (!k || k.planta !== mapa.planta || k.tema !== mapa._tema || mapa.vista3d) { mapa.desenhar(); return; }
+            desenharCamadaAgvs(mapa, k);
         };
 
         // Rastro: guarda as últimas posições por onde o AGV passou
@@ -1104,6 +1125,19 @@
         // (no editor vira só o código, pequeno).
         if (rotulosNos.length) desenharRotulosNos(mapa, p, c, t, Y, px, ppm, rotulosNos, editor);
 
+        // ---------- rastros e AGVs (0.42.1: também sozinhos, em desenharAgvs) ----------
+        mapa._ctxAgvs = { planta: mapa.planta, tema: t, p, Y, px, ambAqui, doAmbiente };
+        desenharCamadaAgvs(mapa, mapa._ctxAgvs);
+
+        if (typeof mapa.sobreposicao === "function") mapa.sobreposicao(mapa, c.sobreposicao, { Y, px, tema: t });
+        desenharEscala(mapa);
+    }
+
+    function desenharCamadaAgvs(mapa, k) {
+        const c = mapa.camadas;
+        const { p, Y, px, ambAqui, doAmbiente } = k;
+        const t = k.tema;
+        limpar(c.rastros); limpar(c.agvs); limpar(c.agvsTextos);
         // ---------- rastros ----------
         if (mapa.opcoes.rastro) {
             Object.entries(mapa.rastros || {}).forEach(([agvId, pontos]) => {
@@ -1126,9 +1160,6 @@
             if (!mapa.opcoes.outros && !agv.destaque && mapa.agvs.length > 1) return;
             desenharAGV(mapa, c, t, agv, Y, px);
         });
-
-        if (typeof mapa.sobreposicao === "function") mapa.sobreposicao(mapa, c.sobreposicao, { Y, px, tema: t });
-        desenharEscala(mapa);
     }
 
     function desenharAGV(mapa, c, t, agv, Y, px) {
@@ -1196,7 +1227,7 @@
             const meia = (Math.max(px(24), rotulo.length * px(11) * 0.62 + px(16))) / 2 + px(4);
             const v = mapa.vista;
             const xr = v && v.largura > 2 * meia ? Math.min(Math.max(agv.x, v.x + meia), v.x + v.largura - meia) : agv.x;
-            pilula(c.textos, xr, Y(agv.y) + abaixo, rotulo, px, { fundo: cor, cor: "#ffffff", mono: true, tamanho: 11, altura: 21, raio: 5 });
+            pilula(c.agvsTextos, xr, Y(agv.y) + abaixo, rotulo, px, { fundo: cor, cor: "#ffffff", mono: true, tamanho: 11, altura: 21, raio: 5 });
         }
     }
 

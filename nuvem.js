@@ -97,7 +97,19 @@
 
     // Demonstração (0.15): só por link com prazo (?demo=código), conferido no banco
     // toda vez que o site abre. Sem botão público na entrada.
-    let demoExpira = null, avisoDemo = "";
+    let demoExpira = null, avisoDemo = "", demoBloqueada = null;
+    // 0.42.1: a demonstração e a conta da empresa não dividem o navegador. As abas do mesmo
+    // navegador dividem a cópia local dos dados: a demonstração escreveria a fábrica fictícia
+    // em cima da cópia da empresa (e uma aba logada poderia subir isso para a nuvem).
+    function contaNesteNavegador() {
+        try {
+            if (ler("cacheNuvem")) return true;
+            for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (/^sb-.+-auth-token$/.test(k || "") && ler(k)) return true; }
+        } catch (e) { /* ignora */ }
+        return false;
+    }
+    const DEMO_VIVA = "demoAbertaEm";
+    function demoAbertaAgora() { const t = Number(ler(DEMO_VIVA)) || 0; return t > 0 && Date.now() - t < 20000; }
     async function conferirDemo() {
         const daUrl = new URLSearchParams(location.search).get("demo");
         if (daUrl) {
@@ -110,6 +122,12 @@
         let codigo = null;
         try { codigo = sessionStorage.getItem("codigoDemo"); } catch (e) { /* ignora */ }
         if (!codigo) return false;
+        if (contaNesteNavegador()) {
+            // nem confere (nem conta o uso do link): avisa e segue para a conta
+            demoBloqueada = location.origin + location.pathname + "?demo=" + encodeURIComponent(codigo);
+            try { sessionStorage.removeItem("codigoDemo"); } catch (e) { /* ignora */ }
+            return false;
+        }
         try {
             if (!raiz.supabase) await carregarScript(URL_BIBLIOTECA);
             const anonimo = raiz.supabase.createClient(cfg.url, cfg.chave, { auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false } });
@@ -133,9 +151,22 @@
                 modo = "demo";
                 // o fornecedor pode cancelar a qualquer hora: confere de novo de tempos em tempos
                 setInterval(async () => { if (!(await conferirDemo())) { limparCopiaLocal(); location.reload(); } }, 5 * 60000);
+                // avisa as outras abas deste navegador que há uma demonstração aberta
+                gravar(DEMO_VIVA, String(Date.now()));
+                try { sessionStorage.setItem("demoNestaAba", "1"); } catch (e) { /* ignora */ }
+                setInterval(() => gravar(DEMO_VIVA, String(Date.now())), 5000);
+                addEventListener("pagehide", () => apagar(DEMO_VIVA));
             } else {
                 modo = "nuvem";
                 montarEntrada();
+                if (demoBloqueada) await esperarPainel("demoBloqueada", { link: demoBloqueada });
+                // (a própria aba que era a demonstração e voltou para a entrada não conta)
+                let minha = false;
+                try { minha = sessionStorage.getItem("demoNestaAba") === "1"; sessionStorage.removeItem("demoNestaAba"); } catch (e) { /* ignora */ }
+                if (minha) apagar(DEMO_VIVA);
+                while (demoAbertaAgora()) await esperarPainel("demoAberta");
+                // uma demonstração já rodou neste navegador: a cópia local é dela, baixa tudo de novo
+                if (ler("demoOrion")) { limparCopiaLocal(); ["demoOrion", "demoOrionEstado", "demoOrionFrota"].forEach(apagar); }
                 await entrarNaNuvem();
             }
             aplicarPapel();
@@ -1076,6 +1107,17 @@
                     <div class="entrada-acoes"><button type="button" class="btn" data-entrada="sair">Sair</button></div>`;
                 break;
             }
+            case "demoBloqueada":
+                html = `<h1 id="entradaTitulo">Abra a demonstração em outra janela</h1>
+                    <p class="entrada-texto">Este navegador está com a conta de uma empresa. Para a demonstração não se misturar com os dados da empresa, abra o link numa <b>janela anônima</b> (Ctrl+Shift+N no Chrome) ou em outro navegador.</p>
+                    <label class="campo"><span>Link da demonstração</span><input type="text" readonly value="${esc(opcoes.link)}" data-entrada-link></label>
+                    <div class="entrada-acoes"><button type="button" class="btn" data-entrada="copiarLink">Copiar o link</button><button type="button" class="btn btn-primario" data-entrada="tentar">Continuar na conta da empresa</button></div>`;
+                break;
+            case "demoAberta":
+                html = `<h1 id="entradaTitulo">Há uma demonstração aberta</h1>
+                    <p class="entrada-texto">Outra aba deste navegador está com a demonstração (a fábrica fictícia). Feche essa aba para entrar na conta da empresa: as duas não podem dividir o mesmo navegador.</p>
+                    <div class="entrada-acoes"><button type="button" class="btn btn-primario" data-entrada="tentar">Já fechei</button></div>`;
+                break;
             case "erro":
                 html = `<h1 id="entradaTitulo">Não foi possível abrir</h1>
                     <p class="entrada-erro" role="alert">${esc(opcoes.mensagem)}</p>
@@ -1167,6 +1209,11 @@
             if (e) responder(e);
         } else if (acao === "recarregar") {
             location.reload();
+        } else if (acao === "copiarLink") {
+            const campo = fundo?.querySelector("[data-entrada-link]");
+            const ok = () => { botao.textContent = "Copiado"; };
+            try { navigator.clipboard.writeText(campo.value).then(ok, () => { campo.select(); document.execCommand("copy"); ok(); }); }
+            catch (e) { campo.select(); }
         }
     }
 

@@ -342,10 +342,15 @@ function poseEstimadaAGV(agv) {
         if (trecho) {
             const idade = Math.min(EXTRAPOLAR_MAXIMO_MS, agora - progresso.quando);
             const parado = agv.estadoMissao !== "EM_EXECUCAO";
-            const extra = parado ? 0 : (progresso.v || 0) * idade / 1000;
+            // 0.42.1: o Atta virtual acelerado (4×, 8×) anda mais rápido que a velocidade que ele publica
+            const escala = typeof AgvVirtual !== "undefined" && AgvVirtual.escalaTempo ? AgvVirtual.escalaTempo(agv.id) : 1;
+            const extra = parado ? 0 : (progresso.v || 0) * escala * idade / 1000;
             const resultado = { estimado: agora - progresso.quando > 1500 };
             if (progresso.fase === "SEGUIR_LINHA" || progresso.fase === "AVANCO_FINAL" || progresso.fase === "LATERAL") {
-                const distancia = Math.min(trecho.comprimento || Infinity, progresso.distancia + extra);
+                // 0.42.1: no avanço final o Atta já leu a tag do destino e a distância recomeça do zero
+                // (é o pouco que ele anda depois da tag): ele está no destino, não de volta na origem
+                const distancia = progresso.fase === "AVANCO_FINAL" && trecho.comprimento ? trecho.comprimento
+                    : Math.min(trecho.comprimento || Infinity, progresso.distancia + extra);
                 const pose = Planta.poseNoTrecho(planta, trecho, distancia, progresso.orientacao ?? undefined);
                 if (pose) return comAmbiente(planta, Object.assign(pose, resultado), trecho.origem);
             }

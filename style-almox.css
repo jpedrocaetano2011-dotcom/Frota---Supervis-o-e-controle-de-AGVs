@@ -90,11 +90,19 @@ body.papel-almoxarifado .menu .menu-titulo, body.papel-almoxarifado .menu .menu-
 .alm-lista { display: grid; gap: 8px; }
 .alm-viagem { border: 1px solid var(--border); border-radius: 12px; padding: 12px; display: grid; gap: 10px; grid-template-columns: minmax(0, 1fr) minmax(0, 300px); align-items: start; }
 @media (max-width: 760px) { .alm-viagem { grid-template-columns: minmax(0, 1fr); } }
+/* 0.42.1: a coluna "Na rua" estreita (notebook com a fila ao lado): o desenho do carrinho vai para baixo da rota */
+#almRua { container-type: inline-size; }
+@container (max-width: 620px) { .alm-viagem { grid-template-columns: minmax(0, 1fr); } .alm-viagem .alm-carro { max-width: 300px; } }
+.alm-viagem .alm-vaga-cab .tag { flex-shrink: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .alm-viagem p { margin: 6px 0 0; font-size: 13px; }
-.alm-rota { position: relative; padding: 26px 34px 8px; }
+.alm-rota { position: relative; padding: 26px 34px 8px; container-type: inline-size; }
 .alm-rota-linha { position: absolute; left: 34px; right: 34px; top: 37px; height: 3px; background: var(--track); border-radius: 2px; }
 .alm-rota-paradas { position: relative; display: flex; justify-content: space-between; }
 .alm-parada { display: grid; justify-items: center; gap: 4px; font-size: 11.5px; color: var(--muted); width: 0; white-space: nowrap; }
+/* 0.42.1: o nome da parada cabe no espaço entre duas paradas (quebra em 2 linhas; mais que isso, reticências) */
+.alm-parada span { width: calc(100cqw / (var(--n, 6) - 1) - 4px); max-width: 120px; white-space: normal; text-align: center; line-height: 1.2;
+    overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.alm-parada:first-child span, .alm-parada:last-child span { width: min(calc(100cqw / (var(--n, 6) - 1) - 4px), 60px); }
 .alm-parada i { width: 26px; height: 26px; border-radius: 99px; display: grid; place-items: center; font-style: normal; font-weight: 700; font-size: 10px; color: #fff; border: 3px solid var(--card); }
 .alm-parada.feita i { opacity: .35; }
 .alm-atta { position: absolute; top: 2px; width: 38px; height: 20px; border-radius: 6px; background: #1B2430; color: #fff; font-size: 10px; font-weight: 700;

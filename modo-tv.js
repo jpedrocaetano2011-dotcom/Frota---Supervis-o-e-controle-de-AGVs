@@ -45,10 +45,10 @@ const ModoTv = (function () {
         return caixa;
     }
 
-    function marcadores() {
+    function marcadores(dt = 250) {
         return Object.values(typeof agvs === "object" ? agvs : {}).map(agv => {
             if (typeof Manutencao !== "undefined" && Manutencao.foraDaLinha(agv)) return null;
-            const pose = typeof poseEstimadaAGV === "function" ? (typeof poseSuavizada === "function" ? poseSuavizada(agv, poseEstimadaAGV(agv), 250) : poseEstimadaAGV(agv)) : null;
+            const pose = typeof poseEstimadaAGV === "function" ? (typeof poseSuavizada === "function" ? poseSuavizada(agv, poseEstimadaAGV(agv), dt) : poseEstimadaAGV(agv)) : null;
             if (!pose) return null;
             const cat = typeof categoriaEstadoAGV === "function" ? categoriaEstadoAGV(agv) : { chave: "pronto" };
             return Object.assign({}, pose, { id: agv.id, rotulo: `${agv.id}${agv.missaoAtual ? " · " + agv.missaoAtual : ""}`, estado: cat.chave,
@@ -62,6 +62,25 @@ const ModoTv = (function () {
         if (planta && mapa.planta !== planta) { mapa.definirPlanta(planta); mapa.ajustar(); }
         mapa.agvs = marcadores();
         mapa.desenhar();
+        ultimoCompleto = performance.now();
+    }
+    // 0.42.1: os Atta andam a cada quadro (~25 por segundo, só a camada deles); o mapa todo, 1 vez por segundo
+    let ultimoCompleto = 0, quadroTv = null;
+    function animar() {
+        if (quadroTv) return;
+        let ultimo = 0;
+        const quadro = agora => {
+            if (!ativo || !mapa) { quadroTv = null; return; }
+            if (agora - ultimoCompleto >= 1000) desenharMapa();
+            else if (agora - ultimo >= 40 && mapa.desenharAgvs) {
+                const dt = ultimo ? Math.min(200, agora - ultimo) : 40;
+                mapa.agvs = marcadores(dt);
+                mapa.desenharAgvs();
+                ultimo = agora;
+            }
+            quadroTv = requestAnimationFrame(quadro);
+        };
+        quadroTv = requestAnimationFrame(quadro);
     }
 
     function inicioDoDia() { const d = new Date(); d.setHours(0, 0, 0, 0); return d.getTime(); }
@@ -144,14 +163,15 @@ const ModoTv = (function () {
         if (location.hash !== HASH[variante]) history.replaceState(null, "", HASH[variante]);
         desenharListas();
         setTimeout(() => { if (mapa) { mapa.ajustado = false; mapa.ajustar(); } desenharMapa(); }, 50);
-        timerMapa = setInterval(desenharMapa, 250);
+        animar();
         timerLista = setInterval(desenharListas, 3000);
         mexeu();
     }
     function sair() {
         if (!ativo) return;
         ativo = false;
-        clearInterval(timerMapa); clearInterval(timerLista);
+        clearInterval(timerLista);
+        if (quadroTv) { cancelAnimationFrame(quadroTv); quadroTv = null; }
         document.body.classList.remove("modo-tv", "tv-mouse");
         document.getElementById("tv")?.classList.remove("ativa");
         if (document.fullscreenElement && document.exitFullscreen) document.exitFullscreen().catch(() => {});

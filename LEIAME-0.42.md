@@ -13,7 +13,43 @@ O foco desta versão é **o abastecimento por bandejas com a retirada das vazias
   roteiro que gera pedidos, urgentes e linha parada sozinho;
 - **firmware do Atta 0.29.0**: na mesma linha, quem está na frente recebe a passagem antes.
 
-Versões: site **0.42.0**, firmware do Atta **0.29.0**, Eciton I/O **0.21.0** (não muda),
+## 0.42.1 (telas menores, mapa liso e o link de demonstração)
+
+- **Telas menores (notebook):** revisão de todas as telas em 1004 × 590 (Chrome num monitor
+  de 1024 × 768), 1280 × 680 e 1366 × 720. Corrigido:
+  - Almoxarifado › **Na rua**: os nomes das paradas da viagem ficavam um em cima do outro.
+    Agora cada nome cabe no espaço até a próxima parada (quebra em duas linhas) e, com a coluna
+    estreita, o desenho do carrinho vai para baixo da rota. O "viagem · carrinho · vaga" não
+    quebra mais no meio.
+  - **Configurações** do Atta: o nome técnico do parâmetro (CORRECAO_ANGULAR_MAX…) passava por
+    cima do valor. Com a coluna estreita, o nome fica em cima e o valor embaixo.
+  - **Planta**: o botão "Demonstração do abastecimento (fábrica grande)" saía do painel.
+  - **Tablet** (painel da demonstração): ao trocar de posto, a faixa verde "Atta chegou" do
+    posto anterior não fica mais na tela.
+  - **Demonstração**: o botão "Demonstração" ficou menor e ao lado da Mira, sem cobrir a tela.
+  - A revisão fica em `testes/revisao_telas_pequenas.js` (roda a demonstração e passa por
+    todas as telas nos três tamanhos).
+- **Mapa liso no Despacho e na TV:** os Atta andam no mapa a cada quadro (umas 25 vezes por
+  segundo), num desenho só deles por cima da planta. A planta, a rota e os postos continuam
+  sendo redesenhados uma vez por segundo (a rota do pedido escolhido, a cada 0,3 s). O
+  navegador gasta o mesmo que antes.
+  - Na demonstração em 4× e 8×, o mapa adianta o Atta na velocidade escolhida (antes ele
+    andava em 1× entre uma mensagem e outra e dava um tranco).
+  - Corrigido também com Atta de verdade: ao ler a tag do destino, por um instante o Atta
+    aparecia de volta no começo do trecho (pulava para trás e voltava).
+- **Link de demonstração × conta da empresa no mesmo navegador:** as abas do mesmo navegador
+  dividem a cópia local dos dados. Agora:
+  - o link de demonstração aberto num navegador com a conta de uma empresa **não abre a
+    demonstração** (nem conta o uso do link): mostra "Abra a demonstração em outra janela",
+    com o link para copiar e "Continuar na conta da empresa";
+  - com uma demonstração aberta em outra aba, a conta da empresa pede para fechar essa aba
+    antes de entrar;
+  - se uma demonstração já rodou neste navegador, a conta da empresa baixa os dados de novo
+    da nuvem ao entrar.
+- **Para atualizar:** só subir a pasta do site de novo (sem trocar o `config.js`). Banco,
+  Mira e firmware não mudaram.
+
+Versões: site **0.42.1**, firmware do Atta **0.29.0**, Eciton I/O **0.21.0** (não muda),
 Mira **0.42.0**.
 
 ## O que fazer para atualizar
