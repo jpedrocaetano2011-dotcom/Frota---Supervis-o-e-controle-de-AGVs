@@ -23,7 +23,7 @@
    preenchido para a pessoa conferir e salvar).
 */
 
-export const VERSAO = "0.41.0";
+export const VERSAO = "0.42.0";
 export const MODELOS = { mira: "claude-haiku-5-5", pro: "claude-sonnet-5-5" };
 // US$ por milhão de tokens (entrada, saída; cache: leitura 10% e escrita 125% da entrada)
 export const PRECOS = {

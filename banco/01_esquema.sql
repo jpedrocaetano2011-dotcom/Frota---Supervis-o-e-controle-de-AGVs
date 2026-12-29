@@ -5809,3 +5809,446 @@ revoke all on function public.segurar_pedido(bigint, integer, text), public.troc
 grant execute on function public.segurar_pedido(bigint, integer, text), public.trocar_atta_pedido(bigint, text, text) to authenticated;
 
 notify pgrst, 'reload schema';
+
+-- ============================================================
+-- 0.42: RETIRADA PERIÓDICA DAS VAZIAS E O EDITOR DO CARRINHO
+-- ============================================================
+-- Cada posto de reposição pode ter um relógio de retirada: todo encosto do Atta no posto
+-- (entrega ou só recolher) zera o relógio. Quando ele passa do intervalo (ou vence em até
+-- 10 min), o posto entra na próxima viagem que ficar pronta, depois das entregas, ou numa
+-- viagem só de retirada (carrinho vazio). Na volta, o almoxarifado vê "chegaram as vazias
+-- de A, B" e monta o que as caixas pedem (cada caixa é de um part number só).
+-- O intervalo: o fluxo de reposição do posto (retiradaMin; 0 = desligada), senão a regra
+-- retiradaVaziasMin (config_operacao), senão 30 min.
+alter table public.reposicoes add column if not exists vazias_em timestamptz;
+alter table public.reposicoes drop constraint if exists reposicoes_origem_check;
+alter table public.reposicoes add constraint reposicoes_origem_check check (origem in ('tablet', 'programacao', 'almoxarifado', 'integracao', 'vazias'));
+alter table public.viagens add column if not exists recolher text[] not null default '{}';
+alter table public.viagens add column if not exists retirada boolean not null default false;
+alter table public.viagens add column if not exists encostos jsonb not null default '{}'::jsonb;
+alter table public.viagens drop constraint if exists viagens_recolher_check;
+alter table public.viagens add constraint viagens_recolher_check check (cardinality(recolher) <= 8);
+alter table public.viagens drop constraint if exists viagens_encostos_check;
+alter table public.viagens add constraint viagens_encostos_check check (jsonb_typeof(encostos) = 'object');
+
+-- o relógio de cada posto: o último encosto (entrega ou retirada)
+create table if not exists public.retiradas_postos (
+    empresa_id uuid not null references public.empresas (id) on delete cascade,
+    posto      text not null,
+    ultima     timestamptz not null default now(),
+    viagem     bigint,
+    primary key (empresa_id, posto)
+);
+alter table public.retiradas_postos enable row level security;
+drop policy if exists ver on public.retiradas_postos;
+create policy ver on public.retiradas_postos for select to authenticated using (public.pode(empresa_id, 'ver'));
+grant select on public.retiradas_postos to authenticated;
+revoke insert, update, delete on public.retiradas_postos from authenticated;
+
+-- O intervalo da retirada do posto, em minutos (0 = desligada ou o posto não é de reposição)
+create or replace function public.retirada_min(p_empresa uuid, p_posto text) returns integer
+language sql stable security definer set search_path = public, pg_temp as $$
+    select coalesce((
+        select case when (f ->> 'retiradaMin') ~ '^[0-9]{1,3}$' then least(240, (f ->> 'retiradaMin')::integer)
+                    else least(240, greatest(0, coalesce(
+                        (select case when (c.valores -> 'retiradaVaziasMin' ->> 'v') ~ '^[0-9]{1,3}$' then (c.valores -> 'retiradaVaziasMin' ->> 'v')::integer end
+                           from public.config_operacao c where c.empresa_id = p_empresa), 30))) end
+          from public.postos p, jsonb_array_elements(p.fluxos) f
+         where p.empresa_id = p_empresa and p.id = p_posto and p.ativo and f ->> 'modo' = 'reposicao'
+         limit 1), 0)
+$$;
+
+-- O posto já está numa viagem que ainda vai passar nele?
+create or replace function public.posto_em_viagem(p_empresa uuid, p_posto text, p_menos bigint default null) returns boolean
+language sql stable security definer set search_path = public, pg_temp as $$
+    select exists (select 1 from public.viagens v
+                    where v.empresa_id = p_empresa and v.id is distinct from p_menos and v.estado in ('montando', 'pronto', 'na_rua')
+                      and (p_posto = any (v.recolher) or exists (select 1 from jsonb_array_elements(v.fila) x where x ->> 'posto' = p_posto))
+                      and not (v.encostos ? p_posto))
+$$;
+
+-- Montar a viagem (0.42: p_recolher, os postos que só recolhem as vazias, depois das entregas)
+drop function if exists public.montar_viagem(uuid, text, text, text, timestamptz, jsonb, boolean, boolean);
+create or replace function public.montar_viagem(p_empresa uuid, p_vaga text, p_carrinho text, p_circuito text,
+        p_saida timestamptz, p_fila jsonb, p_pronto boolean default false, p_expressa boolean default false,
+        p_recolher text[] default '{}') returns jsonb
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+    v_vaga public.vagas%rowtype;
+    v_car public.carrinhos_rota%rowtype;
+    v_viagem public.viagens%rowtype;
+    v_cap integer;
+    v_ids bigint[];
+    v_ultimo text := null;
+    v_vistos text[] := '{}';
+    v_rec text[] := coalesce(p_recolher, '{}');
+    v_p text;
+    x jsonb;
+begin
+    if not public.pode(p_empresa, 'almoxarifado') then raise exception 'Seu perfil não permite montar carrinhos.'; end if;
+    select * into v_vaga from public.vagas where empresa_id = p_empresa and id = p_vaga for update;
+    if v_vaga.id is null then raise exception 'A vaga % não existe.', p_vaga; end if;
+    if v_vaga.estado in ('na_rua') then raise exception 'O carrinho desta vaga está na rua.'; end if;
+    select * into v_car from public.carrinhos_rota where empresa_id = p_empresa and id = p_carrinho and ativo;
+    if v_car.id is null then raise exception 'O carrinho % não existe.', p_carrinho; end if;
+    if exists (select 1 from public.vagas where empresa_id = p_empresa and id <> p_vaga and carrinho = p_carrinho) then
+        raise exception 'O carrinho % está em outra vaga.', p_carrinho;
+    end if;
+    if exists (select 1 from public.viagens where empresa_id = p_empresa and carrinho = p_carrinho and estado = 'na_rua') then
+        raise exception 'O carrinho % está na rua.', p_carrinho;
+    end if;
+    v_cap := v_car.niveis * v_car.por_nivel;
+    if jsonb_typeof(p_fila) <> 'array' then raise exception 'Fila inválida.'; end if;
+    if jsonb_array_length(p_fila) > v_cap then raise exception 'O carrinho % leva no máximo % bandejas.', p_carrinho, v_cap; end if;
+    if p_pronto and jsonb_array_length(p_fila) = 0 then raise exception 'O carrinho está vazio.'; end if;
+    for x in select * from jsonb_array_elements(p_fila) loop
+        if not exists (select 1 from public.postos p, jsonb_array_elements(p.fluxos) f where p.empresa_id = p_empresa and p.id = x ->> 'posto'
+                          and p.ativo and f ->> 'modo' in ('reposicao', 'transferencia')) then
+            raise exception 'O posto % não tem fluxo de reposição nem de transferência.', x ->> 'posto';
+        end if;
+        if (x ->> 'posto') is distinct from v_ultimo and (x ->> 'posto') = any (v_vistos) then
+            raise exception 'As bandejas do posto % têm de ficar seguidas.', x ->> 'posto';
+        end if;
+        v_ultimo := x ->> 'posto';
+        v_vistos := array_append(v_vistos, v_ultimo);
+    end loop;
+    -- os que só recolhem: cada encosto traz no máximo uma bandeja vazia
+    if cardinality(v_rec) > greatest(0, v_cap - jsonb_array_length(p_fila)) then
+        raise exception 'O carrinho % só tem lugar para % bandeja(s) vazia(s) a mais nesta viagem.', p_carrinho, greatest(0, v_cap - jsonb_array_length(p_fila));
+    end if;
+    if (select count(distinct r) from unnest(v_rec) r) <> cardinality(v_rec) then raise exception 'Posto repetido na retirada.'; end if;
+    foreach v_p in array v_rec loop
+        if v_p = any (v_vistos) then raise exception 'O posto % já recebe bandeja nesta viagem: as vazias dele vêm no mesmo encosto.', v_p; end if;
+        if public.retirada_min(p_empresa, v_p) = 0 then raise exception 'O posto % não tem retirada das vazias.', v_p; end if;
+    end loop;
+    select coalesce(array_agg(distinct (e ->> 'reposicao')::bigint), '{}') into v_ids
+      from jsonb_array_elements(p_fila) e where (e ->> 'reposicao') is not null;
+    if v_vaga.viagem is not null then
+        select * into v_viagem from public.viagens where id = v_vaga.viagem and empresa_id = p_empresa for update;
+        if v_viagem.estado not in ('montando', 'pronto') then v_viagem.id := null; end if;
+    end if;
+    if v_viagem.id is not null then
+        update public.reposicoes set estado = 'aberto', viagem = null, atualizado_em = now()
+         where empresa_id = p_empresa and viagem = v_viagem.id and estado = 'no_carrinho' and not (id = any (v_ids));
+        update public.viagens set circuito = coalesce(p_circuito, ''), saida_prevista = p_saida, carrinho = p_carrinho, fila = p_fila,
+               estado = case when p_pronto then 'pronto' else 'montando' end, expressa = expressa or coalesce(p_expressa, false),
+               recolher = v_rec, retirada = false,
+               pronto_em = case when p_pronto then now() else null end, atualizado_em = now()
+         where id = v_viagem.id returning * into v_viagem;
+    else
+        insert into public.viagens (empresa_id, circuito, saida_prevista, vaga, carrinho, estado, fila, criado_por, pronto_em, expressa, recolher)
+        values (p_empresa, coalesce(p_circuito, ''), p_saida, p_vaga, p_carrinho, case when p_pronto then 'pronto' else 'montando' end, p_fila, auth.uid(),
+                case when p_pronto then now() else null end, coalesce(p_expressa, false), v_rec)
+        returning * into v_viagem;
+    end if;
+    if exists (select 1 from public.reposicoes where empresa_id = p_empresa and id = any (v_ids)
+                 and (estado not in ('aberto', 'no_carrinho') or (viagem is not null and viagem <> v_viagem.id))) then
+        raise exception 'Um dos pedidos já está em outro carrinho ou já saiu.';
+    end if;
+    update public.reposicoes set estado = 'no_carrinho', viagem = v_viagem.id, atualizado_em = now()
+     where empresa_id = p_empresa and id = any (v_ids);
+    update public.vagas set carrinho = p_carrinho, viagem = v_viagem.id, vazias = 0,
+           estado = case when p_pronto then 'pronto' else 'montando' end
+     where empresa_id = p_empresa and id = p_vaga;
+    return jsonb_build_object('ok', true, 'viagem', to_jsonb(v_viagem));
+end $$;
+
+-- Viagem só de retirada: o carrinho vazio parado na vaga sai para recolher as vazias
+create or replace function public.montar_retirada(p_empresa uuid, p_vaga text, p_postos text[]) returns jsonb
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+    v_vaga public.vagas%rowtype;
+    v_car public.carrinhos_rota%rowtype;
+    v_viagem public.viagens%rowtype;
+    v_ps text[] := coalesce(p_postos, '{}');
+    v_p text;
+begin
+    if not (public.pode(p_empresa, 'despachar') or public.pode(p_empresa, 'almoxarifado')) then raise exception 'Sem permissão.'; end if;
+    select * into v_vaga from public.vagas where empresa_id = p_empresa and id = p_vaga for update;
+    if v_vaga.id is null then raise exception 'A vaga % não existe.', p_vaga; end if;
+    if v_vaga.estado <> 'montando' or coalesce(v_vaga.carrinho, '') = '' then raise exception 'A vaga % não tem um carrinho vazio parado.', p_vaga; end if;
+    select * into v_car from public.carrinhos_rota where empresa_id = p_empresa and id = v_vaga.carrinho and ativo;
+    if v_car.id is null then raise exception 'O carrinho % não existe.', v_vaga.carrinho; end if;
+    if v_vaga.viagem is not null then
+        select * into v_viagem from public.viagens where id = v_vaga.viagem and empresa_id = p_empresa for update;
+        if v_viagem.estado not in ('montando', 'pronto') then v_viagem.id := null;
+        elsif jsonb_array_length(v_viagem.fila) > 0 or v_viagem.estado = 'pronto' then raise exception 'O carrinho desta vaga está sendo montado.';
+        end if;
+    end if;
+    if cardinality(v_ps) = 0 then raise exception 'Nenhum posto para recolher.'; end if;
+    if cardinality(v_ps) > v_car.niveis * v_car.por_nivel then raise exception 'O carrinho % leva no máximo % bandejas vazias.', v_car.id, v_car.niveis * v_car.por_nivel; end if;
+    if (select count(distinct r) from unnest(v_ps) r) <> cardinality(v_ps) then raise exception 'Posto repetido na retirada.'; end if;
+    foreach v_p in array v_ps loop
+        if public.retirada_min(p_empresa, v_p) = 0 then raise exception 'O posto % não tem retirada das vazias.', v_p; end if;
+        if public.posto_em_viagem(p_empresa, v_p, v_viagem.id) then raise exception 'O posto % já está numa viagem.', v_p; end if;
+    end loop;
+    if v_viagem.id is not null then
+        update public.viagens set estado = 'pronto', retirada = true, recolher = v_ps, fila = '[]'::jsonb, circuito = '', saida_prevista = null,
+               expressa = false, pronto_em = now(), atualizado_em = now()
+         where id = v_viagem.id returning * into v_viagem;
+    else
+        insert into public.viagens (empresa_id, vaga, carrinho, estado, fila, recolher, retirada, criado_por, pronto_em)
+        values (p_empresa, p_vaga, v_car.id, 'pronto', '[]'::jsonb, v_ps, true, auth.uid(), now()) returning * into v_viagem;
+    end if;
+    update public.vagas set viagem = v_viagem.id, estado = 'pronto', vazias = 0 where empresa_id = p_empresa and id = p_vaga;
+    return jsonb_build_object('ok', true, 'viagem', to_jsonb(v_viagem));
+end $$;
+
+-- Os pedidos da viagem: pegar, um por posto (entregas e depois os que só recolhem), devolver
+create or replace function public.criar_pedidos_viagem(p_empresa uuid, p_sessao text, p_viagem bigint) returns jsonb
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+    v public.viagens%rowtype;
+    v_postos text[] := '{}';
+    v_ids bigint[] := '{}';
+    v_id bigint;
+    v_ant text := null;
+    v_urg boolean;
+    v_prio smallint;
+    x jsonb;
+    i integer := 0;
+begin
+    if not public.pode(p_empresa, 'despachar') then raise exception 'Sem permissão para despachar.'; end if;
+    if not public.e_lider_despacho(p_empresa, p_sessao) then raise exception 'Outra aba está despachando.'; end if;
+    select * into v from public.viagens where empresa_id = p_empresa and id = p_viagem for update;
+    if v.id is null then raise exception 'Viagem não encontrada.'; end if;
+    if v.estado <> 'pronto' then return jsonb_build_object('criado', false, 'motivo', 'a viagem não está pronta'); end if;
+    if cardinality(v.pedidos) > 0 then return jsonb_build_object('criado', false, 'motivo', 'os pedidos já foram criados', 'pedidos', to_jsonb(v.pedidos)); end if;
+    for x in select * from jsonb_array_elements(v.fila) loop
+        if (x ->> 'posto') is distinct from v_ant then v_postos := array_append(v_postos, x ->> 'posto'); end if;
+        v_ant := x ->> 'posto';
+    end loop;
+    v_postos := v_postos || coalesce(v.recolher, '{}');
+    if cardinality(v_postos) = 0 then return jsonb_build_object('criado', false, 'motivo', 'a viagem não tem parada'); end if;
+    v_urg := v.expressa or exists (select 1 from public.reposicoes r where r.viagem = v.id and (r.urgente or r.parada));
+    v_prio := case when v_urg then 3 else 2 end;
+    insert into public.pedidos (empresa_id, missao, posto, prioridade, urgente, urgente_em, criado_por, criado_por_nome, origem, referencia)
+    values (p_empresa, 'VG' || v.id || '-0', null, v_prio, v_urg, case when v_urg then now() end, auth.uid(), 'Viagem ' || v.id, 'viagem', 'viagem ' || v.id) returning id into v_id;
+    v_ids := array_append(v_ids, v_id);
+    foreach v_ant in array v_postos loop
+        i := i + 1;
+        insert into public.pedidos (empresa_id, missao, posto, prioridade, urgente, urgente_em, criado_por, criado_por_nome, origem, referencia, vinculo)
+        values (p_empresa, 'VG' || v.id || '-' || i, v_ant, v_prio, v_urg, case when v_urg then now() end, auth.uid(), 'Viagem ' || v.id, 'viagem', 'viagem ' || v.id, v_ids[1]) returning id into v_id;
+        v_ids := array_append(v_ids, v_id);
+    end loop;
+    insert into public.pedidos (empresa_id, missao, posto, prioridade, urgente, urgente_em, criado_por, criado_por_nome, origem, referencia, vinculo)
+    values (p_empresa, 'VG' || v.id || '-' || (i + 1), null, v_prio, v_urg, case when v_urg then now() end, auth.uid(), 'Viagem ' || v.id, 'viagem', 'viagem ' || v.id, v_ids[1]) returning id into v_id;
+    v_ids := array_append(v_ids, v_id);
+    update public.viagens set pedidos = v_ids, atualizado_em = now() where id = v.id;
+    return jsonb_build_object('criado', true, 'pedidos', (select jsonb_agg(to_jsonb(p) order by p.id) from public.pedidos p where p.id = any (v_ids)));
+end $$;
+
+-- Avança a viagem. 0.42: cada encosto zera o relógio do posto; na volta, as vazias dos
+-- postos com retirada viram "chegaram as vazias" no almoxarifado.
+create or replace function public.avancar_viagem(p_empresa uuid, p_viagem bigint, p_passo integer, p_agv text default null, p_motivo text default '') returns jsonb
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+    v public.viagens%rowtype;
+    r public.reposicoes%rowtype;
+    v_postos text[] := '{}';
+    v_ant text := null;
+    v_p text;
+    v_t text;
+    v_fluxo text;
+    x jsonb;
+begin
+    if not (public.pode(p_empresa, 'despachar') or public.pode(p_empresa, 'almoxarifado')) then raise exception 'Sem permissão.'; end if;
+    select * into v from public.viagens where empresa_id = p_empresa and id = p_viagem for update;
+    if v.id is null then raise exception 'Viagem não encontrada.'; end if;
+    for x in select * from jsonb_array_elements(v.fila) loop
+        if (x ->> 'posto') is distinct from v_ant then v_postos := array_append(v_postos, x ->> 'posto'); end if;
+        v_ant := x ->> 'posto';
+    end loop;
+    v_postos := v_postos || coalesce(v.recolher, '{}');
+    if p_passo = 0 then
+        if v.estado = 'pronto' then
+            update public.viagens set estado = 'na_rua', saiu_em = now(), agv = coalesce(p_agv, agv), atualizado_em = now() where id = v.id;
+            update public.vagas set estado = 'na_rua' where empresa_id = p_empresa and id = v.vaga;
+            update public.reposicoes set estado = 'na_rua', atualizado_em = now() where viagem = v.id and estado = 'no_carrinho';
+        end if;
+    elsif p_passo > 0 and p_passo <= cardinality(v_postos) then
+        v_p := v_postos[p_passo];
+        update public.viagens
+           set entregues = least(jsonb_array_length(fila), (select count(*) from jsonb_array_elements(fila) y
+                                   where array_position(v_postos, y ->> 'posto') <= p_passo)),
+               vazias = least(8, vazias + 1), estado = case when estado = 'pronto' then 'na_rua' else estado end,
+               encostos = encostos || jsonb_build_object(v_p, now()), atualizado_em = now()
+         where id = v.id;
+        update public.reposicoes set estado = 'entregue', entregue_em = now(), atualizado_em = now(),
+               parada_fim = case when parada and parada_fim is null then now() else parada_fim end
+         where viagem = v.id and posto = v_p and estado in ('no_carrinho', 'na_rua');
+        insert into public.retiradas_postos (empresa_id, posto, ultima, viagem) values (p_empresa, v_p, now(), v.id)
+        on conflict (empresa_id, posto) do update set ultima = excluded.ultima, viagem = excluded.viagem;
+    elsif p_passo = -1 then
+        if v.estado not in ('concluida', 'cancelada') then
+            update public.viagens set estado = 'concluida', concluida_em = now(), atualizado_em = now() where id = v.id;
+            -- as vazias de cada posto com retirada: o almoxarifado vê e monta o que as caixas pedem
+            for v_p, v_t in select key, value from jsonb_each_text(v.encostos) loop
+                if public.retirada_min(p_empresa, v_p) > 0 then
+                    select * into r from public.reposicoes
+                     where empresa_id = p_empresa and posto = v_p and estado = 'aberto' and modo = 'reposicao' order by criado_em limit 1 for update;
+                    if r.id is not null then
+                        update public.reposicoes set vazias_em = least(coalesce(vazias_em, v_t::timestamptz), v_t::timestamptz), atualizado_em = now() where id = r.id;
+                    else
+                        select f ->> 'id' into v_fluxo from public.postos p, jsonb_array_elements(p.fluxos) f
+                         where p.empresa_id = p_empresa and p.id = v_p and f ->> 'modo' = 'reposicao' limit 1;
+                        insert into public.reposicoes (empresa_id, posto, origem, bandejas, itens, criado_por_nome, modo, fluxo, vazias_em)
+                        values (p_empresa, v_p, 'vazias', 1, '[]'::jsonb, 'Retirada das vazias', 'reposicao', coalesce(v_fluxo, ''), v_t::timestamptz);
+                    end if;
+                end if;
+            end loop;
+        end if;
+        update public.vagas set estado = 'vazias', viagem = null, carrinho = v.carrinho, vazias = least(8, greatest(1, v.vazias))
+         where empresa_id = p_empresa and id = v.vaga;
+    elsif p_passo = -2 then
+        update public.viagens set motivo = left(coalesce(p_motivo, ''), 200), atualizado_em = now() where id = v.id;
+    end if;
+    select * into v from public.viagens where id = p_viagem;
+    return jsonb_build_object('ok', true, 'viagem', to_jsonb(v));
+end $$;
+
+-- Pede reposição (0.42: o pedido do tablet que junta numa "chegaram as vazias" passa a ser do tablet)
+create or replace function public.pedir_reposicao(p_empresa uuid, p_posto text, p_bandejas integer default 1,
+        p_itens jsonb default '[]'::jsonb, p_idem text default null, p_origem text default 'tablet',
+        p_fluxo text default '', p_urgente boolean default false, p_pin text default null, p_em timestamptz default null) returns jsonb
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+    v_papel text := public.meu_perfil_papel();
+    v_posto public.postos%rowtype;
+    v_fluxo jsonb;
+    v_aberto public.reposicoes%rowtype;
+    v_novo public.reposicoes%rowtype;
+    v_itens jsonb := coalesce(p_itens, '[]'::jsonb);
+    v_origem text := case when p_origem in ('tablet', 'programacao', 'almoxarifado') then p_origem else 'tablet' end;
+    v_urgente boolean := coalesce(p_urgente, false);
+    v_quem uuid;
+    v_em timestamptz := public.hora_guardada(p_em);
+begin
+    if not (public.pode(p_empresa, 'pedir') or public.pode(p_empresa, 'almoxarifado')) then raise exception 'Seu perfil não permite pedir reposição.'; end if;
+    if v_papel = 'posto' and not public.posto_e_meu(p_empresa, p_posto) then raise exception 'Este tablet não é deste posto.'; end if;
+    select * into v_posto from public.postos where empresa_id = p_empresa and id = p_posto;
+    if v_posto.id is null then raise exception 'O posto % não existe.', p_posto; end if;
+    if not v_posto.ativo then raise exception 'O posto % está desativado.', p_posto; end if;
+    select f into v_fluxo from jsonb_array_elements(v_posto.fluxos) f
+     where f ->> 'modo' in ('reposicao', 'transferencia') and (coalesce(p_fluxo, '') = '' or f ->> 'id' = p_fluxo)
+     order by (f ->> 'modo' = 'reposicao') desc limit 1;
+    if v_fluxo is null then raise exception 'O posto % não tem fluxo de reposição nem de transferência.', p_posto; end if;
+    if jsonb_typeof(v_itens) <> 'array' or jsonb_array_length(v_itens) > 40 then raise exception 'Itens inválidos.'; end if;
+    if p_idem is not null then
+        select * into v_novo from public.reposicoes where empresa_id = p_empresa and idem = p_idem;
+        if v_novo.id is not null then return jsonb_build_object('ok', true, 'reposicao', to_jsonb(v_novo), 'repetido', true); end if;
+    end if;
+    if v_urgente then
+        if not v_posto.permite_urgente then raise exception 'Este posto não aceita pedido urgente.'; end if;
+        if not public.pode(p_empresa, 'urgente') then
+            v_quem := public.conferir_pin(p_empresa, p_pin);
+            if v_quem is null then return jsonb_build_object('erro', 'PIN não confere.'); end if;
+        end if;
+    end if;
+    select * into v_aberto from public.reposicoes
+     where empresa_id = p_empresa and posto = p_posto and estado = 'aberto' and modo = v_fluxo ->> 'modo' order by criado_em limit 1 for update;
+    if v_urgente and not coalesce(v_aberto.urgente, false) then perform public.conferir_limite_urgente(p_empresa, p_posto); end if;
+    if v_aberto.id is not null then
+        if jsonb_array_length(v_aberto.itens || v_itens) > 40 then raise exception 'O pedido aberto deste posto já tem 40 itens.'; end if;
+        update public.reposicoes
+           set itens = (select coalesce(jsonb_agg(distinct x), '[]'::jsonb) from jsonb_array_elements(v_aberto.itens || v_itens) x),
+               bandejas = greatest(v_aberto.bandejas, least(4, greatest(1, coalesce(p_bandejas, 1)))),
+               origem = case when v_aberto.origem in ('programacao', 'vazias') then v_origem else v_aberto.origem end,
+               urgente = v_aberto.urgente or v_urgente, atualizado_em = now()
+         where id = v_aberto.id returning * into v_novo;
+        return jsonb_build_object('ok', true, 'reposicao', to_jsonb(v_novo), 'juntou', true);
+    end if;
+    insert into public.reposicoes (empresa_id, posto, origem, bandejas, itens, idem, criado_por, criado_por_nome, modo, fluxo, urgente, criado_em)
+    values (p_empresa, p_posto, v_origem, least(4, greatest(1, coalesce(p_bandejas, 1))), v_itens, p_idem, auth.uid(),
+            case when v_papel = 'posto' then 'Posto ' || p_posto else public.nome_de_quem() end,
+            v_fluxo ->> 'modo', coalesce(v_fluxo ->> 'id', ''), v_urgente, v_em)
+    returning * into v_novo;
+    return jsonb_build_object('ok', true, 'reposicao', to_jsonb(v_novo));
+end $$;
+
+-- O supermercado diz o que montou na bandeja: os part numbers (os das vazias com "de": "vazia"
+-- e a quantidade de caixas) e quantas bandejas.
+create or replace function public.reposicao_montagem(p_empresa uuid, p_id bigint, p_itens jsonb, p_bandejas integer) returns jsonb
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+    v public.reposicoes%rowtype;
+    v_itens jsonb;
+begin
+    if not public.pode(p_empresa, 'almoxarifado') then raise exception 'Seu perfil não permite montar carrinhos.'; end if;
+    select * into v from public.reposicoes where empresa_id = p_empresa and id = p_id for update;
+    if v.id is null then raise exception 'Pedido não encontrado.'; end if;
+    if v.estado not in ('aberto', 'no_carrinho') then raise exception 'Este pedido já saiu.'; end if;
+    if jsonb_typeof(coalesce(p_itens, '[]'::jsonb)) <> 'array' or jsonb_array_length(coalesce(p_itens, '[]'::jsonb)) > 40 then raise exception 'Itens inválidos.'; end if;
+    if exists (select 1 from jsonb_array_elements(coalesce(p_itens, '[]'::jsonb)) x where jsonb_typeof(x) <> 'object' or coalesce(btrim(x ->> 'pn'), '') = '') then
+        raise exception 'Cada item precisa do part number.';
+    end if;
+    select coalesce(jsonb_agg(jsonb_build_object('pn', left(btrim(x ->> 'pn'), 30), 'cor', left(coalesce(x ->> 'cor', ''), 12), 'nome', left(coalesce(x ->> 'nome', ''), 60))
+                              || case when x ->> 'de' = 'vazia' then jsonb_build_object('de', 'vazia', 'qtd',
+                                      case when (x ->> 'qtd') ~ '^[0-9]{1,2}$' then least(20, greatest(1, (x ->> 'qtd')::integer)) else 1 end) else '{}'::jsonb end), '[]'::jsonb)
+      into v_itens from jsonb_array_elements(coalesce(p_itens, '[]'::jsonb)) x;
+    update public.reposicoes set itens = v_itens, bandejas = least(4, greatest(1, coalesce(p_bandejas, v.bandejas))), atualizado_em = now()
+     where id = p_id returning * into v;
+    return jsonb_build_object('ok', true, 'reposicao', to_jsonb(v));
+end $$;
+
+-- "Nenhuma vazia veio deste posto": tira a marca das vazias (o cartão só de vazias é cancelado)
+create or replace function public.reposicao_sem_vazias(p_empresa uuid, p_id bigint) returns jsonb
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+    v public.reposicoes%rowtype;
+begin
+    if not public.pode(p_empresa, 'almoxarifado') then raise exception 'Sem permissão.'; end if;
+    select * into v from public.reposicoes where empresa_id = p_empresa and id = p_id for update;
+    if v.id is null then raise exception 'Pedido não encontrado.'; end if;
+    if v.estado not in ('aberto', 'no_carrinho') then raise exception 'Este pedido já saiu.'; end if;
+    if v.origem = 'vazias' and not exists (select 1 from jsonb_array_elements(v.itens) x where coalesce(x ->> 'de', '') <> 'vazia') then
+        update public.reposicoes set estado = 'cancelado', viagem = null, motivo = 'nenhuma vazia veio deste posto', atualizado_em = now() where id = p_id;
+    else
+        update public.reposicoes set vazias_em = null,
+               itens = (select coalesce(jsonb_agg(x), '[]'::jsonb) from jsonb_array_elements(v.itens) x where coalesce(x ->> 'de', '') <> 'vazia'),
+               atualizado_em = now()
+         where id = p_id;
+    end if;
+    return jsonb_build_object('ok', true);
+end $$;
+
+-- Junta um pedido novo na bandeja do mesmo posto que já está no carrinho (ou aberta)
+create or replace function public.juntar_reposicao(p_empresa uuid, p_de bigint, p_para bigint) returns jsonb
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+    a public.reposicoes%rowtype;
+    b public.reposicoes%rowtype;
+begin
+    if not public.pode(p_empresa, 'almoxarifado') then raise exception 'Sem permissão.'; end if;
+    if p_de = p_para then raise exception 'É o mesmo pedido.'; end if;
+    perform 1 from public.reposicoes where empresa_id = p_empresa and id in (p_de, p_para) order by id for update;
+    select * into a from public.reposicoes where empresa_id = p_empresa and id = p_de;
+    select * into b from public.reposicoes where empresa_id = p_empresa and id = p_para;
+    if a.id is null or b.id is null then raise exception 'Pedido não encontrado.'; end if;
+    if a.posto <> b.posto or a.modo <> b.modo then raise exception 'Só pedidos do mesmo posto.'; end if;
+    if a.estado <> 'aberto' then raise exception 'O pedido % já foi para um carrinho.', a.id; end if;
+    if b.estado not in ('aberto', 'no_carrinho') then raise exception 'O pedido % já saiu.', b.id; end if;
+    if jsonb_array_length(a.itens || b.itens) > 40 then raise exception 'Itens demais para uma bandeja só (máximo 40).'; end if;
+    update public.reposicoes
+       set itens = (select coalesce(jsonb_agg(distinct x), '[]'::jsonb) from jsonb_array_elements(b.itens || a.itens) x),
+           urgente = b.urgente or a.urgente, primeira = b.primeira or a.primeira,
+           parada = b.parada or a.parada, parada_em = coalesce(b.parada_em, a.parada_em),
+           parada_por_nome = case when b.parada then b.parada_por_nome else a.parada_por_nome end,
+           vazias_em = least(b.vazias_em, a.vazias_em),
+           origem = case when b.origem in ('programacao', 'vazias') then a.origem else b.origem end,
+           atualizado_em = now()
+     where id = b.id returning * into b;
+    update public.reposicoes set estado = 'cancelado', motivo = 'juntou no pedido ' || b.id, atualizado_em = now() where id = a.id;
+    return jsonb_build_object('ok', true, 'reposicao', to_jsonb(b));
+end $$;
+
+revoke all on function public.retirada_min(uuid, text), public.posto_em_viagem(uuid, text, bigint),
+    public.montar_viagem(uuid, text, text, text, timestamptz, jsonb, boolean, boolean, text[]), public.montar_retirada(uuid, text, text[]),
+    public.reposicao_montagem(uuid, bigint, jsonb, integer), public.reposicao_sem_vazias(uuid, bigint), public.juntar_reposicao(uuid, bigint, bigint)
+    from public, anon;
+grant execute on function public.retirada_min(uuid, text), public.posto_em_viagem(uuid, text, bigint),
+    public.montar_viagem(uuid, text, text, text, timestamptz, jsonb, boolean, boolean, text[]), public.montar_retirada(uuid, text, text[]),
+    public.reposicao_montagem(uuid, bigint, jsonb, integer), public.reposicao_sem_vazias(uuid, bigint), public.juntar_reposicao(uuid, bigint, bigint)
+    to authenticated;
+
+notify pgrst, 'reload schema';

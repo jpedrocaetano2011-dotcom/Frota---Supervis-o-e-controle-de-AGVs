@@ -885,10 +885,11 @@ const Despacho = (function () {
         }
         const d = lerLocal();
         if (d.lista.some(x => daViagem(x) && numViagem(x) === v.id)) return false;
-        const k = Almox.paradas(v).length;
+        const todas = Almox.paradasTodas ? Almox.paradasTodas(v) : Almox.paradas(v);
+        const k = todas.length;
         const ids = [];
         for (let n = 0; n <= k + 1; n++) {
-            const parada = Almox.paradas(v)[n - 1];
+            const parada = todas[n - 1];
             const novo = { id: ++d.seq, missao: `VG${v.id}-${n}`, posto: parada ? parada.posto : null, agvFixo: null, prioridade: 2, urgente: false, urgentePor: null,
                 estado: "pendente", agv: null, motivo: "", eta: null, vinculo: ids[0] ?? null, criadoPor: `Viagem ${v.id}`, criadoEm: agora(), atribuidoEm: null,
                 iniciadoEm: null, concluidoEm: null, origem: "viagem", devidoEm: null, acabaEm: null, adiantado: false, carga: "", referencia: `viagem ${v.id}`, externoId: null };

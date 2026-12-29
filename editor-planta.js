@@ -1475,6 +1475,7 @@
                 <div class="editor-bloco">
                     <span class="editor-subtitulo">Resumo</span>
                     <p class="editor-texto">${(planta.estacoes || []).length} estações (${planta.nos.filter(n => n.tipo === "ESTACAO").length} acessos) · ${planta.nos.length} pontos · ${planta.segmentos.filter(x => Planta.tipoSegmento(x) === "LINHA").length} linhas · ${planta.segmentos.filter(x => Planta.tipoSegmento(x) === "LATERAL").length} trocas laterais · ${planta.layout.length} objetos</p>
+                    ${typeof PlantaExemplo !== "undefined" && planta.nome === PlantaExemplo.NOME_ORION ? `<div class="editor-aviso"><strong>Planta de demonstração.</strong> A Metalúrgica Orion é fictícia: serve para apresentar o abastecimento com os Atta virtuais. O painel “Demonstração” (no canto) abre o tablet de qualquer posto, o Almoxarifado e o Despacho.</div>` : ""}
                     ${typeof PlantaExemplo !== "undefined" && planta.nome === PlantaExemplo.NOME ? `<div class="editor-aviso"><strong>Planta de exemplo.</strong> Serve para apresentar o sistema e testar com o AGV virtual. Para a sua fábrica, edite esta planta ou comece uma vazia e desenhe as suas linhas, estações e tags.</div>` : ""}
                     ${estado.avisosMigracao.length ? `<div class="editor-aviso"><strong>Planta antiga convertida:</strong><ul>${estado.avisosMigracao.map(a => `<li>${esc(a)}</li>`).join("")}</ul></div>` : ""}
                 </div>
@@ -1482,6 +1483,7 @@
                     <button class="btn btn-mini" data-acao="descartarRascunho" ${semPublicar() ? "" : "disabled"}>Descartar alterações</button>
                     ${typeof PlantaExemplo !== "undefined" ? `<button class="btn btn-mini" data-acao="plantaExemplo">Carregar planta de exemplo</button>` : ""}
                     ${typeof PlantaExemplo !== "undefined" && PlantaExemplo.hotel ? `<button class="btn btn-mini" data-acao="plantaHotel" title="Térreo e 1º andar com elevador: abas, Eciton I/O e AGV virtual subindo e descendo">Exemplo com andares (hotel)</button>` : ""}
+                    ${typeof Demonstracao !== "undefined" && (!window.Nuvem || !Nuvem.emNuvem || !Nuvem.emNuvem()) ? `<button class="btn btn-mini btn-primario" data-acao="demonstracao" title="Metalúrgica Orion: 24 postos, supermercado, 6 Atta virtuais e pedidos acontecendo sozinhos">Demonstração do abastecimento (fábrica grande)</button>` : ""}
                     <button class="btn btn-mini btn-perigo" data-acao="plantaVazia">Nova planta vazia</button>
                 </div>`;
             return;
@@ -2527,6 +2529,9 @@
                     alterado();
                     if (estado.ganchos.aoCarregarExemplo) estado.ganchos.aoCarregarExemplo();
                 });
+                return;
+            case "demonstracao":
+                if (typeof Demonstracao !== "undefined") Demonstracao.carregar(true);
                 return;
             case "plantaHotel":
                 ui.confirmar({ titulo: "Carregar o hotel de exemplo?", texto: "O rascunho atual é trocado por um hotel de dois andares (Térreo e 1º andar) com um elevador comandado pelo Eciton I/O IO1. Publique e ligue o IO1 virtual em Dispositivos para ver o Atta virtual subir e descer (missões M201 e M202).", confirmar: "Carregar hotel" }).then(ok => {
